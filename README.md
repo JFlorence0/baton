@@ -43,7 +43,7 @@ Python 3 standard library only, about 1,500 lines.
 ## Install
 
 ```sh
-git clone <this repo> baton && cd baton
+git clone https://github.com/JFlorence0/baton.git && cd baton
 ./install.sh
 ```
 

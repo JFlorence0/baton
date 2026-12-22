@@ -1,0 +1,41 @@
+{
+  "_about": "Generic baton config. A project's own .baton.json is laid on top of this: its top-level keys replace these, except 'refuse', where the project's rules come first and these still apply.",
+
+  "routes": {
+    "hard":    {"use_for": "sync, auth, payments, hard bugs, large features across several parts of the system", "first": "opus high",     "backup": "gpt-6.3-astra high", "cost": 5},
+    "feature": {"use_for": "a normal new feature or a change to how something works; performance problems; bugs whose cause is unknown",                         "first": "sonnet medium", "backup": "gpt-6.2-sol medium", "cost": 3, "escalate": "opus medium"},
+    "small":   {"use_for": "a scoped fix, a small change, writing or fixing tests",                            "first": "gpt-6.2-sol medium", "backup": "sonnet low",    "cost": 2},
+    "docs":    {"use_for": "README, comments and other writing",                                              "first": "sonnet low",    "backup": "gpt-6.2-sol low",    "cost": 2},
+    "bulk":    {"use_for": "renames, bulk edits, finding files, mechanical text swaps",                        "first": "gpt-6-luna medium", "backup": "haiku medium",   "cost": 1}
+  },
+
+  "sorter": {"first": "gpt-6-luna low", "backup": "haiku low"},
+  "sensitive_words": ["sync", "auth", "login", "log in", "sign in", "password", "token", "oauth", "payment", "billing", "subscription", "checkout", "stripe", "refund", "invoice"],
+  "sensitive_route": "hard",
+  "default_route": "small",
+
+  "failed_checks_before_escalate": 2,
+  "translation_script": null,
+  "codex_cant_run": null,
+  "test_command_pattern": "\\b(test|tests|unittest|jest|vitest|pytest|tsc|lint|cargo (test|check|clippy)|go test)\\b",
+
+  "claude_models": ["opus", "sonnet", "haiku", "fable"],
+  "expected_claude_models": {"opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-6", "haiku": "claude-haiku-5-5"},
+
+  "claude_allowed_tools": ["Read", "Edit", "Write", "Glob", "Grep", "TodoWrite",
+                           "Bash(git status *)", "Bash(git diff *)", "Bash(git log *)", "Bash(ls *)",
+                           "Bash(npm test *)", "Bash(npx vitest *)", "Bash(npx jest *)", "Bash(npx tsc *)",
+                           "Bash(cargo test *)", "Bash(cargo check *)", "Bash(pytest *)", "Bash(python3 -m pytest *)", "Bash(python3 -m unittest *)"],
+  "claude_denied_tools":  ["Bash(baton *)", "Bash(git push *)", "Bash(npm publish *)", "Bash(eas *)", "Bash(npx eas *)", "Bash(ssh *)", "Bash(scp *)", "Bash(rsync *)"],
+
+  "_refuse_how": "Each pattern is matched against the task, ignoring case. Words like ship, release or launch are normal work; a task is refused only when it names a release (App Store, Google Play, TestFlight, OTA, a deploy, production) or asks to publish or upload files, apply migrations, post to social media, or touch production.",
+  "refuse": [
+    {"name": "deploy", "pattern": "(^\\W*(please\\s+)?|\\b(and|then|also|to|now)\\s+)(deploy|redeploy)\\b|\\bdeploy (it|this|that|the (app|api|backend|server|site|web|website))\\b|\\b(ship|release) to (prod|production)\\b", "command": "run your deploy script yourself"},
+    {"name": "OTA update", "pattern": "\\b(ship|release|push|send|run|do|publish|deploy|roll(ing|s|ed)? out)\\w*\\b.{0,30}\\b(an? )?(ota|over[- ]the[- ]air|eas update)\\b|^\\W*(ota|eas update)\\b|\\b(via|as|with|in) (an? )?(ota|eas update)\\b", "command": "run your OTA command yourself"},
+    {"name": "store release", "pattern": "\\b(ship|release|submit|upload|push|send|put|roll(ing|s|ed)? out|launch|publish|deploy|build|get)\\w*\\b.{0,40}\\b(app store|google play|play store|testflight|test flight|app store connect)\\b|\\beas (build|submit)\\b", "command": "run your store build or submission yourself"},
+    {"name": "publish/upload", "pattern": "(^\\W*(please\\s+)?|\\b(and|then|also|to|now)\\s+)(publish|upload|push)(ing)?\\b.{0,40}\\b(to|files?|images?|assets?|catalogs?|package|release|site|bucket|s3|cdn)\\b|(^\\W*(please\\s+)?|\\b(and|then|also|to|now)\\s+)(publish|upload)(ing)?\\b", "command": "run the publish or upload command yourself"},
+    {"name": "migrations", "pattern": "\\b(run|apply|applying|execute)\\b.{0,30}\\bmigrations?\\b|\\bmigrate (the )?(db|database|prod)\\b", "command": "apply migrations yourself"},
+    {"name": "social posting", "pattern": "\\b(post|schedule)\\b.{0,30}\\b(to|on) (instagram|tiktok|facebook|x|twitter|threads|linkedin|youtube|reddit)\\b", "command": "post it yourself"},
+    {"name": "production", "pattern": "\\b(ship|release|submit|upload|push|send|put|roll(ing|s|ed)? out|launch|publish|deploy|build|get)\\w*\\b.{0,30}\\b(to|on|into) (prod|production)\\b|\\b(prod|production) (server|box|machine|db|database|data|sql|env|environment)\\b|\\b(on|against) (the )?prod\\b|\\bssh\\b", "command": "run production commands yourself"}
+  ]
+}

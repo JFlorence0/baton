@@ -1,0 +1,159 @@
+"""Settings: baton's shipped example config, with the project's .baton.json laid on top."""
+import difflib
+import json
+import os
+import re
+from pathlib import Path
+
+BATON_DIR = Path(__file__).resolve().parent.parent
+EXAMPLE = BATON_DIR / "baton.example.json"
+PROJECT_FILE = ".baton.json"
+EFFORTS = {"low", "medium", "high", "xhigh", "max"}  # the same for both tools
+MODEL_CHARS = re.compile(r"[a-z0-9][a-z0-9.\-]*", re.I)
+
+
+class ConfigError(Exception):
+    pass
+
+
+def find_project(start=None):
+    """The nearest folder with a .baton.json, else the nearest git root, else here."""
+    here = Path(start or os.getcwd()).resolve()
+    for marker in (PROJECT_FILE, ".git"):
+        for folder in (here, *here.parents):
+            if (folder / marker).exists():
+                return folder
+    return here
+
+
+def load(project):
+    cfg = _read(EXAMPLE)
+    own_file = Path(project) / PROJECT_FILE
+    cfg["source"] = str(EXAMPLE)
+    if own_file.exists():
+        own = _read(own_file)
+        refuse = own.pop("refuse", [])
+        if not isinstance(refuse, list):
+            raise ConfigError(f"{own_file}: 'refuse' should be a list of rules")
+        cfg.update(own)
+        cfg["refuse"] = refuse + cfg["refuse"]
+        cfg["source"] = str(own_file)
+    validate(cfg)
+    return cfg
+
+
+def plan(text, cfg):
+    """'opus high' -> {'tool': 'claude', 'model': 'opus', 'effort': 'high'}.  'stop' -> None."""
+    if text is None or text == "stop":
+        return None
+    parts = text.split() if isinstance(text, str) else []
+    if len(parts) != 2:
+        raise ConfigError(f"'{text}' should be a model and an effort, like 'sonnet medium', or 'stop'")
+    model, effort = parts
+    if model in cfg["claude_models"] or (MODEL_CHARS.fullmatch(model) and model.startswith("claude-")):
+        tool = "claude"
+    elif MODEL_CHARS.fullmatch(model) and model.startswith("gpt-"):
+        tool = "codex"
+    else:
+        guess = difflib.get_close_matches(model, known_models(cfg), n=1, cutoff=0.6)
+        hint = f"; did you mean '{guess[0]}'?" if guess else ""
+        raise ConfigError(f"'{model}' isn't a model name. Use {', '.join(cfg['claude_models'])}, "
+                          f"or a full claude- or gpt- name{hint}")
+    if effort not in EFFORTS:
+        raise ConfigError(f"'{text}': effort must be one of {', '.join(sorted(EFFORTS))}")
+    return {"tool": tool, "model": model, "effort": effort}
+
+
+def known_models(cfg):
+    """The aliases, plus every full model name the config uses: what a typo is compared against."""
+    named = [cfg.get("sorter", {}).get(k) for k in ("first", "backup")] if isinstance(cfg.get("sorter"), dict) else []
+    routes = cfg.get("routes") if isinstance(cfg.get("routes"), dict) else {}
+    for r in routes.values():
+        if isinstance(r, dict):
+            named += [r.get(k) for k in ("first", "backup", "escalate")]
+    full = {t.split()[0] for t in named if isinstance(t, str) and t.split() and t.startswith(("gpt-", "claude-"))}
+    return list(cfg["claude_models"]) + sorted(full)
+
+
+def describe(p):
+    return "stop and ask you" if p is None else f"{p['model']} {p['effort']} ({p['tool']})"
+
+
+def validate(cfg):
+    """Check every setting baton reads, so bad input is one clear line and never a traceback later."""
+    for key in ("claude_models", "claude_allowed_tools", "claude_denied_tools", "sensitive_words"):
+        if not (isinstance(cfg.get(key), list) and all(isinstance(x, str) for x in cfg[key])):
+            raise ConfigError(f"'{key}' should be a list of text")
+    routes = cfg.get("routes")
+    if not isinstance(routes, dict) or not routes:
+        raise ConfigError("'routes' should be an object with at least one route")
+    for name, r in routes.items():
+        if not isinstance(r, dict):
+            raise ConfigError(f"route '{name}' should be an object")
+        for key in ("use_for", "first", "backup", "cost"):
+            if key not in r:
+                raise ConfigError(f"route '{name}' is missing '{key}'")
+        if not isinstance(r["use_for"], str):
+            raise ConfigError(f"route '{name}': 'use_for' should be text")
+        if isinstance(r["cost"], bool) or not isinstance(r["cost"], (int, float)):
+            raise ConfigError(f"route '{name}': 'cost' should be a number from 1 to 5")
+        for key in ("first", "backup", "escalate"):
+            if key in r:
+                if not isinstance(r[key], str):
+                    raise ConfigError(f"route '{name}': '{key}' should be text like 'sonnet medium'")
+                try:
+                    p = plan(r[key], cfg)
+                except ConfigError as e:
+                    raise ConfigError(f"route '{name}' {key}: {e}")
+                if p is None and key != "backup":
+                    raise ConfigError(f"route '{name}': {key} can't be 'stop'")
+    for key in ("default_route", "sensitive_route"):
+        if cfg.get(key) not in routes:
+            raise ConfigError(f"{key} '{cfg.get(key)}' is not a route")
+    sorter = cfg.get("sorter")
+    if not isinstance(sorter, dict) or not all(isinstance(sorter.get(k), str) for k in ("first", "backup")):
+        raise ConfigError("'sorter' needs a 'first' and a 'backup' plan, like {\"first\": \"gpt-6-luna low\", \"backup\": \"haiku low\"}")
+    for key in ("first", "backup"):
+        try:
+            if plan(sorter[key], cfg) is None:
+                raise ConfigError("can't be 'stop'")
+        except ConfigError as e:
+            raise ConfigError(f"sorter {key}: {e}")
+    if not isinstance(cfg.get("refuse"), list):
+        raise ConfigError("'refuse' should be a list of rules")
+    for i, rule in enumerate(cfg["refuse"], 1):
+        name = rule.get("name", f"number {i}") if isinstance(rule, dict) else f"number {i}"
+        for key in ("name", "pattern", "command"):
+            if not (isinstance(rule, dict) and isinstance(rule.get(key), str)):
+                raise ConfigError(f"refuse rule '{name}' is missing '{key}'")
+        _regex(rule["pattern"], f"refuse rule '{name}': its pattern")
+    _regex(cfg.get("test_command_pattern"), "test_command_pattern")
+    n = cfg.get("failed_checks_before_escalate")
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        raise ConfigError("'failed_checks_before_escalate' should be a whole number, 1 or more")
+    if not isinstance(cfg.get("expected_claude_models", {}), dict):
+        raise ConfigError("'expected_claude_models' should be an object")
+    for key in ("translation_script", "codex_cant_run"):
+        if cfg.get(key) is not None and not isinstance(cfg[key], str):
+            raise ConfigError(f"'{key}' should be text or null")
+
+
+def _regex(pattern, what):
+    if not isinstance(pattern, str):
+        raise ConfigError(f"{what} should be text")
+    try:
+        re.compile(pattern)
+    except re.error as e:
+        raise ConfigError(f"{what} isn't a valid regular expression ({e})")
+
+
+def _read(path):
+    try:
+        data = json.loads(Path(path).read_text())
+    except json.JSONDecodeError as e:
+        raise ConfigError(f"{path} is not valid JSON: {e}")
+    except OSError as e:
+        raise ConfigError(f"can't read {path}: {e.strerror}")
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path} should hold a JSON object, like the one in baton.example.json")
+    return data

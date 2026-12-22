@@ -1,0 +1,34 @@
+{
+  "_how": "The one place that says what a used-up plan looks like for each tool. 'limit': wording that means the plan is out (regular expressions, case ignored). 'not_limit': similar wording that is NOT a used-up plan; it wins over 'limit'. 'resets': where to find when the plan comes back; the first group is shown to you, and a 10-digit number is read as a Unix time. Baton only looks at error output (failed results, error events, stderr), never at the model's own text, so code that mentions limits can't trigger a switch.",
+
+  "claude": {
+    "limit": [
+      "usage limit reached",
+      "hit your (usage |weekly |session |5-hour )?limit",
+      "reached your (weekly |5-hour |session )?(usage )?limit",
+      "(weekly|5-hour|session) limit reached",
+      "out of extra usage",
+      "usage credit limit reached"
+    ],
+    "not_limit": ["context limit", "concurrency limit", "budget limit", "subagent limit"],
+    "resets": [
+      "limit reached\\|(\\d{10})",
+      "resets? ((?:at |in |on )?[^·\"\\n|.]{1,40})"
+    ]
+  },
+
+  "codex": {
+    "limit": [
+      "hit your usage limit",
+      "usage limit reached",
+      "usage_limit_reached",
+      "credits_depleted",
+      "out of credits"
+    ],
+    "not_limit": [],
+    "resets": [
+      "resets_at\\D{1,4}(\\d{10})",
+      "try again ((?:at|in) [^\"\\n]{1,40}?)(?:\\.(?:\\s|$|\")|\"|$)"
+    ]
+  }
+}

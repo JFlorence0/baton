@@ -1,0 +1,108 @@
+"""What baton tells workers."""
+from pathlib import Path
+
+WORKER = """You are a worker started by baton, a task router. Nobody is watching this session live.
+
+TASK
+{task}
+{plan}
+RULES
+- Work only in this project: {project}
+- You can't ask questions. If you need a decision you can't reasonably make yourself, stop and end with:
+  NEEDS_DECISION: <the question>
+  - A: <option>
+  - B: <option>
+- Never deploy, publish, upload, push OTA updates, apply migrations, post to social media, or touch
+  production servers or data. If the task needs one, do the code part and name the command in a
+  RUN_YOURSELF: line.
+- Before you change code, run the tests that cover the code you will change, so you know what
+  already fails. Run only the tests that cover your change, never the whole suite.
+- Don't run baton.
+{translation}{tool_rules}- Keep your handoff note current at all times. Rewrite it right after EVERY file you create or
+  change, before you touch the next file, not once per step. You can be cut off at any moment, and
+  the model that takes over will trust this note. Under 15 lines, with these headings: Goal, Done
+  (which files, what state each is in), Decisions, Next step, Tests to run.
+  Handoff note: {note}
+{rules}
+FINISH
+End your last message with these lines:
+CHECKS: pass, fail or none   (pass/fail is about failures your change caused; none if no tests apply)
+ALREADY_FAILING: tests that failed before you changed anything, or none
+RUN_YOURSELF: a command the user must run (only if there is one; one line each)
+NOT_RUN: the exact command for each test that covers your change but couldn't run here (one line
+each). These are never counted as passed.
+If you were fixing a bug and could not find its cause, write CAUSE_NOT_FOUND: <what you checked>
+instead of CHECKS.
+"""
+
+TAKEOVER = """
+TAKING OVER
+{who} started this task and had to stop: {why}. Below is what baton saved. The files may have
+changed since the note was written, so check the current state of every file before you edit it.
+Don't redo work that is already done.
+
+{handoff}"""
+
+RETRY = """The checks failed: {why}.
+{output}
+Fix the cause, run the covering tests again, and finish with the same closing lines as before."""
+
+ANSWER = """The user's decision: {answer}
+Carry on with the task, and finish with the same closing lines as before."""
+
+# Each tool reads one of these by itself; baton hands it the other one.
+OTHER_RULES = {"claude": "AGENTS.md", "codex": "CLAUDE.md"}
+
+
+def worker(run, plan, cfg):
+    s = run.state
+    project = Path(s["project"])
+    plan_text = f"\nPLAN TO FOLLOW\n{s['plan_text']}\n" if s.get("plan_text") else ""
+    script = cfg.get("translation_script")
+    translation = (f"- Add new strings in English only. Never translate by hand: the project translates them\n"
+                   f"  with `{script}`. Add a RUN_YOURSELF: {script} line when you add strings.\n") if script else ""
+    rules_file = project / OTHER_RULES[plan["tool"]]
+    rules = ""
+    if rules_file.exists():
+        rules = f"\nPROJECT RULES (from {rules_file.name}; follow them)\n{rules_file.read_text()[:30000]}\n"
+    tool_rules = ""
+    if plan["tool"] == "codex":
+        cant = cfg.get("codex_cant_run")
+        tool_rules = ("- Edit project files with apply_patch, not shell commands like `cat >` or `sed -i`, so baton\n"
+                      "  can see which files you changed.\n"
+                      "- Your sandbox has no network, not even localhost. A test the sandbox stops didn't run: never\n"
+                      "  call it passed or count it in CHECKS. List it on a NOT_RUN: line instead.\n")
+        if cant:
+            tool_rules += (f"  These can't run here, so don't try them: {cant}\n"
+                           "  Run the covering tests you can, and list the exact command for each one you can't.\n")
+    if plan["tool"] == "claude":
+        commands = [t[5:-1] for t in cfg["claude_allowed_tools"] if t.startswith("Bash(")]
+        tool_rules = ("- Change files with the Edit and Write tools, not shell commands. These shell commands are\n"
+                      f"  allowed: {', '.join(commands)}. Anything else is denied, but a denial blocks only that\n"
+                      "  one command: keep running the allowed ones, including the tests.\n")
+    return WORKER.format(task=s["task"], plan=plan_text, project=project, translation=translation,
+                         tool_rules=tool_rules, note=run.note_path, rules=rules)
+
+
+def takeover(run, plan, cfg, who, why):
+    return worker(run, plan, cfg) + TAKEOVER.format(who=who, why=why, handoff=run.handoff())
+
+
+def retry(att):
+    ran = [t for t in att["tests"] if not t.get("blocked")]
+    last = ran[-1] if ran else None
+    output = f"Last test run: {last['command']}\n{last['output_tail']}" if last and last["failed"] else ""
+    return RETRY.format(why=att["detail"], output=output)
+
+
+CARRY_ON = """Carry on with the task from where you stopped ({why}). Files may have changed since your
+last message, so check the current state of the files you touched before you edit them. Finish with
+the same closing lines as before."""
+
+
+def carry_on(why):
+    return CARRY_ON.format(why=why)
+
+
+def answer(text):
+    return ANSWER.format(answer=text)

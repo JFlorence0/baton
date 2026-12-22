@@ -1,0 +1,230 @@
+"""baton: describe a task, baton picks the route, runs it, and hands off to the backup when a plan runs out."""
+import argparse
+import os
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from . import config, engine, overview, router, runs, tools
+from .config import ConfigError, describe, plan
+
+
+def main(argv=None):
+    if os.environ.get("BATON_WORKER"):
+        print("baton: workers can't start baton. Finish your step, or stop with NEEDS_DECISION.")
+        return 2
+    argv = sys.argv[1:] if argv is None else argv
+    args = parser().parse_args(argv)
+    keep_files_private()
+    try:
+        project = config.find_project()
+        cfg = config.load(project)
+        read_stdin(args)
+        if args.command == "run" and args.background:
+            return background(run_argv(args), runs.new_id())
+        code = COMMANDS[args.command](args, project, cfg)
+    except (ConfigError, tools.ToolMissing) as e:
+        print(f"baton: {e}")
+        code = 2
+    except KeyboardInterrupt:
+        print("baton: stopped.")
+        code = 130
+    if os.environ.get("BATON_JOB"):
+        (jobs_dir() / f"{os.environ['BATON_JOB']}.exit").write_text(str(code))
+    return code
+
+
+def keep_files_private():
+    """Everything baton writes is yours alone; workers still get the umask you started with."""
+    started_with = os.umask(0o077)
+    inherited = os.environ.get("BATON_USER_UMASK")  # a background baton was started with 077 already
+    tools.USER_UMASK = int(inherited, 8) if inherited else started_with
+    os.environ["BATON_USER_UMASK"] = oct(tools.USER_UMASK)
+    runs.make_private()
+
+
+def read_stdin(args):
+    """`-` in place of the task or the answer means: read it from stdin, so it never meets a shell."""
+    if args.command == "run" and args.task == "-":
+        args.task = stdin_text("task")
+    elif args.command == "continue" and args.answer == "-":
+        args.answer = stdin_text("answer")
+    elif args.command == "continue" and args.run_id == "-" and not args.answer:
+        args.run_id, args.answer = None, stdin_text("answer")
+
+
+def stdin_text(what):
+    text = sys.stdin.read().strip()
+    if not text:
+        raise ConfigError(f"the {what} on stdin was empty.")
+    return text
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="baton", description=__doc__)
+    sub = p.add_subparsers(dest="command", required=True)
+    run = sub.add_parser("run", help="route a task and run it")
+    run.add_argument("task", help="the task, or - to read it from stdin")
+    run.add_argument("--route", help="use this route instead of sorting")
+    run.add_argument("--plan", help="a file with a detailed plan or spec for the worker to follow")
+    run.add_argument("--dry-run", action="store_true", help="show the route and commands, start nothing")
+    run.add_argument("--background", action="store_true", help="start and return at once; `baton wait` shows the result")
+    cont = sub.add_parser("continue", help="pick up the latest unfinished run here, or a given one")
+    cont.add_argument("run_id", nargs="?", help="a run id, or the first 6 or more characters of one; otherwise your answer")
+    cont.add_argument("answer", nargs="?", help="your answer, if the run is waiting for a decision (- reads it from stdin)")
+    cont.add_argument("--switch", action="store_true", help="hand the run to the other plan instead")
+    cont.add_argument("--background", action="store_true", help="start and return at once; `baton wait` shows the result")
+    wait = sub.add_parser("wait", help="wait for a background run and print its report")
+    wait.add_argument("run_id", nargs="?", help="defaults to the latest background run")
+    wait.add_argument("--timeout", type=int, default=540, help="seconds to wait before giving up for now (default 540)")
+    for name, text in (("status", "recent runs in this project"), ("stats", "runs, tokens, limits and backups per route and tool")):
+        view = sub.add_parser(name, help=text)
+        view.add_argument("--all", action="store_true", help="every project, not just this one")
+    return p
+
+
+def cmd_run(args, project, cfg):
+    plan_text = ""
+    if args.plan:
+        try:
+            plan_text = Path(args.plan).read_text()
+        except (OSError, UnicodeDecodeError) as e:
+            raise ConfigError(f"can't read the plan file '{args.plan}': {getattr(e, 'strerror', None) or e}")
+    choice = router.choose(args.task, cfg, args.route, context=plan_text[:2000])
+    if choice["refuse"]:
+        rule = choice["refuse"]
+        print(f"baton → refused ({choice['reason']}). Baton doesn't do this; run it yourself:")
+        print(f"  {rule['command']}")
+        return 3
+    route = cfg["routes"][choice["route"]]
+    first, backup = plan(route["first"], cfg), plan(route["backup"], cfg)
+    line = f"baton → {choice['route']}: {describe(first)}, backup {describe(backup)} · {choice['reason']}"
+    print(line)
+    if args.dry_run:
+        asked = "only the sorter was asked; no worker started" if choice["sorted"] else "nothing started"
+        print(f"dry run: {asked}. Project {project}, config {Path(cfg['source']).name}")
+        run_dir = runs.home() / "runs" / "<run-id>"
+        for label, p in (("first", first), ("backup", backup)):
+            if p and tools.missing(p["tool"]):
+                print(f"{label + ':':8}{describe(p)}: not available ({tools.missing(p['tool'])})")
+            elif p:
+                print(f"{label + ':':8}{show(tools.worker_command(p, project, run_dir, cfg))}")
+        if "escalate" in route:
+            print(f"after {cfg['failed_checks_before_escalate']} failed checks: {describe(plan(route['escalate'], cfg))}")
+        return 0
+    return engine.start(cfg, project, choice, plan_text)
+
+
+def cmd_continue(args, project, cfg):
+    run, answer = None, args.answer
+    if args.run_id:
+        run = overview.find(args.run_id, project)
+        if not run and args.answer:
+            print(f"baton: no run '{args.run_id}' in this project. Give a full run id, or its first 6 or more characters.")
+            return 2
+        if not run:
+            answer = args.run_id  # one argument that isn't a run id here is your answer
+    if not run:
+        waiting = overview.unfinished(project)
+        if not waiting:
+            print(f"baton: nothing unfinished in {project}. `baton status --all` lists every run.")
+            return 1
+        run = waiting[0]
+    state = overview.status_of(run)
+    if state == "running":
+        print(f"baton: run {run.id} is still running (pid {run.state['pid']}).")
+        return 1
+    if state == "done":
+        print(f"baton: run {run.id} already finished.")
+        return 1
+    if args.background:
+        again = ["continue"] + (["--switch"] if args.switch else []) + ["--", run.id] + ([answer] if answer else [])
+        return background(again, run.id)
+    return engine.resume(cfg, run, answer, args.switch)
+
+
+def run_argv(args):
+    """The same run for a background baton, built from the parsed arguments: no shell, no re-parsing of the task."""
+    flags = (["--route", args.route] if args.route else []) + (["--plan", str(Path(args.plan).resolve())] if args.plan else [])
+    return ["run"] + flags + (["--dry-run"] if args.dry_run else []) + ["--", args.task]
+
+
+def jobs_dir():
+    folder = runs.home() / "jobs"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def background(argv, job):
+    """Start this same command detached, so a chat's shell timeout can't cut it off."""
+    folder = jobs_dir()
+    (folder / f"{job}.exit").unlink(missing_ok=True)
+    command = [sys.executable, str(config.BATON_DIR / "bin" / "baton")] + argv
+    env = dict(os.environ, BATON_JOB=job, BATON_RUN_ID=job)
+    with open(folder / f"{job}.log", "w") as log:
+        child = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                 env=env, start_new_session=True)
+    (folder / f"{job}.pid").write_text(str(child.pid))
+    print(f"baton: started {job} in the background. `baton wait {job}` shows the result.")
+    return 0
+
+
+def cmd_wait(args, project, cfg):
+    folder = jobs_dir()
+    job = args.run_id
+    if not job:
+        started = sorted(folder.glob("*.pid"), key=lambda p: p.stat().st_mtime)
+        if not started:
+            print("baton: no background runs.")
+            return 1
+        job = started[-1].stem
+    matches = [p.stem for p in folder.glob("*.pid") if p.stem == job or p.stem.endswith(job)]
+    if len(matches) != 1:
+        print(f"baton: no background run called '{job}'.")
+        return 2
+    job = matches[0]
+    pid = int((folder / f"{job}.pid").read_text())
+    deadline = time.time() + args.timeout
+    while not (folder / f"{job}.exit").exists() and runs.pid_alive(pid) and time.time() < deadline:
+        time.sleep(1)
+    if not (folder / f"{job}.exit").exists() and runs.pid_alive(pid):
+        print(f"baton: {job} is still running. Run `baton wait {job}` again.")
+        return 4
+    print((folder / f"{job}.log").read_text().rstrip())
+    exit_file = folder / f"{job}.exit"
+    return int(exit_file.read_text()) if exit_file.exists() else 1
+
+
+def cmd_status(args, project, cfg):
+    print(overview.status(project, args.all))
+    return 0
+
+
+def cmd_stats(args, project, cfg):
+    print(overview.stats(project, args.all))
+    return 0
+
+
+def show(cmd):
+    """A command for display: program name only, long tool lists shortened to a count."""
+    out, counting = [Path(cmd[0]).name], None
+    for part in cmd[1:] + ["--end"]:
+        if counting and not part.startswith("--"):
+            counting[1] += 1
+            continue
+        if counting:
+            out += [counting[0], f"<{counting[1]} from config>"]
+            counting = None
+        if part in ("--allowedTools", "--disallowedTools"):
+            counting = [part, 0]
+        elif part != "--end":
+            out.append(part)
+    return shlex.join(out)
+
+
+COMMANDS = {"run": cmd_run, "continue": cmd_continue, "status": cmd_status, "stats": cmd_stats, "wait": cmd_wait}
+
+if __name__ == "__main__":
+    sys.exit(main())

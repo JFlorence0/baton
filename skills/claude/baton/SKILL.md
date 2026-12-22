@@ -1,0 +1,72 @@
+---
+name: baton
+description: Picks up unfinished baton runs and hands real coding work to baton. If the user's whole message is "continue", "carry on", "resume" or "pick up where it left off" and the project has a .baton.json file, run `baton continue --background` before anything else, even if this chat has no history: it resumes the latest unfinished run in the project, including one another chat or tool started. Also use it for any real task (a change, fix, feature, test, script or post) in a project with .baton.json: baton picks the model and runs it. Answer quick questions yourself.
+---
+
+# baton
+
+Baton routes a task to a model, runs it, and hands off to a backup if a plan runs out.
+You never pick a model, and you don't do the work yourself.
+
+## "Continue"
+
+When the user's message is just "continue" (or carry on, resume), do this first, before
+looking at git or asking anything, even in a brand-new chat:
+
+    baton continue --background
+    baton wait
+
+This picks up the latest unfinished run in this project, whichever tool started it.
+
+## Quick questions: answer them yourself
+
+Explaining code, reading a file, a one-line answer: no baton.
+
+## Real work: send it to baton
+
+1. Start it in the background, in the project folder. Send the task on stdin with a quoted
+   heredoc, exactly in this shape, so the shell reads nothing inside it (no `$( )`, backticks,
+   quotes or variables):
+
+   ```sh
+   baton run - --background <<'BATON_TASK'
+   <the task in the user's words, plus any detail from this chat the worker will need>
+   BATON_TASK
+   ```
+
+   Never put the task in quotes on the command line. `BATON_TASK` must close the heredoc alone on
+   its line, with no spaces before it. If the task itself has a line that is just `BATON_TASK`,
+   use another end word.
+
+   If you are sure which route fits (routes are in `.baton.json`), add `--route NAME` before `<<`.
+   Otherwise leave it out and baton sorts it. Never pass a model.
+2. Wait for it, repeating while it says "still running". Use a Bash timeout of 600000 ms:
+
+       baton wait <run-id>
+
+3. Show the user baton's report as it is (it is under 10 lines). Don't redo or "improve" the
+   worker's changes unless the user asks.
+
+## When baton stops
+
+- **Refused** (deploy, OTA, store release, publishing, migrations, production): show the user the
+  command baton printed. Never run it yourself.
+- **NEEDS_DECISION**: show the question and options and ask the user. Send their answer the same
+  way as a task, on stdin, then `baton wait <run-id>`:
+
+  ```sh
+  baton continue <run-id> - --background <<'BATON_ANSWER'
+  <their answer, in their words>
+  BATON_ANSWER
+  ```
+- **Both plans out / stopped at a limit**: tell the user the reset times. `baton continue` later.
+- **Error**: show it. `baton continue` retries; `baton continue --switch` hands it to the other plan.
+
+## Other commands
+
+`baton status` (recent runs here), `baton stats` (runs, tokens, limits, backups).
+
+## Never
+
+Never add flags that bypass permissions or sandboxes, never run baton's refused commands, and never
+edit `.baton.json` unless the user asks.

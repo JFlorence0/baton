@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets and local settings
+.env
+.env.*
+
+# Logs and baton's own run folders, if BATON_HOME ever points here
+*.log
+.baton/
+runs/
+
+# Editors and the OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# Local experiments
+scratch/

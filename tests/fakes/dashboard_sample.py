@@ -1,5 +1,6 @@
 """Invented data for the dashboard: a recipe app and a meal planner, no real runs. Used for the README
 screenshot and to check the page by eye: `python3 tests/fakes/dashboard_sample.py out.html`."""
+import json
 import random
 import sys
 import time
@@ -70,16 +71,21 @@ def sample(now=None):
     return {
         "built_at": now, "project": PROJECT, "home": "~/.baton",
         "thresholds": {"five_hour_high": 75, "weekly_ahead_of_pace": 15, "weekly_ignore_first_hours": 24},
-        "plans": [
+        "plans": [  # one red bar (and running high), one orange (not running high), one green, one unknown
             {"tool": "claude", "name": "Claude", "why": "no report yet (Claude reports it only while baton runs it)",
              "report": {"at": now - 14 * 60, "where": "run 20261222-161204-a1b2",
-                        "windows": {"five_hour": [81, now + 2 * HOUR + 10 * 60], "seven_day": [46, now + 3 * DAY + 5 * HOUR]}}},
+                        "windows": {"five_hour": window(91, now + 2 * HOUR + 10 * 60), "seven_day": window(64, now + 3 * DAY + 5 * HOUR)}}},
             {"tool": "codex", "name": "Codex", "why": "no report yet",
              "report": {"at": now - 6 * HOUR, "where": "Codex's session files",
-                        "windows": {"five_hour": [12, now - 40 * 60], "seven_day": [22, now + 5 * DAY + 2 * HOUR]}}},
+                        "windows": {"five_hour": window(12, now - 40 * 60), "seven_day": window(22, now + 5 * DAY + 2 * HOUR)}}},
         ],
         "runs": runs, "checks": checks,
     }
+
+
+def window(used, resets):
+    cfg = json.loads((Path(__file__).resolve().parents[2] / "baton.example.json").read_text())
+    return [used, resets, dashboard.level(used, cfg)]
 
 
 def proof(rid, route, status, task, atts, project, tests, line, answer):

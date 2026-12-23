@@ -13,6 +13,8 @@
   --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
   --bar: #9a9a9a; --track: #efefef; --hatch: rgba(11,11,11,0.16);
   --good: #0aac23; --good-text: #006c10; --warning: #fbb315; --warning-text: #8a5a00; --critical: #dc3c3d; --critical-text: #b42324;
+  /* Plan bars: checked with the dataviz validator (all pairs, deutan/protan separation >= 10) for each mode's own surface. */
+  --used-green: #4cd06a; --used-orange: #e26a0a; --used-red: #9f1d1d;
   --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
   --other: #a8a8a8;
 }
@@ -23,6 +25,7 @@
     --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
     --bar: #6f6f6f; --track: #262626; --hatch: rgba(255,255,255,0.16);
     --good: #0aac23; --good-text: #53c556; --warning: #fbb315; --warning-text: #fbb315; --critical: #dc3c3d; --critical-text: #f07070;
+    --used-green: #32b57d; --used-orange: #e16c10; --used-red: #a43144;
     --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
     --other: #5c5c5c;
   }
@@ -53,7 +56,9 @@ section { margin-top: 28px; }
 .window-head b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .meter { position: relative; height: 10px; border-radius: 5px; background: var(--track); margin: 6px 0 5px; overflow: hidden; }
 .meter .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; background: var(--bar); }
-.meter.high .fill { background: var(--warning); }
+.meter.green .fill { background: var(--used-green); }
+.meter.orange .fill { background: var(--used-orange); }
+.meter.red .fill { background: var(--used-red); }
 .meter .pace { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--ink); opacity: .55; }
 .meter.unknown { background: repeating-linear-gradient(135deg, var(--hatch) 0 2px, transparent 2px 7px); border: 1px dashed var(--axis); }
 .flag { font-weight: 600; }
@@ -262,7 +267,7 @@ tr:last-child td { border-bottom: 0; }
         card.appendChild(box);
         return;
       }
-      var used = got[0], resets = got[1], left = Math.max(0, 100 - used);
+      var used = got[0], resets = got[1], left = Math.max(0, 100 - used), color = got[2];
       var high = false, paceAt = null, paceText = "";
       if (key === "five_hour") high = used >= t.five_hour_high;
       else {
@@ -273,14 +278,16 @@ tr:last-child td { border-bottom: 0; }
           paceText = "; an even pace would have used " + round(paceAt) + "% by now";
         } else paceText = "; pace isn't judged in a window's first day";
       }
-      var meter = h("div", { class: "meter" + (high ? " high" : ""), role: "img",
-        "aria-label": label + ": " + round(left) + "% left" + (high ? ", running high" : "") },
-        h("div", { class: "fill", style: { width: Math.min(100, left) + "%" } }));
-      if (paceAt !== null) meter.appendChild(h("div", { class: "pace", title: "even pace", style: { left: "calc(" + (100 - paceAt) + "% - 1px)" } }));
+      // The bar fills with the percent used, left to right; its color comes from the config's cutoffs and
+      // the number is always written next to it, so color is never the only signal.
+      var meter = h("div", { class: "meter " + color, role: "img",
+        "aria-label": label + ": " + round(used) + "% used, " + round(left) + "% left" + (high ? ", running high" : "") },
+        h("div", { class: "fill", style: { width: Math.max(0, Math.min(100, used)) + "%" } }));
+      if (paceAt !== null) meter.appendChild(h("div", { class: "pace", title: "even pace", style: { left: "calc(" + paceAt + "% - 1px)" } }));
       box.appendChild(h("div", { class: "window-head" }, h("span", {}, label, high ? h("span", { class: "flag high", text: "  ▲ running high" }) : null),
-        h("b", { text: round(left) + "% left" })));
+        h("b", { text: round(used) + "% used" })));
       box.appendChild(meter);
-      box.appendChild(h("div", { class: "note", text: round(used) + "% used" + paceText + ". Resets " + when(resets) + " (in " + span(resets - NOW) + ")." }));
+      box.appendChild(h("div", { class: "note", text: round(left) + "% left" + paceText + ". Resets " + when(resets) + " (in " + span(resets - NOW) + ")." }));
       card.appendChild(box);
     });
     card.appendChild(h("div", { class: "note plan-foot", text: p.report ? "Reported " + ago(p.report.at) + " in " + p.report.where + "." : "No report yet." }));

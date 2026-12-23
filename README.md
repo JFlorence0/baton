@@ -221,10 +221,17 @@ From the top:
 
 1. **Needs you.** Runs that are waiting for your answer or that failed, each linked to its proof
    below. When there are none, there's no box.
-2. **How much of each plan is left.** A bar per window, with its reset time and how old the
-   number is. An unknown number is a striped bar that says `unknown` and why, never an empty or
-   full one. A bar turns amber with "running high" past balancing's own thresholds, and the
-   weekly bar marks where an even pace would be.
+2. **How much of each plan is left.** A bar per window fills with the percent used, from 0 on the
+   left to 100 on the right, and says it in numbers ("10% used", then "90% left" and the reset
+   time), with how old the number is. Every bar, 5-hour and weekly on both plans, follows one
+   rule: green below 60% used, orange from 60%, red from 85% (`dashboard_orange_from` and
+   `dashboard_red_from` in the config). The color is judged on the whole number shown, so a bar
+   that says 60% is never green. The weekly bar marks where an even pace would be.
+   "▲ running high" is a separate label that follows balancing's own thresholds, so a bar can be
+   orange without it, or green with it. An unknown number is a gray striped bar that says
+   `unknown` and why, never an empty or full one, and never colored. The three colors were checked
+   to stay apart for color-blind readers in both light and dark mode, and the number is always
+   written next to the bar, so color is never the only signal.
 3. **Who's doing the work.** Runs per model over time, by the model each tool reported. The
    Tokens view shows new input and output; cached tokens are left out there because they dwarf
    everything else, and have their own view, "Re-read context". The table below keeps every column.
@@ -362,6 +369,7 @@ settings you name replace only those ones.
 | `default_route`, `sensitive_route`, `sensitive_words` | When the sorter can't be reached, sync/auth/payments words send a task to `sensitive_route` and the rest go to `default_route`. When the sorter is unsure between two routes, the same words make it take the stronger one. |
 | `refuse` | Patterns for tasks baton won't run (deploys, store releases, OTA updates, publishing, migrations, social posting, production), each with the command to show you. |
 | `claude_allowed_tools`, `claude_denied_tools` | What Claude workers may run, in Claude Code's permission syntax. Anything not allowed is denied. Put your test commands here (see Limits: this is a guardrail, not a sandbox). The example also denies `Artifact`, `ArtifactComments` and `ArtifactData` (see above), so keep them if you write your own list. |
+| `dashboard_orange_from`, `dashboard_red_from` | Where the dashboard's plan bars turn from green to orange (60) and from orange to red (85), in percent used. |
 | `claude_strict_mcp` | `true`: every Claude call starts with `--strict-mcp-config` and no servers, so your MCP servers and connectors aren't loaded. `false` loads them as in your own Claude Code. |
 | `translation_script` | If set, workers add English strings only and tell you to run this. |
 | `codex_cant_run` | Tests Codex's sandbox can't run, such as ones that need a local database. Codex workers skip them, run what they can, and baton lists the skipped ones for you to run. |

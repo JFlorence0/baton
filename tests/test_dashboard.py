@@ -133,6 +133,36 @@ class Data(DashboardTest):
         self.assertEqual(set(sample["runs"][0]["attempts"][0]), set(real["runs"][0]["attempts"][0]))
 
 
+class BarColors(DashboardTest):
+    def test_the_cutoffs_at_their_edges(self):
+        cfg = json.loads((ROOT / "baton.example.json").read_text())
+        self.assertEqual((cfg["dashboard_orange_from"], cfg["dashboard_red_from"]), (60, 85))
+        got = {used: dashboard.level(used, cfg) for used in (0, 59, 60, 84, 85, 100)}
+        self.assertEqual(got, {0: "green", 59: "green", 60: "orange", 84: "orange", 85: "red", 100: "red"})
+        # Judged on the whole number the page shows, so a bar that says 60% is never green.
+        self.assertEqual((dashboard.level(59.6, cfg), dashboard.level(84.4, cfg), dashboard.level(84.6, cfg)),
+                         ("orange", "orange", "red"))
+
+    def test_the_cutoffs_come_from_the_config(self):
+        self.set_config(dashboard_orange_from=50, dashboard_red_from=70)
+        now = __import__("time").time()
+        self.home.mkdir(parents=True, exist_ok=True)
+        windows = {"five_hour": {"utilization": 0.55, "resetsAt": now + 3600}, "seven_day": {"utilization": 0.70, "resetsAt": now + 86400}}
+        (self.home / "checks.jsonl").write_text(json.dumps({"at": now, "tool": "claude", "model": "haiku", "effort": "low",
+            "project": "/elsewhere", "tokens": {}, "outcome": "ok", "plan_usage": {"at": now, "info": {"unifiedWindows": windows}}}) + "\n")
+        plans = {p["tool"]: p for p in self.data(self.dashboard()[2])["plans"]}
+        self.assertEqual({k: w[2] for k, w in plans["claude"]["report"]["windows"].items()}, {"five_hour": "orange", "seven_day": "red"})
+        self.assertIsNone(plans["codex"]["report"])  # unknown: no number, so no color
+
+    def test_bad_cutoffs_are_one_clear_line(self):
+        for orange, red, says in ((90, 85, "'dashboard_orange_from' should be no more than 'dashboard_red_from'"),
+                                  (60, 101, "'dashboard_red_from' should be a percent from 0 to 100"),
+                                  ("60", 85, "'dashboard_orange_from' should be a percent from 0 to 100")):
+            self.set_config(dashboard_orange_from=orange, dashboard_red_from=red)
+            code, out = self.baton("dashboard", env={"BROWSER": self.browser})
+            self.assertEqual((code, out.strip()), (2, f"baton: {says}"))
+
+
 class Text(HTMLParser):
     """The rendered page's text by section, and each table row's cells."""
     def __init__(self):
@@ -205,6 +235,36 @@ class InABrowser(DashboardTest):
         for label, n in (("runs", 3), ("handoffs", 1), ("moves up", 0), ("failures", 1), ("waiting for you", 1)):
             self.assertRegex(stats, rf"(✕ |● )?{n}{label}")
         self.assertIn("unknown", p.text["plans"])
+
+    def test_bars_fill_with_percent_used_in_three_colors_and_unknown_stays_gray(self):
+        import dashboard_sample
+        import time
+        now = time.time()
+        cfg = json.loads((ROOT / "baton.example.json").read_text())
+        data = dashboard_sample.sample(now)
+        data["plans"] = []
+        for name, five, weekly in (("A", 0, 59), ("B", 60, 84), ("C", 85, 100)):
+            data["plans"].append({"tool": "claude", "name": name, "why": "", "report": {"at": now, "where": "a test", "windows": {
+                "five_hour": [five, now + 3600, dashboard.level(five, cfg)],
+                "seven_day": [weekly, now + 2 * 86400, dashboard.level(weekly, cfg)]}}})  # 5 of 7 days gone: pace 71%
+        data["plans"].append({"tool": "codex", "name": "D", "why": "no report yet", "report": None})
+        page = self.tmp / "bars.html"
+        page.write_text(dashboard.render(data))
+        dom = subprocess.run([CHROME, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={self.tmp / 'chrome'}",
+                              "--dump-dom", page.as_uri()], capture_output=True, text=True, timeout=60).stdout
+        bars = re.findall(r'<div class="meter ([a-z]+)" role="img" aria-label="([^"]+)">(?:<div class="fill" style="width: ([\d.]+)%;"></div>)?'
+                          r'(?:<div class="pace" title="even pace" style="left: calc\(([\d.]+)% - 1px\);"></div>)?', dom)
+        got = [(color, label, width) for color, label, width, _ in bars]
+        self.assertEqual(got, [
+            ("green", "5-hour: 0% used, 100% left", "0"), ("green", "weekly: 59% used, 41% left", "59"),
+            ("orange", "5-hour: 60% used, 40% left", "60"), ("orange", "weekly: 84% used, 16% left", "84"),
+            ("red", "5-hour: 85% used, 15% left, running high", "85"), ("red", "weekly: 100% used, 0% left, running high", "100"),
+            ("unknown", "5-hour: unknown", ""), ("unknown", "weekly: unknown", "")])
+        for _, label, _, pace in bars:
+            if label.startswith("weekly") and "unknown" not in label:
+                self.assertAlmostEqual(float(pace), 100 * 5 / 7, delta=0.5)  # the mark sits at the pace on the used scale
+        for shown in ("0% used", "100% left", "59% used", "41% left", "85% used", "15% left"):
+            self.assertIn(shown, dom)  # the number is always written, so color is never the only signal
 
     def test_no_box_when_nothing_needs_you(self):
         self.baton("run", "feature: add a share button to recipes")

@@ -143,6 +143,12 @@ def validate(cfg):
     if not isinstance(cfg.get("expected_claude_models", {}), dict):
         raise ConfigError("'expected_claude_models' should be an object")
     validate_balance(cfg.get("balance"), cfg)
+    orange, red = cfg.get("dashboard_orange_from"), cfg.get("dashboard_red_from")
+    for key, n in (("dashboard_orange_from", orange), ("dashboard_red_from", red)):
+        if isinstance(n, bool) or not isinstance(n, (int, float)) or not 0 <= n <= 100:
+            raise ConfigError(f"'{key}' should be a percent from 0 to 100")
+    if orange > red:
+        raise ConfigError("'dashboard_orange_from' should be no more than 'dashboard_red_from'")
     if not isinstance(cfg.get("claude_strict_mcp"), bool):
         raise ConfigError("'claude_strict_mcp' should be true or false")
     for key in ("translation_script", "codex_cant_run"):

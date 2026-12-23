@@ -43,7 +43,8 @@ def collect(project, cfg, now=None):
         plans.append({"tool": tool, "name": name,
                       "why": "no report yet" + (" (Claude reports it only while baton runs it)" if tool == "claude" else ""),
                       "report": report and {"at": report["at"], "where": report["where"],
-                                            "windows": {k: list(v) for k, v in report["windows"].items()}}})
+                                            "windows": {k: [used, resets, level(used, cfg)]
+                                                        for k, (used, resets) in report["windows"].items()}}})
     configs = {}
     found = []
     for r in every:
@@ -72,6 +73,13 @@ def collect(project, cfg, now=None):
     return {"built_at": now, "project": str(project), "home": home.replace(str(Path.home()), "~", 1),
             "thresholds": {k: b[k] for k in ("five_hour_high", "weekly_ahead_of_pace", "weekly_ignore_first_hours")},
             "plans": plans, "runs": found, "checks": checks}
+
+
+def level(used, cfg):
+    """The bar's color, judged on the whole percent the page shows (rounded like `baton usage`), so a
+    bar that says 60% is never green: green below dashboard_orange_from, red from dashboard_red_from."""
+    shown = int(f"{used:.0f}")
+    return "red" if shown >= cfg["dashboard_red_from"] else "orange" if shown >= cfg["dashboard_orange_from"] else "green"
 
 
 def _config_for(project, cfg, cache):

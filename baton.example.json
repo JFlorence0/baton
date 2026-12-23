@@ -14,6 +14,10 @@
               "more_room": 20, "ignore_five_hour_reset_within_minutes": 15,
               "claude_check_after_minutes": 30, "claude_check": "haiku low"},
 
+  "_dashboard_how": "The dashboard's plan bars fill with the percent used: green below dashboard_orange_from, orange from it up to dashboard_red_from, red from there.",
+  "dashboard_orange_from": 60,
+  "dashboard_red_from": 85,
+
   "sorter": {"first": "gpt-6-luna low", "backup": "haiku low"},
   "sensitive_words": ["sync", "auth", "login", "log in", "sign in", "password", "token", "oauth", "payment", "billing", "subscription", "checkout", "stripe", "refund", "invoice"],
   "sensitive_route": "hard",

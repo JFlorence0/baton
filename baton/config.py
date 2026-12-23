@@ -10,6 +10,9 @@ EXAMPLE = BATON_DIR / "baton.example.json"
 PROJECT_FILE = ".baton.json"
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}  # the same for both tools
 MODEL_CHARS = re.compile(r"[a-z0-9][a-z0-9.\-]*", re.I)
+BALANCE = ("yes", "no", "ask")  # a route's 'balance' setting; a route without one is 'no'
+BALANCE_NUMBERS = ("five_hour_high", "weekly_ahead_of_pace", "weekly_ignore_first_hours", "more_room",
+                   "ignore_five_hour_reset_within_minutes", "claude_check_after_minutes")
 
 
 class ConfigError(Exception):
@@ -35,7 +38,11 @@ def load(project):
         refuse = own.pop("refuse", [])
         if not isinstance(refuse, list):
             raise ConfigError(f"{own_file}: 'refuse' should be a list of rules")
+        balance = own.pop("balance", {})
+        if not isinstance(balance, dict):
+            raise ConfigError(f"{own_file}: 'balance' should be an object, like {{\"on\": false}}")
         cfg.update(own)
+        cfg["balance"] = dict(cfg.get("balance") or {}, **balance)
         cfg["refuse"] = refuse + cfg["refuse"]
         cfg["source"] = str(own_file)
     validate(cfg)
@@ -107,6 +114,8 @@ def validate(cfg):
                     raise ConfigError(f"route '{name}' {key}: {e}")
                 if p is None and key != "backup":
                     raise ConfigError(f"route '{name}': {key} can't be 'stop'")
+        if r.get("balance", "no") not in BALANCE:
+            raise ConfigError(f"route '{name}': 'balance' should be \"yes\", \"no\" or \"ask\"")
     for key in ("default_route", "sensitive_route"):
         if cfg.get(key) not in routes:
             raise ConfigError(f"{key} '{cfg.get(key)}' is not a route")
@@ -133,9 +142,29 @@ def validate(cfg):
         raise ConfigError("'failed_checks_before_escalate' should be a whole number, 1 or more")
     if not isinstance(cfg.get("expected_claude_models", {}), dict):
         raise ConfigError("'expected_claude_models' should be an object")
+    validate_balance(cfg.get("balance"), cfg)
+    if not isinstance(cfg.get("claude_strict_mcp"), bool):
+        raise ConfigError("'claude_strict_mcp' should be true or false")
     for key in ("translation_script", "codex_cant_run"):
         if cfg.get(key) is not None and not isinstance(cfg[key], str):
             raise ConfigError(f"'{key}' should be text or null")
+
+
+def validate_balance(b, cfg):
+    if not isinstance(b, dict):
+        raise ConfigError("'balance' should be an object")
+    if not isinstance(b.get("on"), bool):
+        raise ConfigError("balance 'on' should be true or false")
+    for key in BALANCE_NUMBERS:
+        n = b.get(key)
+        if isinstance(n, bool) or not isinstance(n, (int, float)) or n < 0:
+            raise ConfigError(f"balance '{key}' should be a number, 0 or more")
+    try:
+        check = plan(b.get("claude_check"), cfg) if isinstance(b.get("claude_check"), str) else None
+    except ConfigError as e:
+        raise ConfigError(f"balance claude_check: {e}")
+    if not check or check["tool"] != "claude":
+        raise ConfigError("balance 'claude_check' should be a Claude model and an effort, like 'haiku low'")
 
 
 def _regex(pattern, what):

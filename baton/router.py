@@ -66,7 +66,7 @@ def sort(task, cfg):
     for which in ("first", "backup"):
         p = plan(cfg["sorter"][which], cfg)
         try:
-            text, problem = tools.ask(p, prompt)
+            text, problem = tools.ask(p, prompt, cfg)
         except tools.ToolMissing as e:
             text, problem = "", {"error": str(e)}
         answer = _json_in(text)

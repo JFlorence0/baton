@@ -1,13 +1,18 @@
 {
-  "_about": "Generic baton config. A project's own .baton.json is laid on top of this: its top-level keys replace these, except 'refuse', where the project's rules come first and these still apply.",
+  "_about": "Generic baton config. A project's own .baton.json is laid on top of this: its top-level keys replace these, except 'refuse', where the project's rules come first and these still apply, and 'balance', where the project's settings replace only the ones it names.",
 
   "routes": {
-    "hard":    {"use_for": "sync, auth, payments, hard bugs, large features across several parts of the system", "first": "opus high",     "backup": "gpt-6.3-astra high", "cost": 5},
-    "feature": {"use_for": "a normal new feature or a change to how something works; performance problems; bugs whose cause is unknown",                         "first": "sonnet medium", "backup": "gpt-6.2-sol medium", "cost": 3, "escalate": "opus medium"},
-    "small":   {"use_for": "a scoped fix, a small change, writing or fixing tests",                            "first": "gpt-6.2-sol medium", "backup": "sonnet low",    "cost": 2},
-    "docs":    {"use_for": "README, comments and other writing",                                              "first": "sonnet low",    "backup": "gpt-6.2-sol low",    "cost": 2},
-    "bulk":    {"use_for": "renames, bulk edits, finding files, mechanical text swaps",                        "first": "gpt-6-luna medium", "backup": "haiku medium",   "cost": 1}
+    "hard":    {"use_for": "sync, auth, payments, hard bugs, large features across several parts of the system", "first": "opus high",     "backup": "gpt-6.3-astra high", "cost": 5, "balance": "no"},
+    "feature": {"use_for": "a normal new feature or a change to how something works; performance problems; bugs whose cause is unknown",                         "first": "sonnet medium", "backup": "gpt-6.2-sol medium", "cost": 3, "escalate": "opus medium", "balance": "yes"},
+    "small":   {"use_for": "a scoped fix, a small change, writing or fixing tests",                            "first": "gpt-6.2-sol medium", "backup": "sonnet low",    "cost": 2, "balance": "yes"},
+    "docs":    {"use_for": "README, comments and other writing",                                              "first": "sonnet low",    "backup": "gpt-6.2-sol low",    "cost": 2, "balance": "yes"},
+    "bulk":    {"use_for": "renames, bulk edits, finding files, mechanical text swaps",                        "first": "gpt-6-luna medium", "backup": "haiku medium",   "cost": 1, "balance": "yes"}
   },
+
+  "_balance_how": "Before a run starts, a route with balance 'yes' starts on its backup when the first choice's plan is running high and the backup's plan clearly has more room. 'ask' stops before starting when the first choice's plan is running high; 'no' (the default) only switches on a real limit. Set \"on\": false to turn it off for every route.",
+  "balance": {"on": true, "five_hour_high": 75, "weekly_ahead_of_pace": 15, "weekly_ignore_first_hours": 24,
+              "more_room": 20, "ignore_five_hour_reset_within_minutes": 15,
+              "claude_check_after_minutes": 30, "claude_check": "haiku low"},
 
   "sorter": {"first": "gpt-6-luna low", "backup": "haiku low"},
   "sensitive_words": ["sync", "auth", "login", "log in", "sign in", "password", "token", "oauth", "payment", "billing", "subscription", "checkout", "stripe", "refund", "invoice"],
@@ -26,7 +31,11 @@
                            "Bash(git status *)", "Bash(git diff *)", "Bash(git log *)", "Bash(ls *)",
                            "Bash(npm test *)", "Bash(npx vitest *)", "Bash(npx jest *)", "Bash(npx tsc *)",
                            "Bash(cargo test *)", "Bash(cargo check *)", "Bash(pytest *)", "Bash(python3 -m pytest *)", "Bash(python3 -m unittest *)"],
-  "claude_denied_tools":  ["Bash(baton *)", "Bash(git push *)", "Bash(npm publish *)", "Bash(eas *)", "Bash(npx eas *)", "Bash(ssh *)", "Bash(scp *)", "Bash(rsync *)"],
+  "claude_denied_tools":  ["Bash(baton *)", "Bash(git push *)", "Bash(npm publish *)", "Bash(eas *)", "Bash(npx eas *)", "Bash(ssh *)", "Bash(scp *)", "Bash(rsync *)",
+                           "Artifact", "ArtifactComments", "ArtifactData"],
+
+  "_claude_strict_mcp_how": "true starts every Claude call (workers, the sorter, usage checks) with --strict-mcp-config and no servers, so your own MCP servers and connectors aren't loaded. Set it to false to load them.",
+  "claude_strict_mcp": true,
 
   "_refuse_how": "Each pattern is matched against the task, ignoring case. Words like ship, release or launch are normal work; a task is refused only when it names a release (App Store, Google Play, TestFlight, OTA, a deploy, production) or asks to publish or upload files, apply migrations, post to social media, or touch production.",
   "refuse": [

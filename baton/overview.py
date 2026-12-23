@@ -1,4 +1,4 @@
-"""`baton status` and `baton stats`: read-only views over saved runs."""
+"""`baton status` and `baton stats`: read-only views over saved runs, and finding a run by id."""
 import time
 from collections import defaultdict
 from datetime import datetime
@@ -19,10 +19,11 @@ def unfinished(project):
             if r.state["project"] == str(project) and status_of(r) not in ("done", "running")]
 
 
-def find(run_id, project):
-    """A run in this project named by its full id or a prefix of 6 or more characters that only
-    one run has. Anything else is None, so `baton continue` reads it as your answer instead."""
-    here = [r for r in runs.all_runs() if r.state["project"] == str(project)]
+def find(run_id, project=None):
+    """A run named by its full id or a prefix of 6 or more characters that only one run has, in this
+    project (or any, with project None). Anything else is None, so `baton continue` reads it as
+    your answer instead."""
+    here = [r for r in runs.all_runs() if project is None or r.state["project"] == str(project)]
     exact = [r for r in here if r.id == run_id]
     if exact:
         return exact[0]
@@ -30,8 +31,7 @@ def find(run_id, project):
     return matches[0] if len(matches) == 1 else None
 
 
-def ago(iso):
-    seconds = time.time() - datetime.fromisoformat(iso).timestamp()
+def ago(seconds):
     for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
         if seconds >= size:
             return f"{int(seconds // size)}{unit} ago"
@@ -46,7 +46,7 @@ def status(project, everywhere=False):
     for r in reversed(chosen):
         s = r.state
         models = "→".join(dict.fromkeys(a["model"] for a in s["attempts"])) or "-"
-        lines.append(f"{r.id}  {status_of(r):15} {s['route']:10} {models:22} {ago(s['updated']):8}  {' '.join(s['task'].split())[:50]}")
+        lines.append(f"{r.id}  {status_of(r):15} {s['route']:10} {models:22} {ago(time.time() - datetime.fromisoformat(s['updated']).timestamp()):8}  {' '.join(s['task'].split())[:50]}")
     waiting = [r for r in chosen if status_of(r) == "needs_decision"]
     if waiting:
         lines.append(f"waiting for you: {waiting[-1].id}: {waiting[-1].state['decision'].splitlines()[0][:90]}")

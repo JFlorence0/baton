@@ -1,0 +1,106 @@
+"""`baton show <run>`: the evidence for one run, from what the tools themselves reported. Read-only."""
+from .balance import numbers_lines
+from .config import describe
+from .overview import status_of
+from .runs import plain
+from .workers import answer_text
+
+
+def show(run, cfg):
+    s = run.state
+    atts = s["attempts"]
+    body, problems = [], []
+    for i, a in enumerate(atts):
+        reported, wrong = reported_model(a, cfg)
+        problems += wrong
+        body.append(f"  {a['n']}. {a['plan']:8} asked for {describe(a)}; {reported}")
+        detail = f": {a['detail']}" if a.get("detail") else ""
+        body.append(f"     session {a.get('session') or 'none'} · {a.get('outcome') or 'unfinished'}{detail}"[:220])
+        why = takeover_reason(atts, i, s)
+        if why:
+            body.append(f"     {why}")
+        body += [f"     MISMATCH: {w}" for w in wrong]
+
+    lines = [f"run {s['id']} · {s['route']} · {status_of(run)}",
+             "mismatches: none" if not problems else f"MISMATCHES: {len(problems)}, marked below",
+             f"project: {s['project']}",
+             "task: " + s["task"].replace("\n", "\n      "),
+             f"route: {s['route']}, because {s['reason']}"] + balance_lines(s) + [
+             f"started {s['started']}, last update {s['updated']}",
+             "attempts:"] + (body or ["  none"])
+
+    files = run.files_touched()
+    lines += ["files touched (from the workers' own events):"] + ([f"  {f}" for f in files] or ["  none"])
+    lines.append("test runs (from the workers' own events, oldest first):")
+    for t in run.tests():
+        result = "NOT RUN" if t.get("blocked") else "FAILED" if t["failed"] else "passed"
+        lines.append(f"  {result:8}{plain(t['command']).splitlines()[0][:150]}" + ("  (before any edit)" if t["before_edits"] else ""))
+    if not run.tests():
+        lines.append("  none")
+    for label, items in (("not run here, for you to run", run.not_run()),
+                         ("already failing before the run (not counted)", _all(atts, "already_failing")),
+                         ("blocked", _all(atts, "blocked")),
+                         ("run yourself", _all(atts, "run_yourself"))):
+        if items:
+            lines += [f"{label}:"] + [f"  {x}" for x in items]
+    if s.get("message"):
+        lines.append(f"baton said: {s['message']}")
+    final = answer_text(atts[-1]["messages"][-1]) if atts and atts[-1]["messages"] else ""
+    lines += ["final answer:"] + ([("  " + row).rstrip() for row in final.splitlines()] or ["  none"])
+    lines += [f"handoff note: {run.dir / 'handoff.md'}",
+              f"raw log: {run.dir / 'events.jsonl'}  (prompts: attempt-N.prompt.txt, errors: attempt-N.stderr)"]
+    return "\n".join(lines)
+
+
+def reported_model(a, cfg):
+    """What the tool said it ran, and every way that differs from what baton asked for."""
+    wrong = []
+    if a["tool"] == "claude":
+        want = cfg.get("expected_claude_models", {}).get(a["model"]) if a["model"] in cfg["claude_models"] else a["model"]
+        got = a.get("model_id")
+        if not got:
+            return "Claude Code didn't report a model (unconfirmed)", wrong
+        if want and not got.startswith(want):
+            wrong.append(f"asked for {a['model']}, which should be {want}, but Claude Code reported {got}")
+        return f"Claude Code reported {got} (it doesn't report effort)", wrong
+    got, effort = a.get("model_id"), a.get("confirmed_effort")
+    if not got:
+        return "Codex's session file didn't name a model (unconfirmed)", wrong
+    if got != a["model"]:
+        wrong.append(f"asked for {a['model']}, but Codex reported {got}")
+    if effort and effort != a["effort"]:
+        wrong.append(f"asked for effort {a['effort']}, but Codex reported {effort}")
+    return f"Codex reported {got}" + (f", effort {effort}" if effort else ", effort not reported"), wrong
+
+
+def balance_lines(s):
+    d = s.get("balance")
+    if not d:
+        return ["balance: not recorded (this run started before baton had balancing)"]
+    if d.get("off"):
+        return [f"balance: off, because {d['off']}"]
+    head = "SHIFTED to the backup" if d.get("shifted") else "stayed on the first choice"
+    return [f"balance ({d['setting']}): {head}", f"  {d['line']}", "  the numbers behind it, as the tools reported them:"] \
+        + numbers_lines(d, "    ")
+
+
+def takeover_reason(atts, i, s=None):
+    a = atts[i]
+    if i == 0 and a["plan"] == "backup":
+        if ((s or {}).get("balance") or {}).get("shifted"):
+            return "started on the backup by balancing (see balance above)"
+        return "started on the backup: the first choice's tool wasn't available"
+    if i == 0:
+        return ""
+    before = atts[i - 1]
+    if a["plan"] == before["plan"]:
+        return ""
+    if a["plan"] == "escalate":
+        return f"moved up from {describe(before)} after failed checks, starting from the handoff note"
+    if before.get("outcome") == "limit":
+        return f"handoff: took over from {describe(before)} when its usage limit ran out"
+    return f"handoff: took over from {describe(before)} with `baton continue --switch`"
+
+
+def _all(atts, key):
+    return list(dict.fromkeys(x for a in atts for x in a.get(key, [])))

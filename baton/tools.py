@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from . import limits
@@ -52,12 +53,17 @@ def clean_env():
     return env
 
 
+def no_connectors(cfg):
+    """Claude flags that load no MCP servers, so the user's own connectors stay out of baton's calls."""
+    return ["--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}'] if cfg["claude_strict_mcp"] else []
+
+
 def worker_command(plan, project, run_dir, cfg, session=None):
     """The command for one worker step. The prompt goes in on stdin."""
     model, effort = plan["model"], plan["effort"]
     if plan["tool"] == "claude":
         cmd = [binary("claude"), "-p", "--output-format", "stream-json", "--verbose",
-               "--model", model, "--effort", effort,
+               "--model", model, "--effort", effort, *no_connectors(cfg),
                "--permission-mode", "acceptEdits", "--permission-prompts", "none",
                "--add-dir", str(run_dir),
                "--allowedTools", *cfg["claude_allowed_tools"],
@@ -75,7 +81,7 @@ def worker_command(plan, project, run_dir, cfg, session=None):
             "--cd", str(project), "--add-dir", str(run_dir), "--color", "never", "-"]
 
 
-def ask(plan, prompt, timeout=180):
+def ask(plan, prompt, cfg, timeout=180):
     """A one-shot question with no tools and no project access (used by the sorter).
 
     Returns (answer_text, problem). problem is None, or {'limit': {...}} or {'error': '...'}.
@@ -88,7 +94,7 @@ def ask(plan, prompt, timeout=180):
                    "--color", "never", "-o", str(answer_file), "-"]
         else:
             cmd = [binary("claude"), "-p", "--model", plan["model"], "--effort", plan["effort"],
-                   "--output-format", "json", "--tools", "", "--no-session-persistence"]
+                   "--output-format", "json", "--tools", "", "--no-session-persistence", *no_connectors(cfg)]
         try:
             p = subprocess.run(cmd, input=prompt, cwd=tmp, env=clean_env(), umask=USER_UMASK,
                                capture_output=True, text=True, timeout=timeout)
@@ -113,3 +119,49 @@ def ask(plan, prompt, timeout=180):
         if hit:
             return "", {"limit": hit}
         return "", {"error": (error_text.strip().splitlines() or [f"exit {p.returncode}"])[-1][:300]}
+
+
+CHECK_PROMPT = "Reply with the single word OK."
+
+
+def usage_check(plan, cfg, timeout=90):
+    """One tiny Claude call with no tools and no project, made only to get Claude Code's own
+    plan-usage report (its rate_limit_event). Returns a record for ~/.baton/checks.jsonl."""
+    record = {"at": time.time(), "tool": "claude", "model": plan["model"], "effort": plan["effort"], "model_id": None,
+              "tokens": {"input": 0, "cached": 0, "output": 0}, "plan_usage": None, "outcome": "no report"}
+    cmd = [binary("claude"), "-p", "--model", plan["model"], "--effort", plan["effort"],
+           "--output-format", "stream-json", "--verbose", "--tools", "", "--no-session-persistence",
+           *no_connectors(cfg)]
+    with tempfile.TemporaryDirectory(prefix="baton-check-") as tmp:
+        try:
+            p = subprocess.run(cmd, input=CHECK_PROMPT, cwd=tmp, env=clean_env(), umask=USER_UMASK,
+                               capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            record["outcome"] = f"no answer within {timeout}s"
+            return record
+    errors = [p.stderr]
+    for line in p.stdout.splitlines():
+        try:
+            e = json.loads(line)
+        except json.JSONDecodeError:
+            errors.append(line)
+            continue
+        if not isinstance(e, dict):
+            continue
+        if e.get("type") == "system" and e.get("subtype") == "init":
+            record["model_id"] = e.get("model")
+        elif e.get("type") == "rate_limit_event" and isinstance(e.get("rate_limit_info"), dict):
+            record["plan_usage"] = {"at": time.time(), "info": e["rate_limit_info"]}
+        elif e.get("type") == "result":
+            usage = e.get("usage") or {}
+            record["tokens"] = {"input": usage.get("input_tokens", 0) + usage.get("cache_creation_input_tokens", 0),
+                                "cached": usage.get("cache_read_input_tokens", 0), "output": usage.get("output_tokens", 0)}
+            if e.get("is_error"):
+                errors.append(e.get("result") or "error")
+    if record["plan_usage"]:
+        record["outcome"] = "ok"
+    elif limits.detect("claude", "\n".join(errors)):
+        record["outcome"] = "usage limit"
+    elif p.returncode:
+        record["outcome"] = "error: " + ([x for x in "\n".join(errors).splitlines() if x.strip()] or [f"exit {p.returncode}"])[-1][:200]
+    return record

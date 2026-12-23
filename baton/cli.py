@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import config, engine, overview, router, runs, tools
+from . import balance, config, engine, overview, proof, router, runs, tools, usage
 from .config import ConfigError, describe, plan
 
 
@@ -70,6 +70,7 @@ def parser():
     run.add_argument("--route", help="use this route instead of sorting")
     run.add_argument("--plan", help="a file with a detailed plan or spec for the worker to follow")
     run.add_argument("--dry-run", action="store_true", help="show the route and commands, start nothing")
+    run.add_argument("--no-balance", action="store_true", help="start on the first choice whatever the plans' usage")
     run.add_argument("--background", action="store_true", help="start and return at once; `baton wait` shows the result")
     cont = sub.add_parser("continue", help="pick up the latest unfinished run here, or a given one")
     cont.add_argument("run_id", nargs="?", help="a run id, or the first 6 or more characters of one; otherwise your answer")
@@ -82,6 +83,11 @@ def parser():
     for name, text in (("status", "recent runs in this project"), ("stats", "runs, tokens, limits and backups per route and tool")):
         view = sub.add_parser(name, help=text)
         view.add_argument("--all", action="store_true", help="every project, not just this one")
+    used = sub.add_parser("usage", help="plan usage left as each tool reported it, recent runs, and the last 10")
+    used.add_argument("--days", type=int, default=7, help="the period for the run counts (default 7)")
+    used.add_argument("--all", action="store_true", help="every project, not just this one")
+    proof_of = sub.add_parser("show", help="the evidence for one run: models asked for and reported, files, tests, handoffs")
+    proof_of.add_argument("run_id", help="a run id, or the first 6 or more characters of one")
     return p
 
 
@@ -102,8 +108,17 @@ def cmd_run(args, project, cfg):
     first, backup = plan(route["first"], cfg), plan(route["backup"], cfg)
     line = f"baton → {choice['route']}: {describe(first)}, backup {describe(backup)} · {choice['reason']}"
     print(line)
+    balanced = balance.decide(cfg, choice["route"], project, args.no_balance)
+    if balanced["line"]:
+        print(balanced["line"])
+    elif args.dry_run:
+        print(f"balance: off, because {balanced['off']}.")
+    if balanced["hold"] and not args.dry_run:
+        return 5
     if args.dry_run:
-        asked = "only the sorter was asked; no worker started" if choice["sorted"] else "nothing started"
+        asked = [what for what, made in (("the sorter", choice["sorted"]),
+                                          (f"{len(balanced['checks'])} usage check", balanced["checks"])) if made]
+        asked = f"only {' and '.join(asked)} {'was' if len(asked) == 1 else 'were'} asked; no worker started" if asked else "nothing started"
         print(f"dry run: {asked}. Project {project}, config {Path(cfg['source']).name}")
         run_dir = runs.home() / "runs" / "<run-id>"
         for label, p in (("first", first), ("backup", backup)):
@@ -114,7 +129,7 @@ def cmd_run(args, project, cfg):
         if "escalate" in route:
             print(f"after {cfg['failed_checks_before_escalate']} failed checks: {describe(plan(route['escalate'], cfg))}")
         return 0
-    return engine.start(cfg, project, choice, plan_text)
+    return engine.start(cfg, project, choice, plan_text, balanced)
 
 
 def cmd_continue(args, project, cfg):
@@ -148,7 +163,8 @@ def cmd_continue(args, project, cfg):
 def run_argv(args):
     """The same run for a background baton, built from the parsed arguments: no shell, no re-parsing of the task."""
     flags = (["--route", args.route] if args.route else []) + (["--plan", str(Path(args.plan).resolve())] if args.plan else [])
-    return ["run"] + flags + (["--dry-run"] if args.dry_run else []) + ["--", args.task]
+    flags += (["--dry-run"] if args.dry_run else []) + (["--no-balance"] if args.no_balance else [])
+    return ["run"] + flags + ["--", args.task]
 
 
 def jobs_dir():
@@ -207,6 +223,26 @@ def cmd_stats(args, project, cfg):
     return 0
 
 
+def cmd_usage(args, project, cfg):
+    if args.days < 1:
+        raise ConfigError("--days should be 1 or more")
+    print(usage.view(project, args.all, args.days))
+    return 0
+
+
+def cmd_show(args, project, cfg):
+    run = overview.find(args.run_id, project) or overview.find(args.run_id)
+    if not run:
+        print(f"baton: no run '{args.run_id}'. Give a full run id, or its first 6 or more characters (`baton status --all` lists them).")
+        return 2
+    try:
+        run_cfg = config.load(run.state["project"])
+    except ConfigError:
+        run_cfg = cfg  # that run's project config is gone or broken, so compare against this one
+    print(proof.show(run, run_cfg))
+    return 0
+
+
 def show(cmd):
     """A command for display: program name only, long tool lists shortened to a count."""
     out, counting = [Path(cmd[0]).name], None
@@ -224,7 +260,8 @@ def show(cmd):
     return shlex.join(out)
 
 
-COMMANDS = {"run": cmd_run, "continue": cmd_continue, "status": cmd_status, "stats": cmd_stats, "wait": cmd_wait}
+COMMANDS = {"run": cmd_run, "continue": cmd_continue, "status": cmd_status, "stats": cmd_stats, "wait": cmd_wait,
+            "usage": cmd_usage, "show": cmd_show}
 
 if __name__ == "__main__":
     sys.exit(main())

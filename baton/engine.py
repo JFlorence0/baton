@@ -10,17 +10,22 @@ After each attempt:
                      move up to the route's 'escalate' plan if it has one, otherwise stop.
 """
 import os
+import re
 
 from . import config, prompts, runs, tools, workers
 from .config import describe
 
 
-def start(cfg, project, choice, plan_text=""):
+def start(cfg, project, choice, plan_text="", balanced=None):
     key = startable(cfg, choice["route"])
+    if balanced and balanced["start"] == "backup" and key == "first":
+        key = "backup"  # balancing: decided once, here, and never again while the run lasts
     for other in runs.active_in(project):
         print(f"baton: note: run {other.id} ({other.state['route']}) is also active in this project; carrying on.")
     run = runs.Run.create(project, choice["task"], choice["route"], choice["reason"], plan_text)
     run.state["current"] = key
+    if balanced:
+        run.state["balance"] = {k: v for k, v in balanced.items() if k != "hold"}
     route = cfg["routes"][run.state["route"]]
     return drive(run, cfg, prompts.worker(run, config.plan(route[key], cfg), cfg), resume=False)
 
@@ -109,6 +114,14 @@ def drive(run, cfg, prompt, resume):
             if key == "backup" and first_missing:  # started on the backup because the first choice can't run here
                 return finish(run, "limit_stopped", f"{describe(plan)} hit its usage limit, and the first choice can't "
                                                     f"run here ({first_missing}). {reset_times(s)} `baton continue` resumes it.")
+            first = config.plan(route["first"], cfg)
+            if key == "backup" and (s.get("balance") or {}).get("shifted") and first["tool"] not in s["out"]:
+                # balancing started it on the backup; the first choice was running high, not out
+                print(f"baton: {plan['model']} hit its usage limit; handing over to {describe(first)}.")
+                s["current"] = "first"
+                prompt = prompts.takeover(run, first, cfg, describe(plan), "its usage limit ran out")
+                resume = False
+                continue
             if key == "backup" or (backup and backup["tool"] in s["out"]):
                 return finish(run, "out_of_plans", "Both plans are out. " + reset_times(s))
             if backup is None:
@@ -163,8 +176,12 @@ def short(text, width=90):
     return first[:width] + ("…" if len(first) > width or "\n" in text.strip() else "")
 
 
+ANSWER_LINES = 60  # a text answer longer than this goes to answer.md; the report shows the start
+
+
 def report(run):
-    """Under 10 lines for the chat. Everything else stays in the run folder."""
+    """For the chat. A run that changed files gets under 10 lines; one that only answered gets the
+    whole answer too. Everything else stays in the run folder."""
     s = run.state
     atts = s["attempts"]
     used = " → ".join(dict.fromkeys(f"{a['model']} {a['effort']}" + (f" [{a['model_id']}]" if a.get("model_id") else "")
@@ -195,7 +212,38 @@ def report(run):
         lines.append("run yourself: " + " ; ".join(todo)[:200])
     if s["message"]:
         lines.append(s["message"][:400])
-    elif last.get("messages"):
-        lines.append("summary: " + last["messages"][-1].strip().splitlines()[0][:200])
     lines = "\n".join(lines).splitlines()[:9]
-    return "\n".join(lines + [f"log: {run.dir}"])
+    answer = workers.answer_text(last["messages"][-1]) if last.get("messages") else ""
+    if answer and not files and s["status"] != "needs_decision":  # the answer is the result: show all of it
+        return "\n".join(lines + ["answer:"] + answer_block(run, answer) + [f"log: {run.dir}"])
+    summary, cut = summary_lines(answer, 9 - len(lines)) if answer and not s["message"] else ([], False)
+    return "\n".join(lines + summary + [f"log: {run.dir}" + (f" · full answer: baton show {s['id']}" if cut else "")])
+
+
+def answer_block(run, answer):
+    rows = answer.splitlines()
+    if len(rows) <= ANSWER_LINES:
+        return rows
+    saved = run.dir / "answer.md"
+    saved.write_text(answer + "\n")
+    return rows[:ANSWER_LINES] + [f"… {len(rows) - ANSWER_LINES} more lines in {saved}"]
+
+
+def summary_lines(answer, room):
+    """The answer's first lines that fit, never ending on a line that only introduces a list.
+    Returns (lines, whether some of the answer was left out)."""
+    rows = [r for r in answer.splitlines() if r.strip()]
+    if room <= 0 or not rows:
+        return [], bool(rows)
+    take = rows[:room]
+    while len(take) > 1 and introduces(take[-1]):
+        take.pop()
+    if introduces(take[-1]):  # only the intro fits: the first line with content says more
+        take = [next((r for r in rows if not introduces(r)), take[-1])]
+    lines = ["summary: " + take[0][:200]] + ["  " + r[:200] for r in take[1:]]
+    return lines, len(take) < len(rows)
+
+
+def introduces(line):
+    """'Here is what changed:' and '**Changes:**' only lead into what follows."""
+    return re.sub(r"[\s*_]+$", "", line).endswith(":")

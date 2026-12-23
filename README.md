@@ -6,7 +6,9 @@
 
 You describe a coding task. Baton picks a route for it, runs it in **Claude Code** or **Codex**
 with the right model and effort, and if that plan's usage runs out partway through, it hands
-the work to a backup with a handoff note. You never pick a model.
+the work to a backup with a handoff note. Before a run starts, it can also start on the backup
+when the first choice's plan is running high and the other has more room ([Balancing](#balancing)).
+You never pick a model.
 
 ```
 $ baton run "the shopping list export does nothing on Android"
@@ -27,7 +29,17 @@ environment of every worker and sorting call: `ANTHROPIC_API_KEY`, `ANTHROPIC_AU
 settings, Codex signed in with an API key instead of a ChatGPT plan, or a cloud setup such as
 Amazon Bedrock or Google Vertex AI still applies. Check how each tool is signed in.
 
-Python 3 standard library only, about 1,500 lines.
+**Claude calls load no MCP servers.** Every Claude call baton makes (workers, the haiku sorter
+and usage checks) starts with `--strict-mcp-config --mcp-config '{"mcpServers":{}}'`, so your
+own MCP servers and connectors aren't loaded and a worker can't use them. Set
+`"claude_strict_mcp": false` to load them. With no servers, Claude Code puts its own `Artifact`,
+`ArtifactComments` and `ArtifactData` tools in their place, and sends them in full, while a
+connector's tools are held back until a worker searches for them. On one Mac that made a
+worker's first turn bigger, not smaller: 40,670 tokens against 34,718. A coding worker has no
+use for artifacts, so `claude_denied_tools` blocks those three as well, which brought the same
+run down to 27,379. A project with its own `claude_denied_tools` should list them too.
+
+Python 3 standard library only, about 2,200 lines.
 
 ## What you need
 
@@ -66,6 +78,11 @@ Everything baton saves goes in `~/.baton/`, never in your project:
   CLAUDE.md or AGENTS.md), every raw event the workers printed (which includes what they read and
   the output of commands they ran), baton's handoff note and the worker's own note.
 - `jobs/`: the output of background runs. `limits.jsonl`: every usage-limit message seen.
+- `checks.jsonl`: every usage check baton made before balancing (one tiny Claude call each) and
+  what it reported.
+- Each run also keeps the plan-usage report Claude Code printed, if any, for `baton usage`.
+- `runs/<id>/answer.md`: a worker's answer, when the run changed no files and the answer is
+  longer than the 60 lines the report shows.
 
 Folders are made readable by you only (700) and files likewise (600); baton fixes older ones each
 time it runs. Nothing is uploaded anywhere and nothing is deleted for you: it's kept until you
@@ -102,11 +119,92 @@ work to baton and answers quick questions itself. If a chat dies, open the other
 
 | Command | What it does |
 |---|---|
-| `baton run "<task>" [--route NAME] [--plan FILE] [--dry-run] [--background]` | Route and run a task. `-` as the task reads it from stdin. `--plan` gives the worker a spec or plan to follow. |
+| `baton run "<task>" [--route NAME] [--plan FILE] [--dry-run] [--no-balance] [--background]` | Route and run a task. `-` as the task reads it from stdin. `--plan` gives the worker a spec or plan to follow. `--no-balance` starts on the first choice whatever the plans' usage. |
 | `baton continue [RUN] ["answer"] [--switch] [--background]` | Resume the latest unfinished run here (or RUN). Give an answer if it is waiting for a decision; `-` reads it from stdin. RUN is a full run id or its first 6 or more characters, from this project; anything else is taken as your answer. `--switch` hands it to the other plan. |
 | `baton wait [RUN]` | Wait for a `--background` run (up to 9 minutes per call) and print its report. |
 | `baton status [--all]` | Recent runs in this project. |
 | `baton stats [--all]` | Runs, tokens, limits hit, backups used and moves up, per route and tool. |
+| `baton usage [--days 7] [--all]` | Plan usage left as each tool last reported it, the runs in the period (including the ones balancing started on the backup, and baton's usage checks), and the last 10 runs. Read-only. |
+| `baton show RUN` | The evidence for one run: the balancing decision and its numbers, models asked for and reported, sessions, files, tests, handoffs. Read-only. |
+
+## Check that it's working
+
+Both commands only read what's already on disk. They start no worker and ask no model.
+
+`baton usage` shows how much of each plan is left, as the tools themselves last reported it:
+
+```
+$ baton usage
+Plan usage left, as each tool last reported it (baton never estimates):
+  claude 5-hour: 64% left (36% used), resets Thu 07 Jan 16:00 · weekly: 81% left (19% used), resets Mon 11 Jan 09:00 · reported 12m ago in run 20260107-142210-9c1e
+  codex  5-hour: unknown (it was 71% used, but that window reset at Thu 07 Jan 13:30) · weekly: 88% left (12% used), resets Sun 10 Jan 18:45 · reported 3h ago in Codex's session files
+
+Runs in the last 7 days (this project): 9
+  tool   model that ran           runs tries    input   cached   output
+  claude claude-sonnet-5-6           6     7      41k     820k      18k
+  claude claude-opus-5-6             1     1      12k     190k       6k
+  codex  gpt-6.2-sol                 3     3      35k     410k       9k
+  handoffs 1 · moves up 1 · failures 1 (checks_failed 1) · waiting for you 0 · started on the backup by balancing 1
+    20260107-110512-4a7b  feature: Claude 5-hour is 81% used, Codex 22%, so starting on gpt-6.2-sol medium (codex)
+  usage checks (tiny Claude calls to refresh its numbers before balancing): 2 (haiku low), 2 got a report · input 7k · cached 1k · output 8
+
+Last 9 runs (this project; `baton show <id>` for the evidence):
+  01-07 14:22  fix the timer on the cooking …  feature    claude-sonnet-5-6      passed             done            20260107-142210-9c1e
+  01-07 11:05  add servings to the shopping…  feature    gpt-6.2-sol            passed             done            20260107-110512-4a7b
+  ...
+```
+
+- **Where the numbers come from.** Claude Code reports usage in the events its workers print,
+  so the Claude line only changes when baton runs a Claude worker. Codex writes its usage into its
+  own session files (`~/.codex/sessions`), so the Codex line also reflects your own Codex chats.
+  Baton reads only the usage lines near the end of the newest few files, and never a login file.
+- **How old it is.** Each line says when the number was reported. If a window has reset since,
+  the old number no longer applies, so it shows `unknown` with what it last was. With no report
+  at all, it shows `unknown`. Baton never fills in a number itself.
+- **Compare with the tools.** Type `/usage` in a Claude Code chat, and open Codex's own usage page
+  (or type `/status` in a Codex chat). The percentages and reset times should match what baton
+  shows, allowing for anything you've used since baton's number was reported.
+
+`baton show` is the record for one run, built from what the tools reported, not from what baton
+asked for:
+
+```
+$ baton show 20260107-110512
+run 20260107-110512-4a7b · feature · done
+mismatches: none
+task: add servings to the shopping list
+route: feature, because gpt-6-luna: a new feature in one area
+balance (yes): SHIFTED to the backup
+  balance: Claude 5-hour is 81% used, Codex 22%, so starting on gpt-6.2-sol medium (codex)
+  the numbers behind it, as the tools reported them:
+    claude: 5-hour 81% used, resets Thu 07 Jan 13:00; weekly 30% used, resets Mon 11 Jan 09:00 · reported 11:05 in a usage check (haiku)
+    codex: 5-hour 22% used, resets Thu 07 Jan 14:40; weekly 12% used, resets Sun 10 Jan 18:45 · reported 10:52 in Codex's session files
+    usage check: haiku low, ok, Claude Code reported claude-haiku-5-5
+attempts:
+  1. backup   asked for gpt-6.2-sol medium (codex); Codex reported gpt-6.2-sol, effort medium
+     session 0193c7d2-6a4e-7f10-b5c8-2e9f41d06a77 · done
+     started on the backup by balancing (see balance above)
+files touched (from the workers' own events):
+  src/shoppingList/servings.ts
+  src/shoppingList/servings.test.ts
+test runs (from the workers' own events, oldest first):
+  passed  npx vitest run src/shoppingList/servings.test.ts
+final answer:
+  Added a servings field to each shopping list item and a test for scaling it.
+handoff note: /Users/you/.baton/runs/20260107-110512-4a7b/handoff.md
+raw log: /Users/you/.baton/runs/20260107-110512-4a7b/events.jsonl  (prompts: attempt-N.prompt.txt, errors: attempt-N.stderr)
+```
+
+`final answer:` is the last worker's whole final message, without the `CHECKS:` style lines it
+writes for baton.
+
+When a tool reports a different model or effort from the one baton asked for, the second line
+says `MISMATCHES` and each one is marked `MISMATCH:` under its attempt. A model the tool never
+reported shows as unconfirmed, never as a match. Each session ID is the tool's own, so you can find
+the same session in Claude Code's `--resume` list or in Codex's session files.
+
+These commands show what ran and what the tools reported. They don't measure money or usage
+saved, and baton makes no claim about either.
 
 ## How a route is chosen
 
@@ -117,21 +215,97 @@ work to baton and answers quick questions itself. If a chat dies, open the other
    If it's unsure between two routes, baton takes the stronger one for sync, auth or payments and
    the cheaper one otherwise.
 
+## Balancing
+
+Before a run starts, baton looks at how much of each plan is left, and can start on the route's
+backup instead of its first choice. It decides once, when the run starts. A running task is never
+moved, and `baton continue` stays on the same tool unless you pass `--switch`.
+
+It starts on the backup only when both of these are true:
+
+- **The first choice's plan is running high.** Its 5-hour window is 75% or more used, or its
+  weekly window is 15 or more points ahead of pace. Pace is the share of the week that has passed:
+  60% used halfway through the week is 10 points ahead. Pace is ignored in a weekly window's
+  first 24 hours, and a 5-hour window that resets within 15 minutes is no reason to shift.
+- **The backup's plan clearly has more room.** It isn't running high itself, and it has at least
+  20 points more left in the window that triggered the shift.
+
+It works both ways, Claude to Codex and Codex to Claude. If both plans are running high, the run
+starts on the first choice and says so. A number baton doesn't have means the first choice:
+baton never guesses. Every run on a balancing route prints one line saying why, and so does a dry
+run:
+
+```
+$ baton run "feature: add a cooking timer to each recipe step"
+baton → feature: sonnet medium (claude), backup gpt-6.2-sol medium (codex) · named at the start of the task
+balance: Claude 5-hour is 81% used, Codex 22%, so starting on gpt-6.2-sol medium (codex)
+```
+
+Other lines you may see:
+
+```
+balance: Codex weekly is 70% used with 50% of the week gone, Claude 30%, so starting on sonnet low (claude)
+balance: Claude 5-hour 40% used, weekly 22% used with 35% of the week gone: not running high, so starting on sonnet medium (claude)
+balance: Claude 5-hour is 81% used, and Codex 5-hour is 78% used: both are running high, so starting on sonnet medium (claude)
+balance: Claude 5-hour is 81% used, but Codex's usage is unknown (no report yet), so starting on sonnet medium (claude)
+balance: Claude 5-hour is 81% used, and Codex weekly is 80% used with 50% of the week gone: both are running high, so starting on sonnet medium (claude)
+```
+
+If a balanced run's backup then hits a real usage limit, it hands over to the first choice in the
+usual way, with the handoff note.
+
+**Where the numbers come from.** The same places as `baton usage`. Codex's come from its own
+session files. Claude's come from the last report a Claude worker printed. When that's more than
+30 minutes old, baton makes one tiny call to haiku, with no tools and no project, only to get a
+fresh report. It does that only when a balancing route needs Claude's number. Each check is saved
+in `~/.baton/checks.jsonl` and counted in `baton usage`.
+
+**A window that has reset since its last report has room.** For the decision it counts as 0%
+used, and the plan's other window is still checked. `baton usage` keeps showing it as `unknown`,
+because baton doesn't know the new number, and the balance line says so:
+
+```
+balance: Claude 5-hour is 81% used, Codex 5-hour: reset since last report, treated as empty, so starting on gpt-6.2-sol medium (codex)
+```
+
+A plan that has never reported a number is unknown, and baton never shifts work onto it.
+
+**Each route says whether it balances**, with `"balance"`:
+
+- `"yes"`: as above.
+- `"no"`: always start on the first choice, and switch only on a real limit. For work you want to
+  keep on one model, such as sync, auth or database changes. A route without the setting is `"no"`.
+- `"ask"`: for a route whose backup is `stop` because a batch can't change models partway, such
+  as illustrations in one style. If its plan is running high, baton doesn't start the run, tells
+  you, and exits with code 5:
+
+  ```
+  balance: Claude 5-hour is 81% used. The art route can't switch models partway, so baton didn't start it. Start it anyway with --no-balance, or wait for Claude's reset (5-hour at Thu 07 Jan 16:00).
+  ```
+
+**An explicit choice wins.** `--no-balance` turns it off for one run. `"balance": {"on": false}`
+in `.baton.json` turns it off for every route. The thresholds are in the same object (see Config).
+
+Balancing only chooses where a run starts, from what the tools report. It doesn't measure money or
+usage saved, and baton makes no claim about either.
+
 ## Config
 
 Baton reads `.baton.json` from your project (the nearest one above where you run it), laid over
 [`baton.example.json`](baton.example.json). Top-level keys you set replace the example's, except
-`refuse`, where your rules come first and the example's still apply.
+`refuse`, where your rules come first and the example's still apply, and `balance`, where the
+settings you name replace only those ones.
 
 ```json
 {
   "routes": {
-    "hard":    {"use_for": "sync, auth, payments, hard bugs", "first": "opus high", "backup": "gpt-6.3-astra high", "cost": 5},
+    "hard":    {"use_for": "sync, auth, payments, hard bugs", "first": "opus high", "backup": "gpt-6.3-astra high", "cost": 5, "balance": "no"},
     "feature": {"use_for": "features, performance problems, bugs with an unknown cause",
-                "first": "sonnet medium", "backup": "gpt-6.2-sol medium", "cost": 3, "escalate": "opus medium"},
-    "art":     {"use_for": "illustrations for recipe cards, all in one style", "first": "opus medium", "backup": "stop", "cost": 4},
-    "bulk":    {"use_for": "renames, bulk edits, finding files", "first": "gpt-6-luna medium", "backup": "haiku medium", "cost": 1}
+                "first": "sonnet medium", "backup": "gpt-6.2-sol medium", "cost": 3, "escalate": "opus medium", "balance": "yes"},
+    "art":     {"use_for": "illustrations for recipe cards, all in one style", "first": "opus medium", "backup": "stop", "cost": 4, "balance": "ask"},
+    "bulk":    {"use_for": "renames, bulk edits, finding files", "first": "gpt-6-luna medium", "backup": "haiku medium", "cost": 1, "balance": "yes"}
   },
+  "balance": {"five_hour_high": 80},
   "default_route": "bulk",
   "refuse": [
     {"name": "publishing recipe photos", "pattern": "\\bpublish\\w*.{0,30}photos?", "command": "npm run photos:publish"}
@@ -146,9 +320,12 @@ Baton reads `.baton.json` from your project (the nearest one above where you run
 | `routes.*.use_for` | What the sorter reads to pick the route. Be concrete. |
 | `routes.*.cost` | 1 (cheapest) to 5 (strongest), used when the sorter is unsure. |
 | `routes.*.escalate` | A stronger plan to move up to after `failed_checks_before_escalate` (2) failed attempts. |
+| `routes.*.balance` | `"yes"`, `"no"` or `"ask"`: whether a run may start on the backup when the first choice's plan is running high (see [Balancing](#balancing)). Missing means `"no"`. |
+| `balance` | `on` (true; false turns balancing off for every route), `five_hour_high` (75: percent used), `weekly_ahead_of_pace` (15: points), `weekly_ignore_first_hours` (24), `more_room` (20: points), `ignore_five_hour_reset_within_minutes` (15), `claude_check_after_minutes` (30) and `claude_check` (`"haiku low"`: the model for the usage check). |
 | `default_route`, `sensitive_route`, `sensitive_words` | When the sorter can't be reached, sync/auth/payments words send a task to `sensitive_route` and the rest go to `default_route`. When the sorter is unsure between two routes, the same words make it take the stronger one. |
 | `refuse` | Patterns for tasks baton won't run (deploys, store releases, OTA updates, publishing, migrations, social posting, production), each with the command to show you. |
-| `claude_allowed_tools`, `claude_denied_tools` | What Claude workers may run, in Claude Code's permission syntax. Anything not allowed is denied. Put your test commands here (see Limits: this is a guardrail, not a sandbox). |
+| `claude_allowed_tools`, `claude_denied_tools` | What Claude workers may run, in Claude Code's permission syntax. Anything not allowed is denied. Put your test commands here (see Limits: this is a guardrail, not a sandbox). The example also denies `Artifact`, `ArtifactComments` and `ArtifactData` (see above), so keep them if you write your own list. |
+| `claude_strict_mcp` | `true`: every Claude call starts with `--strict-mcp-config` and no servers, so your MCP servers and connectors aren't loaded. `false` loads them as in your own Claude Code. |
 | `translation_script` | If set, workers add English strings only and tell you to run this. |
 | `codex_cant_run` | Tests Codex's sandbox can't run, such as ones that need a local database. Codex workers skip them, run what they can, and baton lists the skipped ones for you to run. |
 | `expected_claude_models` | What `opus`/`sonnet`/`haiku` should resolve to. Baton warns when the installed Claude Code maps them differently, which usually means it needs updating. |
@@ -202,6 +379,11 @@ Claude Code has no sandbox by default. It asks before each `baton` command until
   stops is listed as "NOT run here, run these yourself", never as passed. Set `codex_cant_run`
   so Codex workers know which tests not to try, or route that work to Claude first.
 - **The sorter is a model and can be wrong.** Put the route name first to override it.
+- **Balancing is only as fresh as the last report.** Codex's numbers change only when Codex is
+  used on this computer, so use on another computer or the web shows up late. A window that reset
+  since the last report counts as empty, which is wrong if that plan was used elsewhere since.
+  Claude's numbers are at most 30 minutes old, or refreshed with a usage check, which is one more
+  small call on your Claude plan.
 - **The handoff note is written as the worker goes.** If a worker is cut off between an edit and
   its next note update, baton marks the note as behind and lists the files changed since.
 - **"Continue" in a new chat depends on the chat model following the skill.** In tests Claude
@@ -214,7 +396,8 @@ directions), a decision answered with `baton continue` (both tools, same session
 failed check retried in the same session (both tools), a move up from sonnet to opus after two
 failed checks, gpt-6.3-astra and haiku as workers, haiku as the backup sorter, and chats in
 Claude Code and Codex handing work to baton and saying "continue", including a task with quotes,
-`$( )`, backticks and two lines sent through the skill's stdin heredoc. Not yet proven:
+`$( )`, backticks and two lines sent through the skill's stdin heredoc, a real usage check, and
+one run that balancing started on Codex (with temporary low thresholds). Not yet proven:
 
 - **A real usage limit.** None has been hit for real. Detection is built from the wording inside
   the installed tools and tested with pretend ones.
@@ -228,6 +411,15 @@ Claude Code and Codex handing work to baton and saying "continue", including a t
   localhost, so it can't run tests that need a local database or server. Baton lists those tests
   as not run, with the exact command, and never counts them as passed or failed. That is tested
   with pretend workers; no real Codex worker has met a database test yet.
+- **A real shift at the real thresholds.** One real run has been started on the backup by
+  balancing: a tiny feature task moved from Claude to Codex, after a real usage check, with
+  Codex's 5-hour window counted as empty because it had reset. That used a temporary config with
+  the thresholds at 0, because both plans had plenty of room. No run has shifted at the default
+  thresholds yet, and the edge cases (pace, the 20-point gap, a reset about to happen, `ask`) are
+  tested with pretend tools and pretend numbers only.
+- **`baton usage` next to the tools' own pages.** Its Codex numbers matched the newest line in
+  Codex's session file on one Mac, but nobody has yet compared either line with `/usage` or
+  Codex's usage page by eye.
 - **Two runs editing the same files** at once (they will clash).
 - **Linux and Windows.**
 

@@ -190,6 +190,29 @@ def active_in(project):
             and r.state["status"] == "running" and pid_alive(r.state.get("pid"))]
 
 
+def log_check(entry):
+    """Every usage check baton made (a tiny call to refresh Claude's numbers), so `baton usage` can count them."""
+    home().mkdir(parents=True, exist_ok=True)
+    with open(home() / "checks.jsonl", "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+def checks():
+    try:
+        rows = (home() / "checks.jsonl").read_text().splitlines()
+    except OSError:
+        return []
+    found = []
+    for row in rows:
+        try:
+            entry = json.loads(row)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(entry, dict) and isinstance(entry.get("at"), (int, float)):
+            found.append(entry)
+    return found
+
+
 def log_limit(entry):
     """Every limit message ever seen, in one file, so the wording in limits.json is easy to check."""
     home().mkdir(parents=True, exist_ok=True)

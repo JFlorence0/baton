@@ -108,6 +108,14 @@ def checks(att, final):
     return "checks_failed", f"last test run failed: {last['command']}"
 
 
+BOOKKEEPING = re.compile(r"^[ \t]*(CHECKS|ALREADY_FAILING|RUN_YOURSELF|NOT_RUN):.*$\n?", re.M)
+
+
+def answer_text(text):
+    """The worker's final answer for a person: without the closing lines baton reads and reports itself."""
+    return re.sub(r"\n{3,}", "\n\n", BOOKKEEPING.sub("", text or "")).strip()
+
+
 def closing_lines(text, label):
     values = [v.strip() for v in re.findall(rf"^\s*{label}:\s*(.+)$", text, re.M)]
     return [v for v in values if not re.match(r"(none|n/a|-)?\s*(\(|$)", v, re.I)]
@@ -163,6 +171,9 @@ class ClaudeEvents(Events):
             if want and e.get("model") and not e["model"].startswith(want):
                 self.att["warning"] = (f"{self.att['model']} ran as {e['model']}, expected {want}. "
                                        "Update Claude Code (claude update).")
+        elif kind == "rate_limit_event" and isinstance(e.get("rate_limit_info"), dict):
+            # Claude Code's own plan-usage report. It doesn't say when it was made, so note when it arrived.
+            self.att["plan_usage"] = {"at": time.time(), "info": e["rate_limit_info"]}
         elif kind == "assistant":
             for part in e.get("message", {}).get("content", []):
                 if part.get("type") == "text" and part.get("text", "").strip():

@@ -43,6 +43,7 @@ class BatonTest(unittest.TestCase):
         env.pop("BATON_WORKER", None)
         env.update(BATON_CLAUDE=str(FAKES / "claude"), BATON_CODEX=str(FAKES / "codex"),
                    FAKE_DIR=str(self.fake), BATON_HOME=str(self.home), HOME=str(self.tmp / "user"),
+                   CODEX_HOME=str(self.tmp / "user" / ".codex"),
                    ANTHROPIC_API_KEY="sk-test", ANTHROPIC_AUTH_TOKEN="t", OPENAI_API_KEY="sk-test", CODEX_API_KEY="c")
         return env
 

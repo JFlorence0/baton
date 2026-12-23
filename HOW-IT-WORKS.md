@@ -22,16 +22,34 @@ A plain walk through one run, then where each part lives.
    for sync, auth or payments, the cheaper one otherwise. Baton prints the choice and the reason
    in one line.
 
-4. **A run folder** is made in `~/.baton/runs/<id>/`, outside your project, so parallel runs never
+4. **Balancing** (`balance.py`), only on a route with `"balance": "yes"` or `"ask"`, and only now,
+   before the run exists. Baton reads the first choice's plan usage: Codex's from its session
+   files, Claude's from the last report a Claude worker printed, refreshed with one tiny haiku
+   call (no tools, no project) when it's over 30 minutes old. A window that has reset since its
+   report has room, so it counts as 0% used (the line says "reset since last report, treated as
+   empty"), and the other window is still checked. A plan that has never reported is unknown, and
+   work is never shifted onto it. If the first choice isn't running
+   high (5-hour at 75% or more, or weekly 15 points ahead of the week's pace after its first day,
+   and not about to reset), it starts there. If it is, baton reads the backup's numbers the same
+   way and starts on the backup only if the backup isn't running high and has 20 points more left
+   in each window that triggered it. Anything unknown means the first choice. An `"ask"` route
+   doesn't start at all while its plan is running high. Baton prints one line saying why, and
+   saves the decision and the numbers behind it in the run's `state.json` for `baton show` and
+   `baton usage`.
+
+5. **A run folder** is made in `~/.baton/runs/<id>/`, outside your project, so parallel runs never
    share files there. Baton keeps everything under `~/.baton` private to you (folders 700, files
    600). Workers get your normal permissions, so files they create in your project look like
    any others. Before the folder is made, baton checks that the route's first choice can run.
    If its tool isn't installed, it uses the backup when that runs on the other tool, and
-   otherwise stops with a message, so no run is left half-started.
+   otherwise stops with a message, so no run is left half-started. If balancing chose the backup,
+   the run starts there.
 
-5. **The worker starts.** The first plan of the route says which tool, model and effort.
+6. **The worker starts.** The route's first plan (or its backup, when balancing or a missing tool
+   chose it) says which tool, model and effort.
    - Claude: `claude -p --output-format stream-json --model … --effort … --permission-mode acceptEdits`,
-     plus your allow and deny lists. Anything not allowed is denied, never asked.
+     plus your allow and deny lists, and `--strict-mcp-config` with no servers unless
+     `claude_strict_mcp` is false. Anything not allowed is denied, never asked.
    - Codex: `codex exec --json --model … --effort … --sandbox workspace-write`.
    - Both: the API keys are removed from the environment, and `BATON_WORKER=1` is set so a worker
      can't start baton itself. The prompt goes in on stdin. It holds the task, the rules (no
@@ -40,21 +58,21 @@ A plain walk through one run, then where each part lives.
      (`CHECKS:`, `ALREADY_FAILING:`, `RUN_YOURSELF:`, `NOT_RUN:`). Each tool reads its own project rules file
      (Claude reads CLAUDE.md, Codex reads AGENTS.md); baton hands it the other one.
 
-6. **Watching.** Baton reads the worker's events as they arrive and saves after every one: the
+7. **Watching.** Baton reads the worker's events as they arrive and saves after every one: the
    session ID, the files it edits, the commands it runs and whether they failed, its messages and
    its token counts. `handoff.md` is rewritten each time from what baton saw. Baton writes it,
    because a model that has run out of usage can't write anything.
 
-7. **The worker's own note.** The worker keeps `note.md` (goal, done, decisions, next step, tests
+8. **The worker's own note.** The worker keeps `note.md` (goal, done, decisions, next step, tests
    to run), updating it after every file it changes. If it's cut off between an edit and its
    next update, baton's handoff marks the note as behind and lists the files changed since.
 
-8. **When the worker stops, baton decides what happens next** (`engine.py`):
+9. **When the worker stops, baton decides what happens next** (`engine.py`):
    - **Done:** report.
    - **Usage limit** (recognised from `limits.json`, only in error output): note it, then start
      the backup with the handoff and an instruction to check the current files before editing.
      A route whose backup is `stop` (one style across a batch, for example) stops and tells you
-     instead. If both plans are out, everything is saved and the reset times are shown.
+     instead. A run that balancing started on the backup hands over to the first choice. If both plans are out, everything is saved and the reset times are shown.
    - **Ordinary error or overload:** stop. These never switch models.
    - **NEEDS_DECISION:** stop and show the question. `baton continue "answer"` resumes the same
      session with your answer.
@@ -67,7 +85,12 @@ A plain walk through one run, then where each part lives.
      failure is retried in the same session. After two, the route moves up to its `escalate`
      plan, or stops.
 
-9. **The report** is under 10 lines. Everything else stays in the run folder.
+10. **The report** is under 10 lines when the run changed files, and ends with the useful lines of
+   the worker's answer, never on a line that only introduces a list. When the run changed no
+   files, the answer is the result, so the report prints all of it, without the worker's
+   `CHECKS:`, `ALREADY_FAILING:`, `RUN_YOURSELF:` and `NOT_RUN:` lines. An answer over 60 lines is
+   saved as `answer.md` in the run folder; the report prints the first 60 and gives the path.
+   `baton show` always prints the whole answer. Everything else stays in the run folder.
 
 ## Picking a run back up
 
@@ -76,6 +99,7 @@ baton process died, which show as "interrupted". You can also name a run by its 
 first 6 or more characters; runs in other projects are never picked. Any other argument is your
 answer, so a short answer like `2` can't be mistaken for a run. It resumes the same session where
 it can.
+It never balances again: a run stays on the tool it's on.
 `--switch` hands the run to the other plan with a full handoff. That's for when a worker was cut
 off, or when a real limit wasn't recognised because the wording changed.
 
@@ -90,12 +114,15 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/cli.py` | Commands and flags; background runs and `wait`. |
 | `baton/config.py` | Finding the project, loading and checking config, reading `"model effort"` plans. |
 | `baton/router.py` | Refusals, route prefix, `--route`, the sorting call and the unsure rule. |
-| `baton/tools.py` | Finding `claude` and `codex`, the clean environment, the exact commands, the sorter's one-shot call. |
+| `baton/balance.py` | Balancing: whether a run starts on the first choice or the backup, from the plans' reported usage. |
+| `baton/tools.py` | Finding `claude` and `codex`, the clean environment, the exact commands, the sorter's one-shot call, the usage check. |
 | `baton/workers.py` | One attempt: start the worker, read each tool's events into the same few facts, judge how it ended. |
 | `baton/engine.py` | What happens after each attempt: switch, retry, move up, stop. The short report. |
 | `baton/prompts.py` | Everything baton tells workers. |
-| `baton/runs.py` | Run folders, `state.json`, `handoff.md`, the limits log. |
-| `baton/overview.py` | `status` and `stats`. |
+| `baton/runs.py` | Run folders, `state.json`, `handoff.md`, the limits log, the usage-check log. |
+| `baton/overview.py` | `status` and `stats`, and finding a run by id. |
+| `baton/usage.py` | `baton usage`: plan usage as each tool reported it, runs in the period, the last 10 runs. |
+| `baton/proof.py` | `baton show`: one run's models asked for and reported, sessions, files, tests and handoffs. |
 | `baton/limits.json`, `limits.py` | The usage-limit wording for each tool, and the code that matches it. |
 | `skills/` | The Claude Code and Codex skills that make chats hand work to baton. |
 | `tests/` | Tests, and the pretend `claude` and `codex` they run against. |

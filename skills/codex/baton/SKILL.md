@@ -46,13 +46,16 @@ Explaining code, reading a file, a one-line answer: no baton.
    use another end word.
 
    If you are sure which route fits (routes are in `.baton.json`), add `--route NAME` before `<<`.
-   Otherwise leave it out and baton sorts it. Never pass a model.
+   Otherwise leave it out and baton sorts it. Never pass a model, and add `--no-balance` only when
+   the user asks for it.
 2. Wait for it, repeating while it says "still running" (each call waits up to 9 minutes):
 
        baton wait <run-id>
 
-3. Show the user baton's report as it is (it is under 10 lines). Don't redo or "improve" the
-   worker's changes unless the user asks.
+3. Show the user baton's report word for word, including the whole `answer:` section when there
+   is one: that is the result the user asked for. Never summarize, shorten or reword it. If the
+   report says the rest of the answer is in `answer.md`, read that file and show all of it too.
+   Don't redo or "improve" the worker's changes unless the user asks.
 
 ## When baton stops
 
@@ -66,6 +69,9 @@ Explaining code, reading a file, a one-line answer: no baton.
   <their answer, in their words>
   BATON_ANSWER
   ```
+- **Held back by balancing** ("baton didn't start it"): a batch route won't start while its plan is
+  running high. Show the user baton's `balance:` line. Only if they say to go ahead anyway, send the
+  same task again with `--no-balance`.
 - **Both plans out / stopped at a limit**: tell the user the reset times. `baton continue` later.
 - **Error**: show it. `baton continue` retries; `baton continue --switch` hands it to the other plan.
 

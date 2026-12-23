@@ -12,6 +12,19 @@ stops (as Codex shows it, wrapped in a shell), "db": "pass" one that passes; "db
 it after the other test, "says_not_run": true adds a NOT_RUN: line for it, and "silent": true
 finishes with no closing lines at all.
 
+"answer": "text" ends with that text as the final message, instead of "Done." and a CHECKS line,
+and "no_edit": true changes no files (a task whose result is text).
+
+What the tool reports about itself: "ran_as" is the model it says it ran (and "ran_effort", for
+codex). "usage": {"five_hour": [percent used, seconds until it resets], "seven_day": [...]} makes
+it report plan usage: claude as a rate_limit_event, codex as a rate_limits line in its session
+file, "usage_age" seconds ago. The pretend codex writes a session file only when CODEX_HOME is set,
+so it never touches a real one, and "no_session_file": true leaves it out.
+
+Baton's usage check (a claude call with stream-json and no tools) takes its steps from the "check"
+list instead, and is logged as tool "check": "ok" answers OK (with "usage" to report plan usage),
+"limit" and "error" fail.
+
 Behaviours
   ok               edit a file, run a passing test, write the handoff note, finish with CHECKS: pass
   checks_fail      the same, but the test fails and it reports CHECKS: fail
@@ -47,10 +60,16 @@ CODEX_LIMIT = "You've hit your usage limit. Upgrade to Pro or try again at 6:12 
 def main(tool):
     argv = sys.argv[1:]
     prompt = sys.stdin.read()
-    step = next_behaviour(tool, argv, prompt)
+    check = tool == "claude" and "--tools" in argv and value_after(argv, "--output-format") == "stream-json"
+    step = next_behaviour("check" if check else tool, argv, prompt)
     step = step if isinstance(step, dict) else {"do": step}
     behaviour = step["do"]
     out = Claude(argv, prompt) if tool == "claude" else Codex(argv, prompt)
+    out.step = step
+    if check:
+        out.start()
+        return out.fail(out.LIMIT if behaviour == "limit" else "Error: check crashed") if behaviour in ("limit", "error") \
+            else out.finish("OK")
     if behaviour.startswith("sort:"):
         return out.answer(sort_answer(behaviour[5:]))
     if behaviour == "limit_in_result":  # claude only: the limit is only in the final result event, exit code 0
@@ -68,7 +87,7 @@ def main(tool):
     test = "npm test -- fake.test.ts"
     if behaviour == "preexisting":
         out.command(test, 1, "1 failed (old)")
-    if "write" not in step:
+    if "write" not in step and not step.get("no_edit"):
         out.edit(f"fake_{hashlib.sha1(prompt.encode()).hexdigest()[:6]}.txt")
     for name, text in step.get("write", {}).items():
         out.edit(name, text)
@@ -98,6 +117,8 @@ def main(tool):
         return out.finish("I need a decision.\nNEEDS_DECISION: Which colour should the button be?\n- A: blue\n- B: green")
     denials = [{"tool_name": "Bash", "tool_input": {"command": "npm run build"}}] if behaviour == "permission" else []
     said = f"\nNOT_RUN: `{DB_TEST}`" if step.get("says_not_run") else ""
+    if "answer" in step:
+        return out.finish(step["answer"], denials)
     if step.get("silent"):
         return out.finish("Done.")
     return out.finish(f"Done.\nCHECKS: {'fail' if failing else 'pass'}{said}", denials)
@@ -170,7 +191,13 @@ class Claude:
         self.json_mode = value_after(argv, "--output-format") == "json"
 
     def start(self):
-        emit({"type": "system", "subtype": "init", "session_id": self.session, "model": self.model, "cwd": os.getcwd()})
+        emit({"type": "system", "subtype": "init", "session_id": self.session,
+              "model": self.step.get("ran_as", self.model), "cwd": os.getcwd()})
+        if "usage" in self.step:
+            windows = {name: {"utilization": used / 100, "resetsAt": int(time.time() + resets_in)}
+                       for name, (used, resets_in) in self.step["usage"].items()}
+            emit({"type": "rate_limit_event", "session_id": self.session,
+                  "rate_limit_info": {"status": "allowed", "rateLimitType": "five_hour", "unifiedWindows": windows}})
 
     def edit(self, name, text=None):
         path = Path(os.getcwd(), name)
@@ -219,6 +246,29 @@ class Codex:
     def start(self):
         emit({"type": "thread.started", "thread_id": self.thread})
         emit({"type": "turn.started"})
+        self.session_file()
+
+    def session_file(self):
+        """Like the real one: the model and effort it ran with, and its plan usage if asked for."""
+        if not os.environ.get("CODEX_HOME") or self.step.get("no_session_file"):
+            return
+        folder = Path(os.environ["CODEX_HOME"], "sessions", "2026", "12", "22")
+        folder.mkdir(parents=True, exist_ok=True)
+        when = time.time() - self.step.get("usage_age", 0)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(when))
+        lines = [{"timestamp": stamp, "type": "turn_context",
+                  "payload": {"model": self.step.get("ran_as", value_after(self.argv, "--model")),
+                              "effort": self.step.get("ran_effort", value_after(self.argv, "--effort"))}}]
+        if "usage" in self.step:
+            minutes = {"five_hour": 300, "seven_day": 10080}
+            windows = [{"used_percent": used, "window_minutes": minutes[name], "resets_at": int(when + resets_in)}
+                       for name, (used, resets_in) in self.step["usage"].items()]
+            lines.append({"timestamp": stamp, "type": "event_msg",
+                          "payload": {"type": "token_count", "info": None,
+                                      "rate_limits": {"limit_id": "codex", "primary": windows[0],
+                                                      "secondary": windows[1] if len(windows) > 1 else None}}})
+        with open(folder / f"rollout-{stamp[:19].replace(':', '-')}-{self.thread}.jsonl", "a") as f:
+            f.write("".join(json.dumps(line) + "\n" for line in lines))
 
     def edit(self, name, text=None):
         path = Path(os.getcwd(), name)

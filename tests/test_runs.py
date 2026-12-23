@@ -1,4 +1,5 @@
 """Runs with the pretend tools: saved progress, limits, switching, checks, reading events."""
+import json
 import sys
 import unittest
 
@@ -41,6 +42,35 @@ class NormalRun(BatonTest):
             self.assertNotIn("bypass", joined)
         codex = self.calls("codex")[0]["argv"]
         self.assertEqual(codex[codex.index("--sandbox") + 1], "workspace-write")
+
+    def test_every_claude_call_loads_no_mcp_servers_unless_turned_off(self):
+        # The sorter falls back to haiku, the usage check runs (no Claude numbers yet), then a Claude worker.
+        routes = json.loads((self.project / ".baton.json").read_text())["routes"]
+        routes["feature"]["balance"] = "yes"
+        self.set_config(routes=routes)
+
+        def run():
+            self.scenario(codex=["limit"], claude=["sort:feature", "ok"], check=["ok"])
+            code, out = self.baton("run", "add a share button to recipes")
+            self.assertEqual(code, 0, out)
+            calls = self.calls()
+            self.assertEqual([c["tool"] for c in calls], ["codex", "claude", "check", "claude"])
+            return [c["argv"] for c in calls if c["tool"] != "codex"], calls[0]["argv"]
+        claude, codex = run()
+        for argv in claude:
+            i = argv.index("--strict-mcp-config")
+            self.assertEqual(argv[i + 1:i + 3], ["--mcp-config", '{"mcpServers":{}}'])
+        self.assertNotIn("--strict-mcp-config", codex)
+        self.fake.joinpath("calls.jsonl").unlink()
+        self.set_config(claude_strict_mcp=False)
+        claude, codex = run()
+        for argv in claude:
+            self.assertNotIn("--strict-mcp-config", argv)
+            self.assertNotIn("--mcp-config", argv)
+        self.set_config(claude_strict_mcp="no")
+        code, out = self.baton("run", "add a share button to recipes", "--dry-run")
+        self.assertEqual(code, 2, out)
+        self.assertIn("'claude_strict_mcp' should be true or false", out)
 
     def test_codex_gets_claude_md_and_translation_rule(self):
         (self.project / "CLAUDE.md").write_text("Never touch the vendor folder.")

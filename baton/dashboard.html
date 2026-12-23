@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src '__SCRIPT_HASH__'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>baton dashboard</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+  --bar: #9a9a9a; --track: #efefef; --hatch: rgba(11,11,11,0.16);
+  --good: #0aac23; --good-text: #006c10; --warning: #fbb315; --warning-text: #8a5a00; --critical: #dc3c3d; --critical-text: #b42324;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
+  --other: #a8a8a8;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+    --bar: #6f6f6f; --track: #262626; --hatch: rgba(255,255,255,0.16);
+    --good: #0aac23; --good-text: #53c556; --warning: #fbb315; --warning-text: #fbb315; --critical: #dc3c3d; --critical-text: #f07070;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+    --other: #5c5c5c;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 24px 20px 64px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 24px; }
+h1 { font-size: 20px; margin: 0; font-weight: 600; }
+h2 { font-size: 15px; font-weight: 600; margin: 0 0 2px; }
+h3 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
+.sub, .note { color: var(--ink-2); font-size: 12.5px; }
+.note { margin: 6px 0 0; }
+section { margin-top: 28px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+.section-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.seg button { font: inherit; font-size: 13px; color: var(--ink-2); background: none; border: 0; padding: 5px 12px; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--border); }
+.seg button[aria-pressed="true"] { color: var(--ink); font-weight: 600; background: var(--track); }
+.seg button:focus-visible, .row:focus-visible { outline: 2px solid var(--s1); outline-offset: -2px; }
+
+.plans { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.window + .window { margin-top: 14px; }
+.window-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.window-head b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.meter { position: relative; height: 10px; border-radius: 5px; background: var(--track); margin: 6px 0 5px; overflow: hidden; }
+.meter .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; background: var(--bar); }
+.meter.high .fill { background: var(--warning); }
+.meter .pace { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--ink); opacity: .55; }
+.meter.unknown { background: repeating-linear-gradient(135deg, var(--hatch) 0 2px, transparent 2px 7px); border: 1px dashed var(--axis); }
+.flag { font-weight: 600; }
+.flag.high { color: var(--warning-text); }
+.plan-foot { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; margin: 4px 0 8px; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; overflow: visible; }
+.chart text { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.tip { position: absolute; pointer-events: none; background: var(--surface); color: var(--ink); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 8px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.12); white-space: nowrap; display: none; z-index: 2; }
+
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; font-weight: 600; color: var(--ink-2); font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+td { padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+.wrap { overflow-x: auto; }
+.inline-bar { display: inline-block; height: 8px; border-radius: 4px; background: var(--bar); vertical-align: 0; margin-right: 6px; }
+.stats { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.stat { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; min-width: 120px; flex: 1; }
+.stat .v { font-size: 20px; font-weight: 600; }
+.stat .k { color: var(--ink-2); font-size: 12px; }
+.bad { color: var(--critical-text); }
+.ok { color: var(--good-text); }
+.wait { color: var(--warning-text); }
+.dim { color: var(--ink-2); }
+.lines { margin: 10px 0 0; padding: 0; list-style: none; font-size: 12.5px; color: var(--ink-2); }
+.lines li + li { margin-top: 4px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+
+.row { cursor: pointer; }
+.row:hover td { background: var(--track); }
+.row[aria-expanded="true"] td { background: var(--track); border-bottom-color: transparent; }
+.task { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.detail td { background: var(--track); padding: 4px 12px 16px; }
+.detail h4 { margin: 10px 0 6px; font-size: 12.5px; color: var(--ink-2); font-weight: 600; }
+.detail pre { margin: 0; white-space: pre-wrap; word-break: break-word; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px; padding: 10px 12px; max-height: 420px; overflow: auto; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.detail .answer { white-space: pre-wrap; word-break: break-word; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.empty { color: var(--ink-2); padding: 18px 0; text-align: center; }
+#attention { margin-top: 16px; }
+.attention { border-left: 3px solid var(--critical); }
+.attention.waiting-only { border-left-color: var(--warning); }
+.attention ul { list-style: none; margin: 8px 0 0; padding: 0; }
+.attention li { display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 6px 0; border-top: 1px solid var(--border); }
+.attention li:first-child { border-top: 0; }
+.attention a { color: var(--ink); font-weight: 600; }
+.attention .when { color: var(--ink-2); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 680px) {
+  main { padding: 16px 12px 48px; }
+  .plans { grid-template-columns: 1fr; }
+  .runs thead { display: none; }
+  .runs tr.row { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 8px 4px; border-bottom: 1px solid var(--border); }
+  .runs tr.row td { border: 0; padding: 0 4px; }
+  .runs tr.row td.task { grid-column: 1 / -1; white-space: normal; max-width: none; font-weight: 600; order: -1; }
+  .runs tr.row td::before { content: attr(data-label) " "; color: var(--ink-2); font-size: 11.5px; }
+  .runs tr.row td.task::before { content: none; }
+  .runs tr.detail { display: block; }
+  .runs tr.detail td { display: block; }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>baton dashboard</h1>
+    <span class="sub" id="built"></span>
+  </header>
+  <section id="attention" aria-labelledby="attention-title" hidden></section>
+  <div class="filters">
+    <div class="seg" id="f-days" role="group" aria-label="Period">
+      <button type="button" data-days="1">Today</button><button type="button" data-days="7">7 days</button><button type="button" data-days="30">30 days</button>
+    </div>
+    <div class="seg" id="f-scope" role="group" aria-label="Projects">
+      <button type="button" data-all="0">This project</button><button type="button" data-all="1">All projects</button>
+    </div>
+  </div>
+
+  <section id="plans-section" aria-labelledby="plans-title">
+    <div class="section-head"><div><h2 id="plans-title">How much of each plan is left</h2>
+      <div class="sub">As each tool last reported it. Baton never estimates. These don't change with the filters.</div></div></div>
+    <div class="plans" id="plans"></div>
+  </section>
+
+  <section aria-labelledby="work-title">
+    <div class="section-head"><div><h2 id="work-title">Who's doing the work</h2>
+      <div class="sub" id="work-sub"></div></div>
+      <div class="seg" id="f-metric" role="group" aria-label="Measure">
+        <button type="button" data-metric="runs">Runs</button><button type="button" data-metric="tokens">Tokens</button><button type="button" data-metric="cached">Re-read context</button>
+      </div></div>
+    <div class="card" id="work"></div>
+  </section>
+
+  <section aria-labelledby="routing-title">
+    <div class="section-head"><div><h2 id="routing-title">Is routing working</h2>
+      <div class="sub" id="routing-sub"></div></div></div>
+    <div id="routing"></div>
+  </section>
+
+  <section aria-labelledby="runs-title">
+    <div class="section-head"><div><h2 id="runs-title">Recent runs</h2>
+      <div class="sub">Click a run to see its proof (the same as <span class="mono">baton show</span>) and its final answer.</div></div></div>
+    <div class="card wrap" id="runs"></div>
+  </section>
+</main>
+<div class="tip" id="tip" role="status"></div>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+"use strict";
+(function () {
+  // Everything below builds the page with textContent and createElement only. No text from a run
+  // is ever parsed as HTML, so a task or an answer can't add markup or run code.
+  var D = JSON.parse(document.getElementById("data").textContent);
+  var DAY = 86400, WEEK = 7 * DAY;
+  var NOW = Date.now() / 1000;
+  var state = { days: 7, all: false, metric: "runs", open: {} };
+  var WINDOWS = [["five_hour", "5-hour"], ["seven_day", "weekly"]];
+  var FAILED = { error: "error", checks_failed: "checks failed", out_of_plans: "out of plans", limit_stopped: "stopped at a limit", interrupted: "interrupted" };
+
+  // Colors follow the model, never its rank: the order is fixed from every run in the file.
+  var allModels = [];
+  D.runs.forEach(function (r) { r.attempts.forEach(function (a) { if (allModels.indexOf(a.model) < 0) allModels.push(a.model); }); });
+  allModels.sort();
+  function colorOf(m) {
+    var i = allModels.indexOf(m);
+    if (allModels.length > 8 && i >= 7) return "var(--other)";
+    return "var(--s" + (i + 1) + ")";
+  }
+  function groupOf(m) { return allModels.length > 8 && allModels.indexOf(m) >= 7 ? "other models" : m; }
+
+  function h(tag, attrs) {
+    var el = document.createElement(tag);
+    for (var k in (attrs || {})) {
+      if (k === "text") el.textContent = attrs[k];
+      else if (k === "style") for (var p in attrs.style) el.style[p] = attrs.style[p];
+      else el.setAttribute(k, attrs[k]);
+    }
+    for (var i = 2; i < arguments.length; i++) add(el, arguments[i]);
+    return el;
+  }
+  function add(el, child) {
+    if (child === null || child === undefined || child === false) return;
+    if (Array.isArray(child)) { child.forEach(function (c) { add(el, c); }); return; }
+    el.appendChild(typeof child === "object" ? child : document.createTextNode(String(child)));
+  }
+  function s(tag, attrs) {
+    var el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (var k in attrs) { if (k === "text") el.textContent = attrs[k]; else el.setAttribute(k, attrs[k]); }
+    return el;
+  }
+  function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
+
+  var DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function pad(n) { return (n < 10 ? "0" : "") + n; }
+  function when(t) { var d = new Date(t * 1000); return DAYS[d.getDay()] + " " + pad(d.getDate()) + " " + MONTHS[d.getMonth()] + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()); }
+  function dayLabel(t) { var d = new Date(t * 1000); return DAYS[d.getDay()] + " " + d.getDate(); }
+  function span(sec) {
+    sec = Math.max(0, sec);
+    if (sec >= DAY) return Math.floor(sec / DAY) + "d " + Math.floor(sec % DAY / 3600) + "h";
+    if (sec >= 3600) return Math.floor(sec / 3600) + "h " + Math.floor(sec % 3600 / 60) + "m";
+    return Math.max(1, Math.floor(sec / 60)) + "m";
+  }
+  function ago(t) {  // the same wording as `baton usage`: the largest unit only
+    var sec = NOW - t, units = [["d", DAY], ["h", 3600], ["m", 60]];
+    for (var i = 0; i < units.length; i++) if (sec >= units[i][1]) return Math.floor(sec / units[i][1]) + units[i][0] + " ago";
+    return "just now";
+  }
+  // Rounded the way Python's format() rounds, so every number matches `baton usage` exactly: an exact
+  // half goes to the even neighbor. (toFixed(1) already agrees: no tenth-place tie is exact in binary.)
+  function round(x) { return Math.abs(x % 1) === 0.5 ? 2 * Math.round(x / 2) : Math.round(x); }
+  function short(n) { return n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? round(n / 1e3) + "k" : String(n); }
+  function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
+  // Periods count back from when the page was built, like `baton usage --days N` run at that moment.
+  var BUILT = D.built_at;
+  function since() {
+    if (state.days === 1) { var d = new Date(BUILT * 1000); d.setHours(0, 0, 0, 0); return d.getTime() / 1000; }
+    return BUILT - state.days * DAY;
+  }
+  function chosen() {
+    var from = since();
+    return D.runs.filter(function (r) { return r.created >= from && (state.all || r.project === D.project); });
+  }
+  function base(path) { var parts = path.split("/"); return parts[parts.length - 1] || path; }
+  function scopeText() { return (state.all ? "all projects" : "this project (" + base(D.project) + ")") + ", " + (state.days === 1 ? "today" : "the last " + state.days + " days"); }
+
+  // 1. Plans
+  function planCard(p) {
+    var card = h("div", { class: "card" }, h("h3", { text: p.name }));
+    var t = D.thresholds;
+    WINDOWS.forEach(function (w) {
+      var key = w[0], label = w[1];
+      var got = p.report && p.report.windows[key];
+      var box = h("div", { class: "window" });
+      if (!got || got[1] <= NOW) {
+        var why = !p.report ? p.why
+          : !got ? "the last report didn't include this window"
+          : "it was " + round(got[0]) + "% used, but that window reset at " + when(got[1]);
+        box.appendChild(h("div", { class: "window-head" }, h("span", { text: label }), h("b", { text: "unknown" })));
+        box.appendChild(h("div", { class: "meter unknown", role: "img", "aria-label": label + ": unknown" }));
+        box.appendChild(h("div", { class: "note", text: why }));
+        card.appendChild(box);
+        return;
+      }
+      var used = got[0], resets = got[1], left = Math.max(0, 100 - used);
+      var high = false, paceAt = null, paceText = "";
+      if (key === "five_hour") high = used >= t.five_hour_high;
+      else {
+        var gone = WEEK - (resets - NOW);
+        paceAt = Math.max(0, Math.min(100, 100 * gone / WEEK));
+        if (gone >= t.weekly_ignore_first_hours * 3600) {
+          high = used - paceAt >= t.weekly_ahead_of_pace;
+          paceText = "; an even pace would have used " + round(paceAt) + "% by now";
+        } else paceText = "; pace isn't judged in a window's first day";
+      }
+      var meter = h("div", { class: "meter" + (high ? " high" : ""), role: "img",
+        "aria-label": label + ": " + round(left) + "% left" + (high ? ", running high" : "") },
+        h("div", { class: "fill", style: { width: Math.min(100, left) + "%" } }));
+      if (paceAt !== null) meter.appendChild(h("div", { class: "pace", title: "even pace", style: { left: "calc(" + (100 - paceAt) + "% - 1px)" } }));
+      box.appendChild(h("div", { class: "window-head" }, h("span", {}, label, high ? h("span", { class: "flag high", text: "  ▲ running high" }) : null),
+        h("b", { text: round(left) + "% left" })));
+      box.appendChild(meter);
+      box.appendChild(h("div", { class: "note", text: round(used) + "% used" + paceText + ". Resets " + when(resets) + " (in " + span(resets - NOW) + ")." }));
+      card.appendChild(box);
+    });
+    card.appendChild(h("div", { class: "note plan-foot", text: p.report ? "Reported " + ago(p.report.at) + " in " + p.report.where + "." : "No report yet." }));
+    return card;
+  }
+  function renderPlans() {
+    var box = clear(document.getElementById("plans"));
+    D.plans.forEach(function (p) { box.appendChild(planCard(p)); });
+  }
+
+  // 2. Work by model over time
+  function buckets() {
+    var out = [], i;
+    if (state.days === 1) {
+      var start = since(), hours = Math.max(1, Math.ceil((BUILT - start) / 3600));
+      for (i = 0; i < hours; i++) out.push({ from: start + i * 3600, to: start + (i + 1) * 3600, label: pad(new Date((start + i * 3600) * 1000).getHours()) + ":00" });
+    } else {
+      var today = new Date(BUILT * 1000); today.setHours(0, 0, 0, 0);
+      for (i = state.days - 1; i >= 0; i--) {
+        var d = new Date(today); d.setDate(today.getDate() - i);
+        var e = new Date(d); e.setDate(d.getDate() + 1);
+        out.push({ from: d.getTime() / 1000, to: e.getTime() / 1000, label: dayLabel(d.getTime() / 1000) });
+      }
+    }
+    return out;
+  }
+  function tokensOf(a) { return state.metric === "cached" ? a.tokens.cached : a.tokens.input + a.tokens.output; }
+  function renderWork(list) {
+    var box = clear(document.getElementById("work"));
+    document.getElementById("work-sub").textContent = ({
+      runs: "Runs per model, by the model each tool reported. A run that changed models counts once for each.",
+      tokens: "New input and output tokens per model, as the tools reported them. Re-read context is left out: it has its own view.",
+      cached: "Re-read context per model: cached tokens the tools read again on each turn, as they reported them."
+    })[state.metric] + " Showing " + scopeText() + ".";
+    if (!list.length) { box.appendChild(h("div", { class: "empty", text: "No runs in this period." })); return; }
+    var bs = buckets(), groups = [], rows = {};
+    list.forEach(function (r) {
+      var seen = {};
+      r.attempts.forEach(function (a) {
+        var g = groupOf(a.model);
+        if (groups.indexOf(g) < 0) groups.push(g);
+        var row = rows[a.model] = rows[a.model] || { tool: a.tool, runs: 0, tries: 0, input: 0, cached: 0, output: 0 };
+        row.tries += 1; row.input += a.tokens.input; row.cached += a.tokens.cached; row.output += a.tokens.output;
+        if (!seen[a.model]) { row.runs += 1; seen[a.model] = 1; }
+      });
+    });
+    groups.sort(function (x, y) { return allModels.indexOf(x) - allModels.indexOf(y); });
+    bs.forEach(function (b) {
+      b.v = {};
+      list.forEach(function (r) {
+        if (r.created < b.from || r.created >= b.to) return;
+        var seen = {};
+        r.attempts.forEach(function (a) {
+          var g = groupOf(a.model);
+          if (state.metric === "runs") { if (!seen[g]) { b.v[g] = (b.v[g] || 0) + 1; seen[g] = 1; } }
+          else b.v[g] = (b.v[g] || 0) + tokensOf(a);
+        });
+      });
+    });
+    var legend = h("div", { class: "legend" });
+    groups.forEach(function (g) { legend.appendChild(h("span", {}, h("span", { class: "swatch", style: { background: g === "other models" ? "var(--other)" : colorOf(g) } }), g)); });
+    box.appendChild(legend);
+    var chart = h("div", { class: "chart" });
+    box.appendChild(chart);
+    drawBars(chart, bs, groups);
+    var table = h("table", {}, h("thead", {}, h("tr", {}, ["model that ran", "tool", "runs", "tries", "input", "cached (re-read)", "output"].map(function (c, i) { return h("th", { class: i > 1 ? "num" : "", text: c }); }))));
+    var body = h("tbody");
+    Object.keys(rows).sort(function (x, y) { return allModels.indexOf(x) - allModels.indexOf(y); }).forEach(function (m) {
+      var r = rows[m];
+      body.appendChild(h("tr", {}, h("td", {}, h("span", { class: "swatch", style: { background: colorOf(m) } }), m), h("td", { text: r.tool }),
+        h("td", { class: "num", text: r.runs }), h("td", { class: "num", text: r.tries }), h("td", { class: "num", text: short(r.input) }),
+        h("td", { class: "num", text: short(r.cached) }), h("td", { class: "num", text: short(r.output) })));
+    });
+    table.appendChild(body);
+    box.appendChild(h("div", { class: "wrap", style: { marginTop: "14px" } }, table));
+  }
+  function axis(v, whole) {
+    // A step of 1, 2 or 5 times a power of ten, with at most 5 steps; whole numbers for run counts.
+    var raw = Math.max(v, 1) / 4, p = Math.pow(10, Math.floor(Math.log10(raw))), m = raw / p;
+    var step = (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p;
+    if (whole) step = Math.max(1, Math.round(step));
+    return { step: step, max: Math.max(step, Math.ceil(v / step) * step) };
+  }
+  function drawBars(chart, bs, groups) {
+    var W = Math.max(280, chart.clientWidth || 700), H = 190, L = 40, R = 6, T = 8, B = 24;
+    var ax = axis(Math.max.apply(null, bs.map(function (b) { return groups.reduce(function (t, g) { return t + (b.v[g] || 0); }, 0); }).concat([0])), state.metric === "runs");
+    var max = ax.max;
+    var svg = s("svg", { viewBox: "0 0 " + W + " " + H, height: H, role: "img", "aria-label": "Stacked bars of " + state.metric + " per model over time; the table below has the same numbers." });
+    var plotH = H - T - B, plotW = W - L - R, step = plotW / bs.length, bw = Math.max(3, Math.min(28, step * 0.62));
+    for (var i = 0; i <= Math.round(max / ax.step); i++) {
+      var v = ax.step * i, y = T + plotH - plotH * v / max;
+      svg.appendChild(s("line", { x1: L, x2: W - R, y1: y, y2: y, stroke: i ? "var(--grid)" : "var(--axis)", "stroke-width": 1 }));
+      svg.appendChild(s("text", { x: L - 6, y: y + 4, "text-anchor": "end", text: state.metric === "runs" ? String(Math.round(v)) : short(v) }));
+    }
+    var every = Math.ceil(bs.length / Math.max(1, Math.floor(plotW / 54)));
+    var tip = document.getElementById("tip");
+    bs.forEach(function (b, i) {
+      var x = L + step * i + (step - bw) / 2, y = T + plotH;
+      var parts = groups.filter(function (g) { return b.v[g]; });
+      parts.forEach(function (g, j) {
+        var hgt = plotH * b.v[g] / max, gap = j ? 2 : 0;
+        var r = s("rect", { x: x, y: y - hgt + gap, width: bw, height: Math.max(1, hgt - gap), rx: j === parts.length - 1 ? 3 : 1,
+          fill: g === "other models" ? "var(--other)" : colorOf(g) });
+        y -= hgt;
+        r.addEventListener("mousemove", function (ev) {
+          tip.textContent = b.label + " · " + g + ": " + (state.metric === "runs" ? plural(b.v[g], "run") : short(b.v[g]) + (state.metric === "cached" ? " re-read" : " tokens"));
+          tip.style.display = "block";
+          tip.style.left = Math.min(ev.pageX + 12, document.documentElement.scrollWidth - tip.offsetWidth - 8) + "px";
+          tip.style.top = ev.pageY - 34 + "px";
+        });
+        r.addEventListener("mouseleave", function () { tip.style.display = "none"; });
+        svg.appendChild(r);
+      });
+      if (i % every === 0 || i === bs.length - 1 && bs.length < 10)
+        svg.appendChild(s("text", { x: L + step * i + step / 2, y: H - 6, "text-anchor": "middle", text: b.label }));
+    });
+    chart.appendChild(svg);
+  }
+
+  // 3. Routing
+  function renderRouting(list) {
+    var box = clear(document.getElementById("routing"));
+    document.getElementById("routing-sub").textContent = "Runs by route, with what happened along the way. Showing " + scopeText() + ".";
+    var routes = {}, total = { runs: 0, handoffs: 0, moves: 0, shifted: 0, failed: 0, waiting: 0 };
+    list.forEach(function (r) {
+      var x = routes[r.route] = routes[r.route] || { runs: 0, done: 0, handoffs: 0, moves: 0, shifted: 0, failed: 0, waiting: 0, why: {} };
+      x.runs++; total.runs++;
+      if (r.status === "done") x.done++;
+      x.handoffs += r.handoffs; total.handoffs += r.handoffs;
+      x.moves += r.moves_up; total.moves += r.moves_up;
+      if (r.shifted) { x.shifted++; total.shifted++; }
+      if (FAILED[r.status]) { x.failed++; total.failed++; x.why[FAILED[r.status]] = (x.why[FAILED[r.status]] || 0) + 1; }
+      if (r.status === "needs_decision") { x.waiting++; total.waiting++; }
+    });
+    var from = since();
+    var checks = D.checks.filter(function (c) { return c.at >= from && (state.all || c.project === D.project); });
+    var stats = h("div", { class: "stats" });
+    [["runs", total.runs, ""], ["handoffs", total.handoffs, ""], ["moves up", total.moves, ""], ["started on the backup by balancing", total.shifted, ""],
+     ["failures", total.failed, total.failed ? "bad" : ""], ["waiting for you", total.waiting, total.waiting ? "wait" : ""],
+     ["usage checks", checks.length, ""]].forEach(function (x) {
+      stats.appendChild(h("div", { class: "stat" }, h("div", { class: "v " + x[2], text: (x[2] === "bad" ? "✕ " : x[2] === "wait" ? "● " : "") + x[1] }), h("div", { class: "k", text: x[0] })));
+    });
+    box.appendChild(stats);
+    var card = h("div", { class: "card wrap" });
+    box.appendChild(card);
+    if (!list.length) { card.appendChild(h("div", { class: "empty", text: "No runs in this period." })); return; }
+    var most = Math.max.apply(null, Object.keys(routes).map(function (k) { return routes[k].runs; }));
+    var table = h("table", {}, h("thead", {}, h("tr", {}, ["route", "runs", "done", "handoffs", "moves up", "balancing shifts", "failures", "waiting for you"].map(function (c, i) { return h("th", { class: i ? "num" : "", text: c }); }))));
+    var body = h("tbody");
+    Object.keys(routes).sort(function (a, b) { return routes[b].runs - routes[a].runs || (a < b ? -1 : 1); }).forEach(function (name) {
+      var x = routes[name];
+      var why = Object.keys(x.why).map(function (k) { return k + " " + x.why[k]; }).join(", ");
+      body.appendChild(h("tr", {}, h("td", { text: name }),
+        h("td", { class: "num" }, h("span", { class: "inline-bar", style: { width: Math.max(4, 70 * x.runs / most) + "px" } }), String(x.runs)),
+        h("td", { class: "num", text: x.done }), h("td", { class: "num", text: x.handoffs }), h("td", { class: "num", text: x.moves }),
+        h("td", { class: "num", text: x.shifted }),
+        h("td", { class: "num" + (x.failed ? " bad" : ""), title: why, text: x.failed ? "✕ " + x.failed : "0" }),
+        h("td", { class: "num" + (x.waiting ? " wait" : ""), text: x.waiting })));
+    });
+    table.appendChild(body);
+    card.appendChild(table);
+    var notes = h("ul", { class: "lines" });
+    list.filter(function (r) { return r.shifted; }).slice(-5).reverse().forEach(function (r) {
+      notes.appendChild(h("li", {}, h("span", { class: "mono", text: r.id }), "  " + r.route + ": " + r.balance_line));
+    });
+    if (checks.length) {
+      var t = { input: 0, cached: 0, output: 0 }, got = 0, kinds = {};
+      checks.forEach(function (c) { t.input += c.tokens.input; t.cached += c.tokens.cached; t.output += c.tokens.output; got += c.got ? 1 : 0; kinds[c.model + " " + c.effort] = 1; });
+      notes.appendChild(h("li", { text: "Usage checks (tiny Claude calls to refresh its numbers before balancing): " + checks.length +
+        " (" + Object.keys(kinds).sort().join(", ") + "), " + got +
+        " got a report · input " + short(t.input) + " · cached " + short(t.cached) + " · output " + short(t.output) }));
+    }
+    if (notes.firstChild) card.appendChild(notes);
+  }
+
+  // 4. Recent runs
+  function result(r) {
+    if (r.status === "done") return h("span", { class: "ok", text: "✓ done" });
+    if (r.status === "needs_decision") return h("span", { class: "wait", text: "● waiting for you" });
+    if (FAILED[r.status]) return h("span", { class: "bad", text: "✕ " + FAILED[r.status] });
+    return h("span", { class: "dim", text: r.status });
+  }
+  function tests(r) {
+    if (r.tests.indexOf("FAILED") === 0) return h("span", { class: "bad", text: "✕ " + r.tests });
+    if (r.tests.indexOf("passed") === 0) return h("span", {}, h("span", { class: "ok", text: "✓ " }), r.tests);
+    return h("span", { class: "dim", text: r.tests });
+  }
+  function renderRuns(list) {
+    var box = clear(document.getElementById("runs"));
+    if (!list.length) { box.appendChild(h("div", { class: "empty", text: "No runs in this period." })); return; }
+    var shown = list.filter(function (r, i) { return i >= list.length - 100 || state.open[r.id]; }).reverse();
+    var cols = ["when", "task", "route", "model", "tests", "result"];
+    if (state.all) cols.splice(2, 0, "project");
+    var table = h("table", { class: "runs" }, h("thead", {}, h("tr", {}, cols.map(function (c) { return h("th", { text: c }); }))));
+    var body = h("tbody");
+    shown.forEach(function (r) {
+      var models = [];
+      r.attempts.forEach(function (a) { if (models[models.length - 1] !== a.model) models.push(a.model); });
+      var row = h("tr", { class: "row", id: "run-" + r.id, tabindex: "0", "aria-expanded": state.open[r.id] ? "true" : "false" },
+        h("td", { "data-label": "", class: "num", style: { textAlign: "left" }, text: when(r.created) }),
+        h("td", { class: "task", title: r.task, text: r.task.replace(/\s+/g, " ") }),
+        state.all ? h("td", { "data-label": "project", text: base(r.project) }) : null,
+        h("td", { "data-label": "route", text: r.route }),
+        h("td", { "data-label": "model", text: models.join(" → ") || "none" }),
+        h("td", { "data-label": "tests" }, tests(r)),
+        h("td", { "data-label": "" }, result(r)));
+      var detail = h("tr", { class: "detail" }, h("td", { colspan: String(cols.length) },
+        h("h4", { text: "Final answer" }), r.answer ? h("div", { class: "answer", text: r.answer }) : h("div", { class: "dim", text: "none" }),
+        h("h4", { text: "Proof (baton show " + r.id + ")" }), h("pre", { text: r.proof })));
+      detail.hidden = !state.open[r.id];
+      function toggle() {
+        state.open[r.id] = !state.open[r.id];
+        detail.hidden = !state.open[r.id];
+        row.setAttribute("aria-expanded", state.open[r.id] ? "true" : "false");
+      }
+      row.addEventListener("click", toggle);
+      row.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggle(); } });
+      body.appendChild(row);
+      body.appendChild(detail);
+    });
+    table.appendChild(body);
+    box.appendChild(table);
+    if (list.length > shown.length) box.appendChild(h("div", { class: "note", text: "Showing the newest " + shown.length + " of " + list.length + "." }));
+  }
+
+  // 0. Anything waiting for you or failed, above everything else; no box at all when there's none.
+  function renderAttention(list) {
+    var box = clear(document.getElementById("attention"));
+    var need = list.filter(function (r) { return r.status === "needs_decision" || FAILED[r.status]; }).reverse();
+    box.hidden = !need.length;
+    if (!need.length) return;
+    var waiting = need.filter(function (r) { return r.status === "needs_decision"; }).length;
+    var title = [waiting ? plural(waiting, "run") + " waiting for you" : "", need.length - waiting ? (need.length - waiting) + " failed" : ""]
+      .filter(Boolean).join(" · ");
+    var items = h("ul");
+    need.forEach(function (r) {
+      var link = h("a", { href: "#run-" + r.id, text: r.task.replace(/\s+/g, " ") });
+      link.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        state.open[r.id] = true;
+        render();
+        var row = document.getElementById("run-" + r.id);
+        if (row) { row.scrollIntoView({ block: "start" }); row.focus(); }
+      });
+      items.appendChild(h("li", {}, result(r), link, h("span", { class: "when" },
+        when(r.created) + " · " + r.route + (state.all ? " · " + base(r.project) : "") + " · ", h("span", { class: "mono", text: r.id }))));
+    });
+    box.appendChild(h("div", { class: "card attention" + (need.length === waiting ? " waiting-only" : "") },
+      h("h2", { id: "attention-title", text: "Needs you: " + title }),
+      h("div", { class: "sub", text: "Showing " + scopeText() + ". Click one to open its proof and answer below." }), items));
+  }
+
+  function press(groupId, attr, value) {
+    Array.prototype.forEach.call(document.querySelectorAll("#" + groupId + " button"), function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute(attr) === String(value) ? "true" : "false");
+    });
+  }
+  function render() {
+    NOW = Date.now() / 1000;
+    press("f-days", "data-days", state.days);
+    press("f-scope", "data-all", state.all ? 1 : 0);
+    press("f-metric", "data-metric", state.metric);
+    var list = chosen();
+    renderAttention(list);
+    renderPlans();
+    renderWork(list);
+    renderRouting(list);
+    renderRuns(list);
+  }
+  document.getElementById("built").textContent = "Built " + when(D.built_at) + " from " + D.home + ". Read-only: rerun baton dashboard for newer numbers.";
+  document.getElementById("f-days").addEventListener("click", function (e) { var v = e.target.getAttribute("data-days"); if (v) { state.days = +v; render(); } });
+  document.getElementById("f-scope").addEventListener("click", function (e) { var v = e.target.getAttribute("data-all"); if (v) { state.all = v === "1"; render(); } });
+  document.getElementById("f-metric").addEventListener("click", function (e) { var v = e.target.getAttribute("data-metric"); if (v) { state.metric = v; render(); } });
+  var resizing;
+  window.addEventListener("resize", function () { clearTimeout(resizing); resizing = setTimeout(render, 150); });
+  render();
+})();
+</script>
+</body>
+</html>

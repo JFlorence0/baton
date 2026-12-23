@@ -123,6 +123,7 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/overview.py` | `status` and `stats`, and finding a run by id. |
 | `baton/usage.py` | `baton usage`: plan usage as each tool reported it, runs in the period, the last 10 runs. |
 | `baton/proof.py` | `baton show`: one run's models asked for and reported, sessions, files, tests and handoffs. |
+| `baton/dashboard.py`, `baton/dashboard.html` | `baton dashboard`: the same data as `baton usage` and `baton show` in one page, saved as `~/.baton/dashboard.html` (600). |
 | `baton/limits.json`, `limits.py` | The usage-limit wording for each tool, and the code that matches it. |
 | `skills/` | The Claude Code and Codex skills that make chats hand work to baton. |
 | `tests/` | Tests, and the pretend `claude` and `codex` they run against. |

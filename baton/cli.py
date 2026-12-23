@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import balance, config, engine, overview, proof, router, runs, tools, usage
+from . import balance, config, dashboard, engine, overview, proof, router, runs, tools, usage
 from .config import ConfigError, describe, plan
 
 
@@ -88,6 +88,7 @@ def parser():
     used.add_argument("--all", action="store_true", help="every project, not just this one")
     proof_of = sub.add_parser("show", help="the evidence for one run: models asked for and reported, files, tests, handoffs")
     proof_of.add_argument("run_id", help="a run id, or the first 6 or more characters of one")
+    sub.add_parser("dashboard", help="one page with plan usage, runs and their proof, saved in ~/.baton and opened in your browser")
     return p
 
 
@@ -230,6 +231,13 @@ def cmd_usage(args, project, cfg):
     return 0
 
 
+def cmd_dashboard(args, project, cfg):
+    path = dashboard.build(project, cfg)
+    opened = dashboard.open_in_browser(path)
+    print(f"dashboard: {path}" + ("" if opened else " (couldn't open a browser; open this file yourself)"))
+    return 0
+
+
 def cmd_show(args, project, cfg):
     run = overview.find(args.run_id, project) or overview.find(args.run_id)
     if not run:
@@ -261,7 +269,7 @@ def show(cmd):
 
 
 COMMANDS = {"run": cmd_run, "continue": cmd_continue, "status": cmd_status, "stats": cmd_stats, "wait": cmd_wait,
-            "usage": cmd_usage, "show": cmd_show}
+            "usage": cmd_usage, "show": cmd_show, "dashboard": cmd_dashboard}
 
 if __name__ == "__main__":
     sys.exit(main())

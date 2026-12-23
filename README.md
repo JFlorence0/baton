@@ -39,7 +39,7 @@ worker's first turn bigger, not smaller: 40,670 tokens against 34,718. A coding 
 use for artifacts, so `claude_denied_tools` blocks those three as well, which brought the same
 run down to 27,379. A project with its own `claude_denied_tools` should list them too.
 
-Python 3 standard library only, about 2,200 lines.
+Python 3 standard library only, about 2,300 lines, plus one HTML page for the dashboard.
 
 ## What you need
 
@@ -83,6 +83,8 @@ Everything baton saves goes in `~/.baton/`, never in your project:
 - Each run also keeps the plan-usage report Claude Code printed, if any, for `baton usage`.
 - `runs/<id>/answer.md`: a worker's answer, when the run changed no files and the answer is
   longer than the 60 lines the report shows.
+- `dashboard.html`: the page `baton dashboard` last built. It holds the tasks, answers and proof
+  of the last 30 days' runs, so it is private like the rest (600).
 
 Folders are made readable by you only (700) and files likewise (600); baton fixes older ones each
 time it runs. Nothing is uploaded anywhere and nothing is deleted for you: it's kept until you
@@ -126,6 +128,7 @@ work to baton and answers quick questions itself. If a chat dies, open the other
 | `baton stats [--all]` | Runs, tokens, limits hit, backups used and moves up, per route and tool. |
 | `baton usage [--days 7] [--all]` | Plan usage left as each tool last reported it, the runs in the period (including the ones balancing started on the backup, and baton's usage checks), and the last 10 runs. Read-only. |
 | `baton show RUN` | The evidence for one run: the balancing decision and its numbers, models asked for and reported, sessions, files, tests, handoffs. Read-only. |
+| `baton dashboard` | One page with the same numbers as `baton usage` and every run's `baton show`, saved as `~/.baton/dashboard.html` and opened in your browser. Read-only. |
 
 ## Check that it's working
 
@@ -205,6 +208,40 @@ the same session in Claude Code's `--resume` list or in Codex's session files.
 
 These commands show what ran and what the tools reported. They don't measure money or usage
 saved, and baton makes no claim about either.
+
+## Dashboard
+
+`baton dashboard` puts the same data on one page. It builds `~/.baton/dashboard.html` and opens it
+in your browser. It starts no server, no worker and no model call, so it uses nothing from either
+plan. The screenshot below is made from invented sample data:
+
+![The baton dashboard, with invented sample data](docs/dashboard.png)
+
+From the top:
+
+1. **Needs you.** Runs that are waiting for your answer or that failed, each linked to its proof
+   below. When there are none, there's no box.
+2. **How much of each plan is left.** A bar per window, with its reset time and how old the
+   number is. An unknown number is a striped bar that says `unknown` and why, never an empty or
+   full one. A bar turns amber with "running high" past balancing's own thresholds, and the
+   weekly bar marks where an even pace would be.
+3. **Who's doing the work.** Runs per model over time, by the model each tool reported. The
+   Tokens view shows new input and output; cached tokens are left out there because they dwarf
+   everything else, and have their own view, "Re-read context". The table below keeps every column.
+4. **Is routing working.** Runs by route, with handoffs, moves up, balancing shifts, failures,
+   runs waiting for you and usage checks.
+5. **Recent runs.** Task, route, model, tests and result. Click one to open its final answer and
+   its full `baton show` text.
+
+The filters (today, 7 days, 30 days; this project or all projects) change everything but the
+plan bars. The periods count back from when the page was built, so 7 days shows exactly what
+`baton usage` shows at that moment. The page doesn't update itself: run `baton dashboard` again
+for newer numbers.
+
+It is one file of plain HTML, CSS and JavaScript, with no libraries, and it loads nothing from the
+internet. Task text and answers are data, never markup: they go into the page as escaped JSON,
+and the page puts them on screen only as text. Its Content Security Policy also lets only its own
+script run, so a task containing `<script>` shows as those characters and does nothing.
 
 ## How a route is chosen
 
@@ -430,4 +467,7 @@ python3 -m unittest discover -s tests
 ```
 
 The tests use pretend `claude` and `codex` programs (`tests/fakes/`), so they cost nothing.
+Two dashboard tests open the page in headless Chrome or Chromium to check what it shows; without
+one installed they're skipped (set `BATON_TEST_CHROME` to its path if it isn't found). To look at
+the page with invented data, run `python3 tests/fakes/dashboard_sample.py sample.html`.
 See [HOW-IT-WORKS.md](HOW-IT-WORKS.md) for a walk through the code.

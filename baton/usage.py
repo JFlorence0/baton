@@ -143,16 +143,14 @@ def view(project, everywhere=False, days=7, now=None):
     if period:
         rows, handoffs, moves_up = {}, 0, 0
         for r in period:
-            atts = r.state["attempts"]
-            for i, a in enumerate(atts):
+            for a in r.state["attempts"]:
                 row = rows.setdefault((a["tool"], ran_as(a)), {"runs": set(), "tries": 0, "input": 0, "cached": 0, "output": 0})
                 row["runs"].add(r.id)
                 row["tries"] += 1
                 for k in ("input", "cached", "output"):
                     row[k] += a["tokens"][k]
-                if i and a["plan"] != atts[i - 1]["plan"]:
-                    moves_up += a["plan"] == "escalate"
-                    handoffs += a["plan"] != "escalate"
+            h, m = changes(r.state["attempts"])
+            handoffs, moves_up = handoffs + h, moves_up + m
         out.append(f"  {'tool':7}{'model that ran':24}{'runs':>5}{'tries':>6}{'input':>9}{'cached':>9}{'output':>9}")
         for (tool, model), row in sorted(rows.items()):
             out.append(f"  {tool:7}{model:24}{len(row['runs']):>5}{row['tries']:>6}"
@@ -185,6 +183,16 @@ def view(project, everywhere=False, days=7, now=None):
         model = ran_as(s["attempts"][-1]) if s["attempts"] else "-"
         out.append(f"  {when}  {task:30}  {s['route']:10} {model:22} {tests_result(r):18} {status_of(r):15} {r.id}")
     return "\n".join(out)
+
+
+def changes(atts):
+    """(handoffs, moves up) in one run: each time the next attempt is on a different plan."""
+    handoffs = moves_up = 0
+    for before, a in zip(atts, atts[1:]):
+        if a["plan"] != before["plan"]:
+            moves_up += a["plan"] == "escalate"
+            handoffs += a["plan"] != "escalate"
+    return handoffs, moves_up
 
 
 def ran_as(att):

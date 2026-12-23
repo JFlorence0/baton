@@ -24,6 +24,8 @@ def start(cfg, project, choice, plan_text="", balanced=None):
         print(f"baton: note: run {other.id} ({other.state['route']}) is also active in this project; carrying on.")
     run = runs.Run.create(project, choice["task"], choice["route"], choice["reason"], plan_text)
     run.state["current"] = key
+    if choice.get("notes"):
+        run.state["refusal_check"] = choice["notes"]  # why a refuse match was let through, for `baton show`
     if balanced:
         run.state["balance"] = {k: v for k, v in balanced.items() if k != "hold"}
     route = cfg["routes"][run.state["route"]]

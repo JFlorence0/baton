@@ -1,7 +1,13 @@
 """Choose a route for a task.
 
-Order: refuse anything on the refuse list, then a route name at the start of the
-task ("hard: ..."), then --route, then a cheap sorting call (with a backup).
+Order: the refusal check, then a route name at the start of the task ("hard: ..."),
+then --route, then a cheap sorting call (with a backup).
+
+The refusal check: the refuse patterns only find words, in the task and in the --plan
+file. When any match, the sorter reads both and says whether they ask baton to do the
+action or only mention it.
+Baton refuses when it asks, when the sorter isn't sure, and when the sorter can't be
+reached. --reviewed (your override, for one run) skips the refusal, and says so.
 """
 import json
 import re
@@ -16,10 +22,11 @@ SORT_PROMPT = """You sort coding tasks into routes. Do not use any tools. Reply 
   (say, a rename), that route wins even if another could also do it.
 - sure: false when two routes fit about equally well.
 - sensitive: true when the task touches sync, auth or payments.
-- refuse: true only when the task itself is a release to the App Store, Google Play, TestFlight,
-  an OTA update, a deploy or production, or is to publish or upload files, apply migrations,
-  post to social media or touch production data. Words like ship, release or launch on their own
-  are normal work. Writing code for any of these is fine.
+- refuse: true only when the task asks the worker to do one of these itself: a release to the
+  App Store, Google Play, TestFlight, an OTA update, a deploy, publishing or uploading files,
+  applying migrations, posting to social media, or touching production. Words like ship, release
+  or launch on their own are normal work. Mentions are fine: warnings, "don't do X", file, script
+  or doc names, and writing or fixing the code behind any of these.
 
 Routes:
 {routes}
@@ -30,20 +37,105 @@ Task:
 >>>"""
 
 
-def refusal(task, cfg):
-    """The first refuse rule the task matches, or None."""
+JUDGE_PROMPT = """You check one task before baton hands it to a coding agent. Do not use any tools.
+Reply with one JSON object only, the reason first:
+{{"reason": "<under 20 words>", "verdict": "action" or "mention" or "unsure"}}
+
+Baton never does these itself: publish or upload files, deploy, release to an app store, send an
+OTA update, run or apply migrations, post to social media, or touch production (its servers,
+database or data). Some words in the task{and_plan} matched baton's patterns for these:
+{found}
+
+- "action": the task wants the agent to perform one of these itself, anywhere in the task: as the
+  whole task, or as one step after other work ("fix the upload script, then run it", "and
+  deploy when it passes"), or by pointing back at it ("run it", "do that too").
+- "mention": the agent performs none of them. The task only mentions one: a warning or an
+  instruction not to do it ("don't deploy", "do NOT apply migrations", "leave it alone"), a file,
+  script, command or doc name, a section title, a label or checklist item, or work on the code,
+  scripts, tests or docs behind it. Running tests is not one of these actions.
+- "unsure": you can't tell which. Never answer "mention" just to let the task through.
+
+Task:
+<<<
+{task}
+>>>{plan}"""
+
+PLAN_SECTION = """
+
+The plan file the agent will follow with the task. It is part of the task: an action it asks for counts.
+<<<
+{plan}
+>>>"""
+
+JUDGE_MAX = 60000  # the task and plan together; longer ones aren't sent, so with a match they're refused, and say why
+
+
+def matches(task, cfg, where="task"):
+    """Every place the text matches a refuse rule, in rule order: [{"rule", "words": exact text, "where"}].
+    where is "task" or "plan" (the --plan file)."""
+    found = []
     for rule in cfg["refuse"]:
-        if re.search(rule["pattern"], task, re.I):
-            return rule
-    return None
+        for m in re.finditer(rule["pattern"], task, re.I):
+            words = " ".join(m.group(0).split())
+            if not any(f["rule"] is rule and f["words"] == words and f.get("where") == where for f in found):
+                found.append({"rule": rule, "words": words, "where": where})
+    return found
 
 
-def choose(task, cfg, route_flag=None, context=""):
-    """Returns a dict: route, task (without any route prefix), reason, refuse (None or a rule)."""
-    rule = refusal(task, cfg)
-    if rule:
-        return {"route": None, "task": task, "refuse": rule, "reason": f"looks like {rule['name']}", "sorted": False}
+def listing(found):
+    """'deploy ("then deploy"), migrations ("apply the migrations")': every match, in one line."""
+    names = list(dict.fromkeys(f["rule"]["name"] for f in found))
+    return ", ".join(f"{n} ({', '.join(quoted(f['words'], f.get('where')) for f in found if f['rule']['name'] == n)})" for n in names)
 
+
+def quoted(words, where="task"):
+    shown = f'"{words}"' if words else "(an empty match)"
+    return shown + (" in the plan" if where == "plan" else "")
+
+
+def judge(task, found, cfg, plan=""):
+    """Ask the sorter whether the task (and its plan file) asks for the matched action or only mentions it.
+    Returns {"refuse": bool, "why": text}. Anything but a sure "only mentions it" refuses."""
+    if len(task) + len(plan) > JUDGE_MAX:
+        what = "the task and its plan are" if plan else "the task is"
+        return {"refuse": True, "why": f"{what} too long to check ({len(task) + len(plan)} characters, the limit is {JUDGE_MAX})"}
+    lines = "\n".join(f"- {f['rule']['name']}: {quoted(f['words'], f.get('where'))}" for f in found)
+    prompt = JUDGE_PROMPT.format(found=lines, task=task, and_plan=" or its plan file" if plan else "",
+                                 plan=PLAN_SECTION.format(plan=plan) if plan else "")
+    answer, who = _ask_sorter(prompt, cfg,
+                              lambda a: a.get("verdict") in ("action", "mention", "unsure"))
+    if answer is None:
+        return {"refuse": True, "why": f"the sorter couldn't check it ({who})"}
+    reason = " ".join(str(answer.get("reason", "")).split())[:200].rstrip(".") or "no reason given"
+    if answer["verdict"] == "action":
+        return {"refuse": True, "why": f"{who} says the task asks for it: {reason}"}
+    if answer["verdict"] == "unsure":
+        return {"refuse": True, "why": f"{who} isn't sure whether the task asks for it or only mentions it: {reason}"}
+    return {"refuse": False, "why": f"{who} says the task only mentions it: {reason}"}
+
+
+def choose(task, cfg, route_flag=None, context="", reviewed=False, plan=""):
+    """Returns a dict: route, task (without any route prefix), reason, sorted, refuse (None, or a list
+    of matches: {"rule", "words", "where"}), and notes (lines to print: why a match was allowed).
+    plan is the whole --plan file, checked like the task; context is what the routing sorter sees of it."""
+    found, notes = matches(task, cfg) + matches(plan, cfg, "plan"), []
+    if found and reviewed:
+        notes.append(f"baton → not refused, because you passed --reviewed. It matched: {listing(found)}")
+    elif found:
+        verdict = judge(task, found, cfg, plan)
+        if verdict["refuse"]:
+            return {"route": None, "task": task, "refuse": found, "reason": verdict["why"], "sorted": True, "notes": []}
+        notes.append(f"baton → allowed: it matched {listing(found)}, but {verdict['why']}")
+    choice = _route(task, cfg, route_flag, context)
+    if choice["refuse"] and reviewed:
+        notes.append(f"baton → not refused, because you passed --reviewed. The sorter would have refused it: {choice['reason']}")
+        choice = _picked(choice["would_route"], task, choice["reason"])
+    elif choice["refuse"]:  # the router's own sorter refused it, after any match was allowed: show those too
+        return dict(choice, refuse=found + choice["refuse"], notes=[])
+    return dict(choice, notes=notes, sorted=choice["sorted"] or bool(found and not reviewed))
+
+
+def _route(task, cfg, route_flag, context):
     m = re.match(r"\s*([a-z][\w-]*)\s*:\s*(.+)", task, re.S | re.I)
     if m and m.group(1).lower() in cfg["routes"]:
         return _picked(m.group(1).lower(), m.group(2).strip(), "named at the start of the task")
@@ -62,6 +154,12 @@ def sort(task, cfg):
     cheapest_first = sorted(cfg["routes"].items(), key=lambda item: item[1]["cost"])
     lines = [f"- {name}: {r['use_for']}" for name, r in cheapest_first]
     prompt = SORT_PROMPT.format(routes="\n".join(lines), task=task[:4000])
+    return _ask_sorter(prompt, cfg, lambda a: a.get("route") in cfg["routes"])
+
+
+def _ask_sorter(prompt, cfg, usable):
+    """The sorter's first plan, then its backup, until one gives a usable JSON answer.
+    Returns (answer dict or None, the model that answered or what went wrong with each)."""
     problems = []
     for which in ("first", "backup"):
         p = plan(cfg["sorter"][which], cfg)
@@ -70,7 +168,7 @@ def sort(task, cfg):
         except tools.ToolMissing as e:
             text, problem = "", {"error": str(e)}
         answer = _json_in(text)
-        if answer and answer.get("route") in cfg["routes"]:
+        if isinstance(answer, dict) and usable(answer):
             return answer, p["model"]
         why = "usage limit" if problem and "limit" in problem else (problem or {}).get("error", "unreadable answer")
         problems.append(f"{p['model']}: {why}")
@@ -86,8 +184,9 @@ def decide(task, cfg, answer, who):
         return _picked(cfg["default_route"], task, f"sorter unavailable ({who}); using the cheaper default")
 
     if answer.get("refuse"):
-        rule = {"name": "a production action", "command": "run it yourself"}
-        return {"route": None, "task": task, "refuse": rule, "reason": f"{who}: {answer.get('reason', '')}"}
+        found = [{"rule": {"name": "a production action", "command": "run it yourself"}, "words": None}]
+        return {"route": None, "task": task, "refuse": found, "reason": f"{who}: {answer.get('reason', '')}",
+                "sorted": True, "would_route": answer["route"]}
 
     best, other = answer["route"], answer.get("runner_up")
     reason = f"{who}: {answer.get('reason', '').strip()}"

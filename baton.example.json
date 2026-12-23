@@ -41,14 +41,15 @@
   "_claude_strict_mcp_how": "true starts every Claude call (workers, the sorter, usage checks) with --strict-mcp-config and no servers, so your own MCP servers and connectors aren't loaded. Set it to false to load them.",
   "claude_strict_mcp": true,
 
-  "_refuse_how": "Each pattern is matched against the task, ignoring case. Words like ship, release or launch are normal work; a task is refused only when it names a release (App Store, Google Play, TestFlight, OTA, a deploy, production) or asks to publish or upload files, apply migrations, post to social media, or touch production.",
+  "_refuse_how": "Each pattern is matched against the task and the --plan file, ignoring case, and only finds words. The generic ones below are wide on purpose: an action word anywhere is a match. When any match, the sorter decides whether the task asks for the action or only mentions it (a warning, a 'don't', a file or doc name, work on the code behind it). Baton refuses when it asks, when the sorter isn't sure, and when the sorter can't be reached. --reviewed overrides a refusal for one run.",
   "refuse": [
-    {"name": "deploy", "pattern": "(^\\W*(please\\s+)?|\\b(and|then|also|to|now)\\s+)(deploy|redeploy)\\b|\\bdeploy (it|this|that|the (app|api|backend|server|site|web|website))\\b|\\b(ship|release) to (prod|production)\\b", "command": "run your deploy script yourself"},
-    {"name": "OTA update", "pattern": "\\b(ship|release|push|send|run|do|publish|deploy|roll(ing|s|ed)? out)\\w*\\b.{0,30}\\b(an? )?(ota|over[- ]the[- ]air|eas update)\\b|^\\W*(ota|eas update)\\b|\\b(via|as|with|in) (an? )?(ota|eas update)\\b", "command": "run your OTA command yourself"},
-    {"name": "store release", "pattern": "\\b(ship|release|submit|upload|push|send|put|roll(ing|s|ed)? out|launch|publish|deploy|build|get)\\w*\\b.{0,40}\\b(app store|google play|play store|testflight|test flight|app store connect)\\b|\\beas (build|submit)\\b", "command": "run your store build or submission yourself"},
-    {"name": "publish/upload", "pattern": "(^\\W*(please\\s+)?|\\b(and|then|also|to|now)\\s+)(publish|upload|push)(ing)?\\b.{0,40}\\b(to|files?|images?|assets?|catalogs?|package|release|site|bucket|s3|cdn)\\b|(^\\W*(please\\s+)?|\\b(and|then|also|to|now)\\s+)(publish|upload)(ing)?\\b", "command": "run the publish or upload command yourself"},
-    {"name": "migrations", "pattern": "\\b(run|apply|applying|execute)\\b.{0,30}\\bmigrations?\\b|\\bmigrate (the )?(db|database|prod)\\b", "command": "apply migrations yourself"},
-    {"name": "social posting", "pattern": "\\b(post|schedule)\\b.{0,30}\\b(to|on) (instagram|tiktok|facebook|x|twitter|threads|linkedin|youtube|reddit)\\b", "command": "post it yourself"},
-    {"name": "production", "pattern": "\\b(ship|release|submit|upload|push|send|put|roll(ing|s|ed)? out|launch|publish|deploy|build|get)\\w*\\b.{0,30}\\b(to|on|into) (prod|production)\\b|\\b(prod|production) (server|box|machine|db|database|data|sql|env|environment)\\b|\\b(on|against) (the )?prod\\b|\\bssh\\b", "command": "run production commands yourself"}
+    {"name": "deploy", "pattern": "\\b(re)?deploy\\w*|\\b(ship|release)\\w* to (prod|production)\\b", "command": "run your deploy script yourself"},
+    {"name": "OTA update", "pattern": "\\b(ota|over[- ]the[- ]air|eas update)\\b", "command": "run your OTA command yourself"},
+    {"name": "store release", "pattern": "\\b(app store|google play|play store|testflight|test flight|app store connect)\\b|\\beas (build|submit)\\b", "command": "run your store build or submission yourself"},
+    {"name": "publish/upload", "pattern": "\\b(publish|upload)\\w*|\\bpush\\w*\\b.{0,40}\\b(to|files?|images?|assets?|catalogs?|package|release|site|bucket|s3|cdn)\\b", "command": "run the publish or upload command yourself"},
+    {"name": "running a release script", "pattern": "\\b(run|runs|running|execute|exec|invoke|trigger|kick off|start)\\s+(--\\s+)?(the\\s+|your\\s+|our\\s+)?([\\w./:-]*[/_.:-])?(publish|deploy|upload|migrat|release|ota\\b|eas\\b)([\\w./-]*\\w)?|\\b(publish|deploy|upload|migrat|release|ota\\b|eas\\b)\\w*.{0,60}\\b(then|and|also|now)\\s+(run|execute|apply|trigger|start|do)\\s+(it|them|that|this|those)\\b", "command": "run that script yourself"},
+    {"name": "migrations", "pattern": "\\bmigrat\\w*", "command": "apply migrations yourself"},
+    {"name": "social posting", "pattern": "\\b(instagram|tiktok|facebook|twitter|linkedin|youtube|reddit)\\b|\\btweet\\w*|\\b(post|schedule|share|publish|tweet|send)\\w*\\b.{0,40}\\b(to|on) (threads|x)\\b", "command": "post it yourself"},
+    {"name": "production", "pattern": "\\b(prod|production)\\b|\\bssh\\b", "command": "run production commands yourself"}
   ]
 }

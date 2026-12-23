@@ -82,10 +82,11 @@ class NormalRun(BatonTest):
         self.assertIn("RUN_YOURSELF: npm run translate", prompt)
 
     def test_refused_task_starts_nothing(self):
+        self.scenario(codex=["judge:asks"])
         code, out = self.baton("run", "publish the recipe photos")
         self.assertEqual(code, 3)
         self.assertEqual(self.runs(), [])
-        self.assertEqual(self.calls(), [])
+        self.assertEqual([c["behaviour"] for c in self.calls()], ["judge:asks"])  # only the refusal check
 
     def test_wrong_model_mapping_warns(self):
         self.set_config(expected_claude_models={"sonnet": "claude-sonnet-9"})

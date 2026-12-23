@@ -40,7 +40,9 @@ Behaviours
   permission       finish, but report a command it wasn't allowed to run
   slow             like ok, but takes a second (for parallel runs)
   sort:ROUTE       answer a sorting call with ROUTE, sure
-  sort:ROUTE?OTHER answer a sorting call unsure between ROUTE and OTHER
+  sort:ROUTE?OTHER answer a sorting call unsure between ROUTE and OTHER (sort:ROUTE! also says refuse)
+  judge:asks       answer the refusal check: the task asks for the action (judge:mention: it only
+                   mentions it; judge:unsure: can't tell; judge:junk: an answer that isn't the JSON asked for)
 """
 import fcntl
 import hashlib
@@ -72,6 +74,8 @@ def main(tool):
             else out.finish("OK")
     if behaviour.startswith("sort:"):
         return out.answer(sort_answer(behaviour[5:]))
+    if behaviour.startswith("judge:"):
+        return out.answer(judge_answer(behaviour[6:]))
     if behaviour == "limit_in_result":  # claude only: the limit is only in the final result event, exit code 0
         out.start()
         emit({"type": "result", "subtype": "success", "is_error": True, "session_id": out.session,
@@ -152,9 +156,17 @@ def next_behaviour(tool, argv, prompt):
 
 
 def sort_answer(spec):
-    route, _, other = spec.partition("?")
+    refuse = spec.endswith("!")
+    route, _, other = spec.rstrip("!").partition("?")
     return json.dumps({"route": route, "runner_up": other or route, "sure": not other,
-                       "sensitive": False, "refuse": False, "reason": "the fake sorter said so"})
+                       "sensitive": False, "refuse": refuse, "reason": "the fake sorter said so"})
+
+
+def judge_answer(verdict):
+    if verdict == "junk":
+        return "I think it's probably fine."
+    return json.dumps({"reason": f"the fake judge said {verdict}",
+                       "verdict": {"asks": "action", "mention": "mention", "unsure": "unsure"}[verdict]})
 
 
 def write_handoff(prompt, tool, behaviour, note=None):

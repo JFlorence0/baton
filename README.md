@@ -39,7 +39,7 @@ worker's first turn bigger, not smaller: 40,670 tokens against 34,718. A coding 
 use for artifacts, so `claude_denied_tools` blocks those three as well, which brought the same
 run down to 27,379. A project with its own `claude_denied_tools` should list them too.
 
-Python 3 standard library only, about 2,300 lines, plus one HTML page for the dashboard.
+Python 3 standard library only, about 2,400 lines, plus one HTML page for the dashboard.
 
 ## What you need
 
@@ -121,7 +121,7 @@ work to baton and answers quick questions itself. If a chat dies, open the other
 
 | Command | What it does |
 |---|---|
-| `baton run "<task>" [--route NAME] [--plan FILE] [--dry-run] [--no-balance] [--background]` | Route and run a task. `-` as the task reads it from stdin. `--plan` gives the worker a spec or plan to follow. `--no-balance` starts on the first choice whatever the plans' usage. |
+| `baton run "<task>" [--route NAME] [--plan FILE] [--dry-run] [--no-balance] [--background] [--reviewed]` | Route and run a task. `-` as the task reads it from stdin. `--plan` gives the worker a spec or plan to follow. `--no-balance` starts on the first choice whatever the plans' usage. `--reviewed` runs a task baton refused, for that one run, once you've checked it only mentions the action (see [Refusals](#refusals)). |
 | `baton continue [RUN] ["answer"] [--switch] [--background]` | Resume the latest unfinished run here (or RUN). Give an answer if it is waiting for a decision; `-` reads it from stdin. RUN is a full run id or its first 6 or more characters, from this project; anything else is taken as your answer. `--switch` hands it to the other plan. |
 | `baton wait [RUN]` | Wait for a `--background` run (up to 9 minutes per call) and print its report. |
 | `baton status [--all]` | Recent runs in this project. |
@@ -252,12 +252,81 @@ script run, so a task containing `<script>` shows as those characters and does n
 
 ## How a route is chosen
 
-1. If the task is refused (see `refuse` below), baton stops and shows you the command to run yourself.
+1. If the task asks baton to deploy, publish, release, run migrations, post or touch production,
+   baton stops and shows you the commands to run yourself (see [Refusals](#refusals)).
 2. A route name before a colon at the start: `hard: fix shopping list sync dropping offline edits`.
 3. `--route NAME` (a chat that knows the route passes this).
 4. Otherwise a cheap sorting call (`gpt-6-luna` at low effort, `haiku` as backup) picks one and says why.
    If it's unsure between two routes, baton takes the stronger one for sync, auth or payments and
    the cheaper one otherwise.
+
+## Refusals
+
+Baton won't do these itself: publish or upload files, deploy, release to a store or as an OTA
+update, run migrations, post to social media, or touch production. It refuses a task that asks
+for one of them, and it doesn't refuse a task that only mentions one.
+
+1. **The `refuse` patterns find the words.** Every pattern is matched against the task and the
+   `--plan` file, and every match is kept with its exact words (marked "in the plan" when it's
+   there), not just the first. No match: nothing more to check. The generic patterns are wide on
+   purpose: any form of deploy, publish, upload or migrate, OTA, a store name, a social platform,
+   or prod/production anywhere in the text is a match, however the request is worded. Many tasks
+   that only mention one of these go to the sorter, and it lets them through.
+2. **The sorter reads the meaning.** When something matches, the sorting model (`gpt-6-luna`, then
+   `haiku`) is shown the task and the matched words, and answers whether the task asks for the
+   action or only mentions it. One small call, before the route is chosen.
+3. **Baton refuses unless the sorter is sure it's only a mention.** It refuses when the sorter says
+   the task asks for it, when it isn't sure, and when neither sorter can be reached. A task and plan
+   over 60,000 characters together, with a match, are refused without asking, because the sorter
+   wouldn't see all of it.
+
+These ask for the action, so they're refused, including other work followed by the action:
+
+- `deploy the pantry API`
+- `When the tests pass, deploy the pantry API.`
+- `Once they're resized, upload the hero images.`
+- `run the migrations for the pantry service`
+- `fix the publish script, then run it`
+- `fix the failing pantry test, then run ./publish-pictures.sh`
+
+These only mention it, so they run, with one line saying why:
+
+- `write the servings migration file, but do NOT apply migrations`
+- `rename the pantry_sync helper; the production data loader next to it is fragile, so leave this file alone`
+- `document how to count recipes; see the Prod DB section of NOTES.md for the commands`
+- `rename the card component; publish-pictures.sh reads the thumbnail names, so keep them stable`
+
+```
+$ baton run "fix the publish script, then run it, and deploy the app"
+baton → refused: gpt-6-luna says the task asks for it: The task explicitly asks to run the publish script and deploy the app.
+What it matched, and what to run yourself:
+  deploy: "deploy"
+    run it yourself: run your deploy script yourself
+  publish/upload: "publish"
+    run it yourself: run the publish or upload command yourself
+  running a release script: "publish script, then run it"
+    run it yourself: run that script yourself
+Baton doesn't do these, and won't retry. If the task only mentions them, you can send it again
+with --reviewed, for that one run. A chat must never add --reviewed or reword the task unless you say so.
+
+$ baton run "write the servings migration file, but do NOT apply migrations"
+baton → allowed: it matched migrations ("migration", "migrations"), but gpt-6-luna says the task only mentions it: It asks to write a migration file and explicitly says not to apply migrations
+baton → small: gpt-6.2-sol medium (codex), backup sonnet low (claude) · gpt-6-luna: ...
+```
+
+**Wide patterns cost a sorter call.** Each task that names one of these actions makes one small
+sorting call before it starts, and while neither sorter can be reached, every such task is refused,
+mentions included. Use `--reviewed` for one of those once you've read it.
+
+**A refusal stops there.** Baton doesn't retry it, and the chat skills tell Claude and Codex to
+show you the refusal word for word and stop. They never reword the task, split it or drop the
+matched words to get past the check, and never add `--reviewed`, unless you tell them to.
+
+**`--reviewed` is your override, for one run.** If you've read a refused task and it only
+mentions the action, send the same task again with `--reviewed`. Baton skips the refusal for that
+run only, prints the matches it skipped, and saves that line with the run (`baton show` lists it
+under "refusal check"). It doesn't change what the worker may run: `claude_denied_tools` and the
+Codex sandbox are the same as always, and the worker is still told not to deploy or publish.
 
 ## Balancing
 
@@ -367,7 +436,7 @@ settings you name replace only those ones.
 | `routes.*.balance` | `"yes"`, `"no"` or `"ask"`: whether a run may start on the backup when the first choice's plan is running high (see [Balancing](#balancing)). Missing means `"no"`. |
 | `balance` | `on` (true; false turns balancing off for every route), `five_hour_high` (75: percent used), `weekly_ahead_of_pace` (15: points), `weekly_ignore_first_hours` (24), `more_room` (20: points), `ignore_five_hour_reset_within_minutes` (15), `claude_check_after_minutes` (30) and `claude_check` (`"haiku low"`: the model for the usage check). |
 | `default_route`, `sensitive_route`, `sensitive_words` | When the sorter can't be reached, sync/auth/payments words send a task to `sensitive_route` and the rest go to `default_route`. When the sorter is unsure between two routes, the same words make it take the stronger one. |
-| `refuse` | Patterns for tasks baton won't run (deploys, store releases, OTA updates, publishing, migrations, social posting, production), each with the command to show you. |
+| `refuse` | Patterns for the words of tasks baton won't run (deploys, store releases, OTA updates, publishing, running a release script, migrations, social posting, production), each with the command to show you. A match makes the sorter decide whether the task asks for the action or only mentions it (see [Refusals](#refusals)). |
 | `claude_allowed_tools`, `claude_denied_tools` | What Claude workers may run, in Claude Code's permission syntax. Anything not allowed is denied. Put your test commands here (see Limits: this is a guardrail, not a sandbox). The example also denies `Artifact`, `ArtifactComments` and `ArtifactData` (see above), so keep them if you write your own list. |
 | `dashboard_orange_from`, `dashboard_red_from` | Where the dashboard's plan bars turn from green to orange (60) and from orange to red (85), in percent used. |
 | `claude_strict_mcp` | `true`: every Claude call starts with `--strict-mcp-config` and no servers, so your MCP servers and connectors aren't loaded. `false` loads them as in your own Claude Code. |
@@ -404,8 +473,10 @@ Claude Code has no sandbox by default. It asks before each `baton` command until
   `~/.baton/limits.jsonl`). The same goes for the JSON event formats both tools print.
 - **Model names follow your installed Claude Code.** `opus` means whatever your version maps it
   to. Baton warns when that differs from `expected_claude_models`.
-- **Refusals are pattern matching, not a security boundary.** Baton never uses flags that bypass
-  either tool's own limits, but those limits differ:
+- **Refusals are patterns and a model's reading, not a security boundary.** The patterns look for
+  the action words, so a task that asks for an action without naming it ("push it live", "ship
+  it" alone) isn't checked by them. Unless the route is named, the routing sorter may still
+  refuse it. The sorter, like any model, can misread a task. Baton never uses flags that bypass either tool's own limits, but those limits differ:
   - **Codex workers** run in Codex's `workspace-write` sandbox: no network, no writes outside the
     project, the run folder and temporary folders. That is a real boundary. A side effect: they can't install
     packages or run tests that need the network.
@@ -475,6 +546,13 @@ python3 -m unittest discover -s tests
 ```
 
 The tests use pretend `claude` and `codex` programs (`tests/fakes/`), so they cost nothing.
+The pretend sorter can only show what baton does with each answer. To check that the real sorter
+models tell a task that asks for an action from one that only mentions it, run the opt-in live
+test. It makes about 40 small calls per model on your plans, using invented tasks only:
+
+```sh
+BATON_LIVE_JUDGE=both python3 -m unittest discover -s tests -p test_refusals_live.py   # or first, or backup
+```
 Two dashboard tests open the page in headless Chrome or Chromium to check what it shows; without
 one installed they're skipped (set `BATON_TEST_CHROME` to its path if it isn't found). To look at
 the page with invented data, run `python3 tests/fakes/dashboard_sample.py sample.html`.

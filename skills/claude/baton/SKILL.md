@@ -52,8 +52,12 @@ Explaining code, reading a file, a one-line answer: no baton.
 
 ## When baton stops
 
-- **Refused** (deploy, OTA, store release, publishing, migrations, production): show the user the
-  command baton printed. Never run it yourself.
+- **Refused** (deploy, OTA, store release, publishing, migrations, production): show the user
+  baton's refusal word for word and stop, with every match and command it printed. Never run
+  those commands yourself. Never reword the task and send it again, never split it or leave the
+  matched words out to get past the check, and never add `--reviewed`, unless the user says so.
+  If the user says the task only mentions the action, send the same task again, unchanged, with
+  `--reviewed` before `<<`.
 - **NEEDS_DECISION**: show the question and options and ask the user. Send their answer the same
   way as a task, on stdin, then `baton wait <run-id>`:
 
@@ -75,4 +79,5 @@ Explaining code, reading a file, a one-line answer: no baton.
 ## Never
 
 Never add flags that bypass permissions or sandboxes, never run baton's refused commands, and never
-edit `.baton.json` unless the user asks.
+edit `.baton.json` unless the user asks. After a refusal, never reword the task and send it again, and
+never add `--reviewed`, unless the user says so.

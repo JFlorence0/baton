@@ -10,9 +10,20 @@ A plain walk through one run, then where each part lives.
    `baton.example.json`, then your `.baton.json` on top, and checks every setting, so a mistake
    is one line naming the setting rather than a crash later.
 
-2. **Refusal check.** The task is matched against the `refuse` patterns. "Deploy the backend" or
-   "publish the recipe photos" stops here, and baton prints the command for you to run yourself.
-   Nothing starts.
+2. **Refusal check.** The task and the `--plan` file are matched against the `refuse` patterns,
+   and every match is kept with its exact words. The generic patterns match the action words
+   anywhere (any form of deploy, publish, upload or migrate, OTA, store names, social platforms,
+   prod/production), so "When the tests pass, deploy the pantry API." is caught however it's
+   worded. A pattern only finds words, so when anything matches, baton asks the
+   sorter (step 3's model, in the same empty folder) one question: does the task ask for the
+   action, or only mention it? "Deploy the pantry API" and "fix the publish script, then run it"
+   ask; "write the migration file, but do NOT apply migrations" and "see the Prod DB section of
+   NOTES.md" only mention. Baton refuses when the sorter says it asks, when it isn't sure, and
+   when neither sorter answers, and without asking when the task and plan together are over
+   60,000 characters. A refusal prints every match and each rule's command for you to
+   run yourself, and nothing starts. When a match is let through, baton prints one line saying
+   why and saves it with the run. `--reviewed` skips the refusal for one run; the chat skills
+   never add it, or reword a refused task, unless you say so.
 
 3. **Choosing a route.** A route name before a colon wins (`hard: ...`), then `--route`. Otherwise
    baton asks a cheap model (`gpt-6-luna`, with `haiku` as backup) to pick one. It runs in an
@@ -113,7 +124,7 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `bin/baton` | The launcher you symlink onto your PATH. |
 | `baton/cli.py` | Commands and flags; background runs and `wait`. |
 | `baton/config.py` | Finding the project, loading and checking config, reading `"model effort"` plans. |
-| `baton/router.py` | Refusals, route prefix, `--route`, the sorting call and the unsure rule. |
+| `baton/router.py` | Refusals (every pattern match, then the sorter's "asks or only mentions" check, and `--reviewed`), route prefix, `--route`, the sorting call and the unsure rule. |
 | `baton/balance.py` | Balancing: whether a run starts on the first choice or the backup, from the plans' reported usage. |
 | `baton/tools.py` | Finding `claude` and `codex`, the clean environment, the exact commands, the sorter's one-shot call, the usage check. |
 | `baton/workers.py` | One attempt: start the worker, read each tool's events into the same few facts, judge how it ended. |
@@ -126,7 +137,7 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/dashboard.py`, `baton/dashboard.html` | `baton dashboard`: the same data as `baton usage` and `baton show` in one page, saved as `~/.baton/dashboard.html` (600). |
 | `baton/limits.json`, `limits.py` | The usage-limit wording for each tool, and the code that matches it. |
 | `skills/` | The Claude Code and Codex skills that make chats hand work to baton. |
-| `tests/` | Tests, and the pretend `claude` and `codex` they run against. |
+| `tests/` | Tests, and the pretend `claude` and `codex` they run against. `test_refusals_live.py` is the one exception: when you set `BATON_LIVE_JUDGE`, it asks the real sorter models about invented tasks. |
 
 ## A run folder
 

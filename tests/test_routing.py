@@ -70,21 +70,26 @@ class Routing(BatonTest):
 
 
 class Refusals(BatonTest):
+    """The basics. test_refusals.py has the full set: asking versus mentioning, --reviewed, the sorter down."""
     def test_project_rule_shows_the_project_command(self):
+        self.scenario(codex=["judge:asks"])
         code, out = self.baton("run", "publish the recipe photos", "--dry-run")
         self.assertEqual(code, 3)
         self.assertIn("refused", out)
         self.assertIn("cd app && npm run photos:publish", out)
-        self.assertEqual(self.calls(), [])
+        self.assertEqual([c["behaviour"] for c in self.calls()], ["judge:asks"])  # only the refusal check
 
     def test_generic_rule_applies_even_with_a_route_name(self):
+        self.scenario(codex=["judge:asks"])
         code, out = self.baton("run", "small: fix the recipe banner and then deploy", "--dry-run")
         self.assertEqual(code, 3)
-        self.assertIn("looks like deploy", out)
+        self.assertIn('deploy: "deploy"', out)
 
     def test_mentioning_publish_is_not_refused(self):
+        self.scenario(codex=["judge:mention"])  # "publish" matches anywhere now; the sorter lets a mention through
         code, out = self.baton("run", "add a publish date to recipes", "--route", "feature", "--dry-run")
         self.assertEqual(code, 0, out)
+        self.assertIn('baton → allowed: it matched publish/upload ("publish")', out)
 
 
 class DryRun(BatonTest):

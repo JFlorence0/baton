@@ -25,7 +25,8 @@ def show(run, cfg):
              "mismatches: none" if not problems else f"MISMATCHES: {len(problems)}, marked below",
              f"project: {s['project']}",
              "task: " + s["task"].replace("\n", "\n      "),
-             f"route: {s['route']}, because {s['reason']}"] + balance_lines(s) + [
+             f"route: {s['route']}, because {s['reason']}"] + [
+             "refusal check: " + n.removeprefix("baton → ") for n in s.get("refusal_check", [])] + balance_lines(s) + [
              f"started {s['started']}, last update {s['updated']}",
              "attempts:"] + (body or ["  none"])
 

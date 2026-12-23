@@ -72,6 +72,8 @@ def parser():
     run.add_argument("--dry-run", action="store_true", help="show the route and commands, start nothing")
     run.add_argument("--no-balance", action="store_true", help="start on the first choice whatever the plans' usage")
     run.add_argument("--background", action="store_true", help="start and return at once; `baton wait` shows the result")
+    run.add_argument("--reviewed", action="store_true",
+                     help="you checked a refused task and it only mentions the action: run it anyway, this once")
     cont = sub.add_parser("continue", help="pick up the latest unfinished run here, or a given one")
     cont.add_argument("run_id", nargs="?", help="a run id, or the first 6 or more characters of one; otherwise your answer")
     cont.add_argument("answer", nargs="?", help="your answer, if the run is waiting for a decision (- reads it from stdin)")
@@ -99,12 +101,12 @@ def cmd_run(args, project, cfg):
             plan_text = Path(args.plan).read_text()
         except (OSError, UnicodeDecodeError) as e:
             raise ConfigError(f"can't read the plan file '{args.plan}': {getattr(e, 'strerror', None) or e}")
-    choice = router.choose(args.task, cfg, args.route, context=plan_text[:2000])
+    choice = router.choose(args.task, cfg, args.route, context=plan_text[:2000], reviewed=args.reviewed, plan=plan_text)
     if choice["refuse"]:
-        rule = choice["refuse"]
-        print(f"baton → refused ({choice['reason']}). Baton doesn't do this; run it yourself:")
-        print(f"  {rule['command']}")
+        print(refusal_text(choice))
         return 3
+    for note in choice["notes"]:
+        print(note)
     route = cfg["routes"][choice["route"]]
     first, backup = plan(route["first"], cfg), plan(route["backup"], cfg)
     line = f"baton → {choice['route']}: {describe(first)}, backup {describe(backup)} · {choice['reason']}"
@@ -131,6 +133,20 @@ def cmd_run(args, project, cfg):
             print(f"after {cfg['failed_checks_before_escalate']} failed checks: {describe(plan(route['escalate'], cfg))}")
         return 0
     return engine.start(cfg, project, choice, plan_text, balanced)
+
+
+def refusal_text(choice):
+    """Every match with its exact words, and each rule's command once. Nothing is retried or reworded."""
+    lines = [f"baton → refused: {choice['reason'].rstrip('.')}.", "What it matched, and what to run yourself:"]
+    found = choice["refuse"]
+    for name in dict.fromkeys(f["rule"]["name"] for f in found):
+        same = [f for f in found if f["rule"]["name"] == name]
+        words = [router.quoted(f["words"], f.get("where")) for f in same if f["words"] is not None]
+        lines.append(f"  {name}" + (f": {', '.join(words)}" if words else ""))
+        lines.append(f"    run it yourself: {same[0]['rule']['command']}")
+    lines.append("Baton doesn't do these, and won't retry. If the task only mentions them, you can send it again\n"
+                 "with --reviewed, for that one run. A chat must never add --reviewed or reword the task unless you say so.")
+    return "\n".join(lines)
 
 
 def cmd_continue(args, project, cfg):
@@ -165,6 +181,7 @@ def run_argv(args):
     """The same run for a background baton, built from the parsed arguments: no shell, no re-parsing of the task."""
     flags = (["--route", args.route] if args.route else []) + (["--plan", str(Path(args.plan).resolve())] if args.plan else [])
     flags += (["--dry-run"] if args.dry_run else []) + (["--no-balance"] if args.no_balance else [])
+    flags += ["--reviewed"] if args.reviewed else []
     return ["run"] + flags + ["--", args.task]
 
 

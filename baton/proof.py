@@ -22,8 +22,10 @@ def show(run, cfg):
             body.append(f"     {why}")
         body += [f"     MISMATCH: {w}" for w in wrong]
 
+    hidden = [f"dismissed {s['dismissed']}: not listed under \"Needs you\" (`baton dismiss --undo {s['id']}` "
+              "brings it back)"] if s.get("dismissed") else []
     lines = [f"run {s['id']} · {s['route']} · {status_of(run)}",
-             "mismatches: none" if not problems else f"MISMATCHES: {len(problems)}, marked below",
+             "mismatches: none" if not problems else f"MISMATCHES: {len(problems)}, marked below"] + hidden + [
              f"project: {s['project']}",
              "task: " + s["task"].replace("\n", "\n      "),
              f"route: {s['route']}, because {s['reason']}"] + [

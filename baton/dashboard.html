@@ -493,7 +493,7 @@ tr:last-child td { border-bottom: 0; }
         h("td", { "data-label": "route", text: r.route }),
         h("td", { "data-label": "model", text: models.join(" → ") || "none" }),
         h("td", { "data-label": "tests" }, tests(r)),
-        h("td", { "data-label": "" }, result(r)));
+        h("td", { "data-label": "" }, result(r), r.dismissed ? h("span", { class: "dim", text: " · dismissed" }) : null));
       var detail = h("tr", { class: "detail" }, h("td", { colspan: String(cols.length) },
         h("h4", { text: "Final answer" }), r.answer ? h("div", { class: "answer", text: r.answer }) : h("div", { class: "dim", text: "none" }),
         h("h4", { text: "Proof (baton show " + r.id + ")" }), h("pre", { text: r.proof })));
@@ -516,7 +516,7 @@ tr:last-child td { border-bottom: 0; }
   // 0. Anything waiting for you or failed, above everything else; no box at all when there's none.
   function renderAttention(list) {
     var box = clear(document.getElementById("attention"));
-    var need = list.filter(function (r) { return r.status === "needs_decision" || FAILED[r.status]; }).reverse();
+    var need = list.filter(function (r) { return !r.dismissed && (r.status === "needs_decision" || FAILED[r.status]); }).reverse();
     box.hidden = !need.length;
     if (!need.length) return;
     var waiting = need.filter(function (r) { return r.status === "needs_decision"; }).length;
@@ -537,7 +537,8 @@ tr:last-child td { border-bottom: 0; }
     });
     box.appendChild(h("div", { class: "card attention" + (need.length === waiting ? " waiting-only" : "") },
       h("h2", { id: "attention-title", text: "Needs you: " + title }),
-      h("div", { class: "sub", text: "Showing " + scopeText() + ". Click one to open its proof and answer below." }), items));
+      h("div", { class: "sub", text: "Showing " + scopeText() + ". Click one to open its proof and answer below." }),
+      h("div", { class: "sub", text: "Done with one? baton dismiss <run-id> takes it off this list and keeps it in the history." }), items));
   }
 
   function press(groupId, attr, value) {

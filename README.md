@@ -128,6 +128,7 @@ work to baton and answers quick questions itself. If a chat dies, open the other
 | `baton stats [--all]` | Runs, tokens, limits hit, backups used and moves up, per route and tool, and how much workers look around before their first edit, with and without an area. |
 | `baton usage [--days 7] [--all]` | Plan usage left as each tool last reported it, the runs in the period (including the ones balancing started on the backup, and baton's usage checks), and the last 10 runs. Read-only. |
 | `baton show RUN` | The evidence for one run: the balancing decision and its numbers, models asked for and reported, searches and files read before the first edit, sessions, files, tests, handoffs. Read-only. |
+| `baton dismiss RUN... [--undo]` | Take runs off the dashboard's "Needs you" box and the "waiting for you" reminder in `baton status`, for one that a later run finished, say. They stay in the history with their real status, and `baton show` and the dashboard say they were dismissed. RUN is a full run id or its first 6 or more characters. A run that is running or finished normally can't be dismissed, and one bad id dismisses none. A plain `baton continue` skips dismissed runs; `baton continue RUN` still works and clears the dismissal. `--undo` brings runs back. |
 | `baton areas` | Your project's map: each area's files, entries that no longer exist, and files earlier runs changed. Read-only. |
 | `baton dashboard` | One page with the same numbers as `baton usage` and every run's `baton show`, saved as `~/.baton/dashboard.html` and opened in your browser. Read-only. |
 
@@ -221,7 +222,8 @@ plan. The screenshot below is made from invented sample data:
 From the top:
 
 1. **Needs you.** Runs that are waiting for your answer or that failed, each linked to its proof
-   below. When there are none, there's no box.
+   below. When there are none, there's no box. `baton dismiss <run-id>` takes one off the list and
+   keeps it in the history; run `baton dashboard` again to refresh the page.
 2. **How much of each plan is left.** A bar per window fills with the percent used, from 0 on the
    left to 100 on the right, and says it in numbers ("10% used", then "90% left" and the reset
    time), with how old the number is. Every bar, 5-hour and weekly on both plans, follows one

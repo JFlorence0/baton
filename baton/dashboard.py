@@ -56,7 +56,7 @@ def collect(project, cfg, now=None):
         balance = s.get("balance") or {}
         found.append({
             "id": r.id, "project": s["project"], "created": s.get("created", 0), "task": s["task"], "route": s["route"],
-            "status": status_of(r), "handoffs": handoffs, "moves_up": moves_up,
+            "status": status_of(r), "dismissed": bool(s.get("dismissed")), "handoffs": handoffs, "moves_up": moves_up,
             "shifted": bool(balance.get("shifted")), "balance_line": (balance.get("line") or "").replace("balance: ", "", 1),
             "attempts": [{"tool": a["tool"], "model": usage.ran_as(a), "plan": a["plan"],
                           "tokens": {k: a["tokens"][k] for k in ("input", "cached", "output")}} for a in atts],

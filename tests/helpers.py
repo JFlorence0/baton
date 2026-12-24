@@ -40,7 +40,8 @@ class BatonTest(unittest.TestCase):
 
     def env(self):
         env = dict(os.environ)
-        env.pop("BATON_WORKER", None)
+        for inherited in ("BATON_WORKER", "BATON_RUN_ID", "BATON_JOB"):  # set when the tests run inside a baton run
+            env.pop(inherited, None)
         env.update(BATON_CLAUDE=str(FAKES / "claude"), BATON_CODEX=str(FAKES / "codex"),
                    FAKE_DIR=str(self.fake), BATON_HOME=str(self.home), HOME=str(self.tmp / "user"),
                    CODEX_HOME=str(self.tmp / "user" / ".codex"),

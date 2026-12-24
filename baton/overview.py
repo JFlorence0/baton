@@ -47,7 +47,7 @@ def status(project, everywhere=False):
         s = r.state
         models = "→".join(dict.fromkeys(a["model"] for a in s["attempts"])) or "-"
         lines.append(f"{r.id}  {status_of(r):15} {s['route']:10} {models:22} {ago(time.time() - datetime.fromisoformat(s['updated']).timestamp()):8}  {' '.join(s['task'].split())[:50]}")
-    waiting = [r for r in chosen if status_of(r) == "needs_decision"]
+    waiting = [r for r in chosen if status_of(r) == "needs_decision" and not r.state.get("dismissed")]
     if waiting:
         lines.append(f"waiting for you: {waiting[-1].id}: {waiting[-1].state['decision'].splitlines()[0][:90]}")
     return "\n".join(lines[:9])

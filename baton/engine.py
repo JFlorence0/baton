@@ -101,6 +101,7 @@ def drive(run, cfg, prompt, resume):
     route = cfg["routes"][run.state["route"]]
     s = run.state
     s["status"], s["pid"] = "running", os.getpid()
+    s.pop("dismissed", None)  # picked up again, so it can need you again
     while True:
         key = s["current"]
         plan = plan_for(cfg, s["route"], key)

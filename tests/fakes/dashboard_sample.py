@@ -63,7 +63,7 @@ def sample(now=None):
                   "checks_failed": "The new test still fails on fractions like 1/3 cup.",
                   "needs_decision": "Should a shared recipe include the cook's private notes?"}[status]
         runs.append({"id": rid, "project": project, "created": created, "task": task, "route": route, "status": status,
-                     "attempts": atts, "handoffs": handoffs, "moves_up": moves, "shifted": shifted, "balance_line": line,
+                     "dismissed": False, "attempts": atts, "handoffs": handoffs, "moves_up": moves, "shifted": shifted, "balance_line": line,
                      "tests": tests, "answer": answer, "proof": proof(rid, route, status, task, atts, project, tests, line, answer)})
     runs.sort(key=lambda r: r["created"])
     checks = [{"at": now - d * DAY, "project": PROJECT, "model": "haiku", "effort": "low",

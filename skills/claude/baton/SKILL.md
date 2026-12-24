@@ -82,7 +82,8 @@ stops, and their answer carries on in the same session.
 
 ## Other commands
 
-`baton status` (recent runs here), `baton stats` (runs, tokens, limits, backups).
+`baton status` (recent runs here), `baton stats` (runs, tokens, limits, backups),
+`baton dismiss <run-id>` (take a run off the dashboard's "Needs you"; only when the user asks).
 
 ## Never
 

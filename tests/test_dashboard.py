@@ -117,6 +117,14 @@ class Data(DashboardTest):
         self.assertEqual(handoff["proof"], show.rstrip("\n"))
         self.assertEqual(data["project"], str(self.project.resolve()))
 
+    def test_a_dismissed_run_stays_in_the_data_and_is_marked(self):
+        self.scenario(claude=["error"])
+        self.baton("run", "feature: add a timer to each step")
+        self.baton("dismiss", self.state()["id"])
+        [run] = self.data(self.dashboard()[2])["runs"]
+        self.assertEqual((run["status"], run["dismissed"]), ("error", True))
+        self.assertIn("baton dismiss --undo", run["proof"])
+
     def test_no_report_is_unknown_not_a_number(self):
         _, _, html = self.dashboard()
         plans = {p["tool"]: p for p in self.data(html)["plans"]}
@@ -265,6 +273,20 @@ class InABrowser(DashboardTest):
                 self.assertAlmostEqual(float(pace), 100 * 5 / 7, delta=0.5)  # the mark sits at the pace on the used scale
         for shown in ("0% used", "100% left", "59% used", "41% left", "85% used", "15% left"):
             self.assertIn(shown, dom)  # the number is always written, so color is never the only signal
+
+    def test_a_dismissed_run_leaves_needs_you_and_stays_in_recent_runs(self):
+        self.scenario(claude=["error", "needs_decision"])
+        self.baton("run", "feature: add a timer to each step")
+        failed = self.state()["id"]
+        self.baton("run", "feature: let people rate recipes")
+        self.baton("dismiss", failed)
+        _, p = self.rendered()
+        self.assertIn("Needs you: 1 run waiting for you", p.text["attention"])
+        self.assertNotIn("failed", p.text["attention"])
+        self.assertNotIn("add a timer", p.text["attention"])
+        self.assertIn("baton dismiss <run-id>", p.text["attention"])
+        self.assertIn("✕ error · dismissed", p.text["runs"])
+        self.assertRegex(re.sub(r"\s+", " ", p.text["routing"]), r"✕ 1failures")
 
     def test_no_box_when_nothing_needs_you(self):
         self.baton("run", "feature: add a share button to recipes")

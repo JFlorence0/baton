@@ -110,11 +110,15 @@ class Run:
         with open(self.dir / "events.jsonl", "a") as f:
             f.write(json.dumps({"attempt": attempt, "event": line.rstrip("\n")}) + "\n")
 
-    def save(self):
-        self.state["updated"] = now()
+    def write_state(self):
+        """state.json only, leaving `updated` alone: for marks like dismissing, which aren't work on the run."""
         tmp = self.dir / "state.json.tmp"
         tmp.write_text(json.dumps(self.state, indent=1))
         tmp.replace(self.dir / "state.json")
+
+    def save(self):
+        self.state["updated"] = now()
+        self.write_state()
         (self.dir / "handoff.md").write_text(self.handoff())
         if self.note_path.exists():
             _chmod(self.note_path, 0o600)  # the worker writes it with its own umask

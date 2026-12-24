@@ -121,6 +121,12 @@ It never balances again: a run stays on the tool it's on.
 `--switch` hands the run to the other plan with a full handoff. That's for when a worker was cut
 off, or when a real limit wasn't recognised because the wording changed.
 
+`baton dismiss <run-id>` notes `dismissed` in the run's `state.json` and changes nothing else: the
+status, `updated` time and history stay. The dashboard leaves dismissed runs out of "Needs you",
+`baton status` leaves them out of its "waiting for you" reminder (they stay in its list),
+and `baton continue` with no run id passes over them. Continuing one by id removes the note.
+`--undo` removes it too.
+
 `--background` starts baton detached and returns at once; `baton wait` prints the report. The
 chat skills use this so a long run can't be cut off by a chat's command timeout.
 

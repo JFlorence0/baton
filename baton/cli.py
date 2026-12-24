@@ -91,7 +91,10 @@ def parser():
     used.add_argument("--all", action="store_true", help="every project, not just this one")
     proof_of = sub.add_parser("show", help="the evidence for one run: models asked for and reported, files, tests, handoffs")
     proof_of.add_argument("run_id", help="a run id, or the first 6 or more characters of one")
-    sub.add_parser("areas", help="the project's map: where each area lives, and entries that no longer exist")
+    hide = sub.add_parser("dismiss", help="take runs off the dashboard's \"Needs you\" box; they stay in the history")
+    hide.add_argument("run_ids", nargs="+", metavar="run_id", help="run ids, or the first 6 or more characters of each")
+    hide.add_argument("--undo", action="store_true", help="bring dismissed runs back")
+    sub.add_parser("areas",help="the project's map: where each area lives, and entries that no longer exist")
     sub.add_parser("dashboard", help="one page with plan usage, runs and their proof, saved in ~/.baton and opened in your browser")
     return p
 
@@ -168,9 +171,11 @@ def cmd_continue(args, project, cfg):
         if not run:
             answer = args.run_id  # one argument that isn't a run id here is your answer
     if not run:
-        waiting = overview.unfinished(project)
+        left = overview.unfinished(project)
+        waiting = [r for r in left if not r.state.get("dismissed")]
         if not waiting:
-            print(f"baton: nothing unfinished in {project}. `baton status --all` lists every run.")
+            skipped = " Dismissed runs are skipped; `baton continue <run-id>` still picks one up." if left else ""
+            print(f"baton: nothing unfinished in {project}. `baton status --all` lists every run.{skipped}")
             return 1
         run = waiting[0]
     state = overview.status_of(run)
@@ -184,6 +189,48 @@ def cmd_continue(args, project, cfg):
         again = ["continue"] + (["--switch"] if args.switch else []) + ["--", run.id] + ([answer] if answer else [])
         return background(again, run.id)
     return engine.resume(cfg, run, answer, args.switch)
+
+
+def cmd_dismiss(args, project, cfg):
+    """Hide runs from the dashboard's "Needs you" box, or show them again. Every id is checked first,
+    so one bad id changes nothing."""
+    chosen, problems, code = {}, [], 0
+    for given in args.run_ids:
+        run = overview.find(given, project) or overview.find(given)
+        if not run:
+            several = len(given) >= 6 and sum(r.id.startswith(given) for r in runs.all_runs()) > 1
+            problems.append(f"'{given}' matches more than one run. Give more of the id." if several else
+                            f"no run '{given}'. Give a full run id, or its first 6 or more characters "
+                            "(`baton status --all` lists them).")
+            code = 2
+            continue
+        state = overview.status_of(run)
+        if not args.undo and state in ("running", "done"):
+            why = "is still running" if state == "running" else "finished normally, so there's nothing to dismiss"
+            problems.append(f"run {run.id} {why}.")
+            code = code or 1
+        chosen[run.id] = run
+    if problems:
+        for problem in problems:
+            print(f"baton: {problem}")
+        print(f"baton: nothing was {'brought back' if args.undo else 'dismissed'}.")
+        return code
+    changed = False
+    for run in chosen.values():
+        what = f"{run.id} ({overview.status_of(run)}): {' '.join(run.state['task'].split())[:60]}"
+        if bool(run.state.get("dismissed")) != args.undo:  # already the way you asked
+            print(f"{'not dismissed, so nothing to undo' if args.undo else 'already dismissed'}: {what}")
+            continue
+        if args.undo:
+            del run.state["dismissed"]
+        else:
+            run.state["dismissed"] = runs.now()
+        run.write_state()
+        changed = True
+        print(f"{'brought back' if args.undo else 'dismissed'}: {what}")
+    if changed:
+        print("Run `baton dashboard` again to refresh the page.")
+    return 0
 
 
 def run_argv(args):
@@ -301,7 +348,7 @@ def show(cmd):
 
 
 COMMANDS = {"run": cmd_run, "continue": cmd_continue, "status": cmd_status, "stats": cmd_stats, "wait": cmd_wait,
-            "usage": cmd_usage, "show": cmd_show, "dashboard": cmd_dashboard, "areas": cmd_areas}
+            "usage": cmd_usage, "show": cmd_show, "dismiss": cmd_dismiss,"dashboard": cmd_dashboard, "areas": cmd_areas}
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -1,6 +1,6 @@
 """Run one attempt with one worker, read its events as they arrive, and say how it ended.
 
-Outcomes: done, checks_failed, needs_decision, limit, error, interrupted.
+Outcomes: done, not_finished, checks_failed, needs_decision, limit, error, interrupted.
 """
 import glob
 import json
@@ -87,6 +87,9 @@ def judge(att, exit_code, stderr, cfg):
     att["already_failing"] = closing_lines(final, "ALREADY_FAILING")
     att["run_yourself"] = closing_lines(final, "RUN_YOURSELF")
     att["outcome"], att["detail"] = checks(att, final)
+    gave_up = re.findall(r"^[\s*_`]*RESULT:[\s*_`]*(finished|not[ _]finished)\b[\s*_`]*[:.,-]?[ \t]*(.*)$", final, re.M | re.I)
+    if att["outcome"] == "done" and gave_up and gave_up[-1][0].lower() != "finished":
+        att["outcome"], att["detail"] = "not_finished", gave_up[-1][1].strip()[:300] or "it didn't say why"
 
 
 def checks(att, final):
@@ -108,7 +111,7 @@ def checks(att, final):
     return "checks_failed", f"last test run failed: {last['command']}"
 
 
-BOOKKEEPING = re.compile(r"^[ \t]*(CHECKS|ALREADY_FAILING|RUN_YOURSELF|NOT_RUN):.*$\n?", re.M)
+BOOKKEEPING = re.compile(r"^[ \t]*(RESULT|CHECKS|ALREADY_FAILING|RUN_YOURSELF|NOT_RUN):.*$\n?", re.M)
 
 
 def answer_text(text):
@@ -140,7 +143,7 @@ class Events:
 
     def ran(self, command, failed, output):
         # Text inside heredocs is data (often the handoff note), not commands.
-        visible = HEREDOC.sub("", command)
+        visible = HEREDOC.sub("", runs.plain(command))
         checks_only = SHELL_TEST.sub(" ", visible)  # `test -e file` is a shell check, not a test run
         for path in shell_writes(visible):  # files changed by the shell leave no edit event
             self.touched(path if os.path.isabs(path) else os.path.join(self.project, path))
@@ -245,7 +248,7 @@ class CodexEvents(Events):
 
 
 WRITES = [re.compile(p) for p in (
-    r"(?<![0-9&<>])>>?\s*['\"]?([^\s'\";&|<>()]+)",          # > file, >> file
+    r"(?<![0-9&<>=-])>>?(?!=)\s*['\"]?([^\s'\";&|<>()=]+)",      # > file, >> file
     r"\btee\s+(?:-a\s+)?['\"]?([^\s'\";&|<>()]+)",          # tee file
     r"\bsed\s+-i(?:\s*''|\s+\S*)?\s+(?:'[^']*'|\"[^\"]*\"|\S+)\s+([^\s;&|<>()]+)",  # sed -i '...' file
     r"\b(?:cp|mv)\s+(?:-\w+\s+)*\S+\s+([^\s;&|<>()]+)",       # cp/mv src dest
@@ -253,8 +256,13 @@ WRITES = [re.compile(p) for p in (
 )]
 
 
+QUOTED = re.compile(r"""(>\s*|\s)?('[^']*'|"(?:[^"\\]|\\.)*")""")
+
+
 def shell_writes(command):
-    found = [m.group(1) for pattern in WRITES for m in pattern.finditer(command)]
+    # A > inside quotes is text (an awk comparison, a search for "<b>x"), unless the quotes are the file name.
+    bare = QUOTED.sub(lambda m: m.group(0) if (m.group(1) or "").startswith(">") else (m.group(1) or "") + "''", command)
+    found = [m.group(1) for i, pattern in enumerate(WRITES) for m in pattern.finditer(command if i else bare)]
     return [f for f in found if not f.startswith(("/dev/", "&", "-"))]
 
 

@@ -1,4 +1,5 @@
 """`baton show <run>`: the evidence for one run, from what the tools themselves reported. Read-only."""
+from . import finding
 from .balance import numbers_lines
 from .config import describe
 from .overview import status_of
@@ -26,10 +27,11 @@ def show(run, cfg):
              f"project: {s['project']}",
              "task: " + s["task"].replace("\n", "\n      "),
              f"route: {s['route']}, because {s['reason']}"] + [
-             "refusal check: " + n.removeprefix("baton → ") for n in s.get("refusal_check", [])] + balance_lines(s) + [
+             "refusal check: " + n.removeprefix("baton → ") for n in s.get("refusal_check", [])] + area_lines(s) + balance_lines(s) + [
              f"started {s['started']}, last update {s['updated']}",
              "attempts:"] + (body or ["  none"])
 
+    lines.append(finding.line(run))
     files = run.files_touched()
     lines += ["files touched (from the workers' own events):"] + ([f"  {f}" for f in files] or ["  none"])
     lines.append("test runs (from the workers' own events, oldest first):")
@@ -74,6 +76,11 @@ def reported_model(a, cfg):
     return f"Codex reported {got}" + (f", effort {effort}" if effort else ", effort not reported"), wrong
 
 
+def area_lines(s):
+    return [f"area: {a['name']}, starting in {', '.join(a['files'] + a['remembered']) or 'nothing (its files are gone)'}"
+            for a in s.get("areas", [])]
+
+
 def balance_lines(s):
     d = s.get("balance")
     if not d:
@@ -97,7 +104,8 @@ def takeover_reason(atts, i, s=None):
     if a["plan"] == before["plan"]:
         return ""
     if a["plan"] == "escalate":
-        return f"moved up from {describe(before)} after failed checks, starting from the handoff note"
+        after = "because it gave up" if before.get("outcome") == "not_finished" else "after failed checks"
+        return f"moved up from {describe(before)} {after}, starting from the handoff note"
     if before.get("outcome") == "limit":
         return f"handoff: took over from {describe(before)} when its usage limit ran out"
     return f"handoff: took over from {describe(before)} with `baton continue --switch`"

@@ -1,38 +1,48 @@
 """What baton tells workers."""
 from pathlib import Path
 
+from . import areas
+
 WORKER = """You are a worker started by baton, a task router. Nobody is watching this session live.
 
 TASK
 {task}
-{plan}
+{plan}{areas}
 RULES
 - Work only in this project: {project}
 - You can't ask questions. If you need a decision you can't reasonably make yourself, stop and end with:
   NEEDS_DECISION: <the question>
   - A: <option>
   - B: <option>
+- If the task asks to see a plan, or to approve one, before anything changes: read what you need, change
+  nothing, and end with NEEDS_DECISION: followed by the whole plan, complete enough to follow later without
+  this session. You'll get the answer here and carry on.
 - Never deploy, publish, upload, push OTA updates, apply migrations, post to social media, or touch
   production servers or data. If the task needs one, do the code part and name the command in a
   RUN_YOURSELF: line.
 - Before you change code, run the tests that cover the code you will change, so you know what
   already fails. Run only the tests that cover your change, never the whole suite.
 - Don't run baton.
-{translation}{tool_rules}- Keep your handoff note current at all times. Rewrite it right after EVERY file you create or
-  change, before you touch the next file, not once per step. You can be cut off at any moment, and
-  the model that takes over will trust this note. Under 15 lines, with these headings: Goal, Done
-  (which files, what state each is in), Decisions, Next step, Tests to run.
+{translation}{tool_rules}- Keep a short handoff note for the model that takes over if you're cut off. Write it once you know your
+  approach, before your first edit. After that, update it only when you make a decision someone else
+  couldn't see from the code, or finish a stage of the work: never after each file. Baton already
+  records every file you change and command you run, so don't list those. Under 15 lines, with these
+  headings: Goal, Approach (including the order you're working in), Decisions, Next step, Tests to run.
+  {note_state}
   Handoff note: {note}
 {rules}
 FINISH
 End your last message with these lines:
+RESULT: finished, or: RESULT: not finished: <why>   (not finished when any part of the task is undone,
+however small. A stronger model then takes over from your handoff note, so say so rather than stopping quietly)
 CHECKS: pass, fail or none   (pass/fail is about failures your change caused; none if no tests apply)
-ALREADY_FAILING: tests that failed before you changed anything, or none
+ALREADY_FAILING: every test file that failed before you changed anything, including files that couldn't
+even load, one line each with this label; or none
 RUN_YOURSELF: a command the user must run (only if there is one; one line each)
 NOT_RUN: the exact command for each test that covers your change but couldn't run here (one line
 each). These are never counted as passed.
 If you were fixing a bug and could not find its cause, write CAUSE_NOT_FOUND: <what you checked>
-instead of CHECKS.
+instead of CHECKS, with RESULT: not finished.
 """
 
 TAKEOVER = """
@@ -80,8 +90,10 @@ def worker(run, plan, cfg):
         tool_rules = ("- Change files with the Edit and Write tools, not shell commands. These shell commands are\n"
                       f"  allowed: {', '.join(commands)}. Anything else is denied, but a denial blocks only that\n"
                       "  one command: keep running the allowed ones, including the tests.\n")
-    return WORKER.format(task=s["task"], plan=plan_text, project=project, translation=translation,
-                         tool_rules=tool_rules, note=run.note_path, rules=rules)
+    return WORKER.format(task=s["task"], plan=plan_text, areas=areas.prompt(s.get("areas")), project=project, translation=translation,
+                         tool_rules=tool_rules, note=run.note_path, rules=rules,
+                         note_state="The last worker's note is there; keep what still holds." if run.note_path.exists()
+                         else "It doesn't exist yet, so don't try to read it.")
 
 
 def takeover(run, plan, cfg, who, why):

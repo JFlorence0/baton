@@ -84,6 +84,15 @@ class ContinueTest(BatonTest):
         self.assertIn("late.txt", prompt.split("NOTE IS BEHIND")[1])
         self.assertIn("edited late.txt", prompt)
 
+    def test_the_note_is_for_decisions_not_every_file(self):
+        self.scenario(claude=["limit_midway"], codex=["ok"])
+        self.baton("run", "feature: add a share button to recipes")
+        first, backup = self.calls("claude")[0]["prompt"], self.calls("codex")[0]["prompt"]
+        self.assertIn("never after each file", first)
+        self.assertIn("It doesn't exist yet", first)
+        self.assertNotIn("It doesn't exist yet", backup)
+        self.assertIn("The last worker's note is there", backup)
+
     def test_background_run_then_wait(self):
         self.scenario(claude=["slow"])
         code, out = self.baton("run", "feature: add a share button to recipes", "--background")

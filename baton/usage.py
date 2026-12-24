@@ -127,7 +127,7 @@ def _mtime(path):
 
 
 
-FAILED = ("error", "checks_failed", "out_of_plans", "limit_stopped", "interrupted")
+FAILED = ("error", "not_finished", "checks_failed", "out_of_plans", "limit_stopped", "interrupted")
 
 
 def view(project, everywhere=False, days=7, now=None):

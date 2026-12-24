@@ -18,6 +18,9 @@
   "dashboard_orange_from": 60,
   "dashboard_red_from": 85,
 
+  "_areas_how": "A map of your project, so workers start in the right files instead of searching. Put yours in .baton.json: {\"invites\": {\"about\": \"inviting people and their replies\", \"words\": [\"rsvp\"], \"files\": [\"src/invites/\"], \"tests\": [\"npx vitest run src/invites\"], \"note\": \"...\"}}. Only 'files' is required.",
+  "areas": {},
+
   "sorter": {"first": "gpt-6-luna low", "backup": "haiku low"},
   "sensitive_words": ["sync", "auth", "login", "log in", "sign in", "password", "token", "oauth", "payment", "billing", "subscription", "checkout", "stripe", "refund", "invoice"],
   "sensitive_route": "hard",

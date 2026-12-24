@@ -30,6 +30,7 @@ Behaviours
   checks_fail      the same, but the test fails and it reports CHECKS: fail
   fail_then_pass   a test fails midway, then passes; no CHECKS line
   preexisting      a test fails before any edit and still fails after; no CHECKS line
+  gives_up         changes nothing and says RESULT: not finished, with no failed check
   cause_not_found  ends with CAUSE_NOT_FOUND
   limit            a usage-limit error straight away
   limit_in_result  (claude) a usage limit only in the final result event, is_error true, exit 0
@@ -41,6 +42,7 @@ Behaviours
   slow             like ok, but takes a second (for parallel runs)
   sort:ROUTE       answer a sorting call with ROUTE, sure
   sort:ROUTE?OTHER answer a sorting call unsure between ROUTE and OTHER (sort:ROUTE! also says refuse)
+                   (sort:ROUTE@a,b also says the task is about areas a and b; sort:ROUTE@ says none)
   judge:asks       answer the refusal check: the task asks for the action (judge:mention: it only
                    mentions it; judge:unsure: can't tell; judge:junk: an answer that isn't the JSON asked for)
 """
@@ -85,6 +87,10 @@ def main(tool):
         out.start()
         return out.fail({"limit": out.LIMIT, "error": "Error: worker crashed: TypeError in fake",
                          "overloaded": "API Error: 529 Overloaded. Please try again."}[behaviour])
+    if behaviour == "gives_up":
+        out.start()
+        write_handoff(prompt, tool, behaviour)
+        return out.finish("I couldn't complete the split.\n\nRESULT: not finished: the file is too long to move by hand\nCHECKS: none")
     if behaviour == "slow":
         time.sleep(1)
     out.start()
@@ -156,10 +162,12 @@ def next_behaviour(tool, argv, prompt):
 
 
 def sort_answer(spec):
+    spec, at, names = spec.partition("@")
+    about = {"areas": [n for n in names.split(",") if n]} if at else {}
     refuse = spec.endswith("!")
     route, _, other = spec.rstrip("!").partition("?")
     return json.dumps({"route": route, "runner_up": other or route, "sure": not other,
-                       "sensitive": False, "refuse": refuse, "reason": "the fake sorter said so"})
+                       "sensitive": False, "refuse": refuse, "reason": "the fake sorter said so", **about})
 
 
 def judge_answer(verdict):

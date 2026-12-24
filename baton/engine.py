@@ -6,6 +6,8 @@ After each attempt:
   error           -> stop; ordinary errors never switch models
   limit           -> switch to the backup with the handoff (or stop, if the backup is 'stop'),
                      or, when both plans are out, save everything and show reset times
+  not_finished    -> the worker says it gave up: move up once, to the route's 'escalate' plan or else the
+                     next stronger route's first choice; stop if it was already moved up
   checks_failed   -> retry in the same session; after failed_checks_before_escalate failures (2),
                      move up to the route's 'escalate' plan if it has one, otherwise stop.
 """
@@ -24,6 +26,7 @@ def start(cfg, project, choice, plan_text="", balanced=None):
         print(f"baton: note: run {other.id} ({other.state['route']}) is also active in this project; carrying on.")
     run = runs.Run.create(project, choice["task"], choice["route"], choice["reason"], plan_text)
     run.state["current"] = key
+    run.state["areas"] = choice.get("areas", [])  # kept with the run, so a backup gets the same map
     if choice.get("notes"):
         run.state["refusal_check"] = choice["notes"]  # why a refuse match was let through, for `baton show`
     if balanced:
@@ -56,7 +59,7 @@ def resume(cfg, run, answer=None, switch=False):
     s["failed_checks"].pop(s["current"], None)
     if switch:
         other = "first" if s["current"] == "backup" else "backup"
-        before, target = config.plan(route[s["current"]], cfg), config.plan(route[other], cfg)
+        before, target = plan_for(cfg, s["route"], s["current"]), config.plan(route[other], cfg)
         if target is None:
             print(f"baton: the {s['route']} route never switches models (its backup is 'stop').")
             return 2
@@ -65,13 +68,33 @@ def resume(cfg, run, answer=None, switch=False):
         why = f"it stopped before finishing ({stopped}) and the user asked baton to switch"
         return drive(run, cfg, prompts.takeover(run, target, cfg, describe(before), why), resume=False)
     if answer:
+        s.setdefault("answers", []).append({"asked": last_message(s) or s.get("decision") or "", "answer": answer})
         return drive(run, cfg, prompts.answer(answer), resume=True)
     if stopped == "needs_decision":
-        print(f"baton: run {run.id} is waiting for your decision:\n{s['decision']}")
+        print(f"baton: run {run.id} is waiting for your decision:\n{last_message(s) or s['decision']}")
         print(f'Answer with: baton continue {run.id} "your answer"')
         return 10
-    print(f"baton: continuing run {run.id} ({stopped}) with {describe(config.plan(route[s['current']], cfg))}.")
+    print(f"baton: continuing run {run.id} ({stopped}) with {describe(plan_for(cfg, s['route'], s['current']))}.")
     return drive(run, cfg, prompts.carry_on(f"it stopped: {stopped}"), resume=True)
+
+
+def plan_for(cfg, name, key):
+    """The plan behind 'first', 'backup' or 'escalate'. A route with no 'escalate' of its own borrows the
+    first choice of a stronger route (the default route if it's stronger, else the next one up in cost).
+    None when there is nothing to move up to, or when the route never switches models."""
+    route = cfg["routes"][name]
+    if key != "escalate" or "escalate" in route:
+        return config.plan(route[key], cfg)
+    if config.plan(route["backup"], cfg) is None:
+        return None
+    own = config.plan(route["first"], cfg)
+    stronger = sorted((r for r in cfg["routes"].values() if r["cost"] > route["cost"]),
+                      key=lambda r: (r is not cfg["routes"][cfg["default_route"]], r["cost"]))
+    for r in stronger:
+        up = config.plan(r["first"], cfg)
+        if up != own:
+            return up
+    return None
 
 
 def drive(run, cfg, prompt, resume):
@@ -80,7 +103,7 @@ def drive(run, cfg, prompt, resume):
     s["status"], s["pid"] = "running", os.getpid()
     while True:
         key = s["current"]
-        plan = config.plan(route[key], cfg)
+        plan = plan_for(cfg, s["route"], key)
         why = tools.missing(plan["tool"])
         if why:
             return finish(run, "error", f"{describe(plan)} can't run: {why}. Install it and run `baton continue`, "
@@ -140,6 +163,17 @@ def drive(run, cfg, prompt, resume):
             resume = False
             continue
 
+        if outcome == "not_finished":
+            up = plan_for(cfg, s["route"], "escalate") if key != "escalate" else None
+            if up and up["tool"] not in s["out"] and not tools.missing(up["tool"]):
+                print(f"baton: {plan['model']} didn't finish ({att['detail']}); moving up to {describe(up)}.")
+                s["current"] = "escalate"
+                prompt = prompts.takeover(run, up, cfg, describe(plan), f"it gave up before finishing ({att['detail']})")
+                resume = False
+                continue
+            return finish(run, "not_finished", f"{describe(plan)} stopped before finishing: {att['detail']}. "
+                                               "`baton continue` tries again; `baton continue --switch` hands it to the other plan.")
+
         # checks_failed
         fails = s["failed_checks"][key] = s["failed_checks"].get(key, 0) + 1
         if fails < cfg["failed_checks_before_escalate"]:
@@ -154,6 +188,12 @@ def drive(run, cfg, prompt, resume):
             resume = False
             continue
         return finish(run, "checks_failed", f"Checks failed {fails} times with {describe(plan)}: {att['detail']}")
+
+
+def last_message(state):
+    """The last worker's whole final message, for a person: a plan it wrote comes before the question."""
+    atts = state["attempts"]
+    return workers.answer_text(atts[-1]["messages"][-1]) if atts and atts[-1].get("messages") else ""
 
 
 def finish(run, status, message):
@@ -205,13 +245,15 @@ def report(run):
         lines.append("NOT run here, run these yourself: " + " ; ".join(not_run)[:300])
     already = sorted({x for a in atts for x in a.get("already_failing", [])})
     if already:
-        lines.append("already failing before the run (not counted): " + "; ".join(already)[:200])
+        lines.append("already failing before the run (not counted): " + "; ".join(already)[:600])
     blocked = sorted({b for a in atts for b in a["blocked"]})
     if blocked:
         lines.append("blocked: " + "; ".join(short(b) for b in blocked)[:200])
     todo = sorted({x for a in atts for x in a.get("run_yourself", [])})
     if todo:
         lines.append("run yourself: " + " ; ".join(todo)[:200])
+    if s["status"] == "needs_decision":  # what you're asked to decide on, never cut off
+        return "\n".join(lines[:9] + ["decision:", last_message(s) or s["message"], f"log: {run.dir}"])
     if s["message"]:
         lines.append(s["message"][:400])
     lines = "\n".join(lines).splitlines()[:9]

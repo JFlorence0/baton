@@ -39,7 +39,7 @@ worker's first turn bigger, not smaller: 40,670 tokens against 34,718. A coding 
 use for artifacts, so `claude_denied_tools` blocks those three as well, which brought the same
 run down to 27,379. A project with its own `claude_denied_tools` should list them too.
 
-Python 3 standard library only, about 2,400 lines, plus one HTML page for the dashboard.
+Python 3 standard library only, about 2,850 lines, plus one HTML page for the dashboard.
 
 ## What you need
 
@@ -121,13 +121,14 @@ work to baton and answers quick questions itself. If a chat dies, open the other
 
 | Command | What it does |
 |---|---|
-| `baton run "<task>" [--route NAME] [--plan FILE] [--dry-run] [--no-balance] [--background] [--reviewed]` | Route and run a task. `-` as the task reads it from stdin. `--plan` gives the worker a spec or plan to follow. `--no-balance` starts on the first choice whatever the plans' usage. `--reviewed` runs a task baton refused, for that one run, once you've checked it only mentions the action (see [Refusals](#refusals)). |
+| `baton run "<task>" [--route NAME] [--plan FILE] [--area NAME] [--dry-run] [--no-balance] [--background] [--reviewed]` | Route and run a task. `-` as the task reads it from stdin. `--plan` gives the worker a spec or plan to follow. `--area` names the part of the project it's about (see [Areas](#areas)). `--no-balance` starts on the first choice whatever the plans' usage. `--reviewed` runs a task baton refused, for that one run, once you've checked it only mentions the action (see [Refusals](#refusals)). |
 | `baton continue [RUN] ["answer"] [--switch] [--background]` | Resume the latest unfinished run here (or RUN). Give an answer if it is waiting for a decision; `-` reads it from stdin. RUN is a full run id or its first 6 or more characters, from this project; anything else is taken as your answer. `--switch` hands it to the other plan. |
 | `baton wait [RUN]` | Wait for a `--background` run (up to 9 minutes per call) and print its report. |
 | `baton status [--all]` | Recent runs in this project. |
-| `baton stats [--all]` | Runs, tokens, limits hit, backups used and moves up, per route and tool. |
+| `baton stats [--all]` | Runs, tokens, limits hit, backups used and moves up, per route and tool, and how much workers look around before their first edit, with and without an area. |
 | `baton usage [--days 7] [--all]` | Plan usage left as each tool last reported it, the runs in the period (including the ones balancing started on the backup, and baton's usage checks), and the last 10 runs. Read-only. |
-| `baton show RUN` | The evidence for one run: the balancing decision and its numbers, models asked for and reported, sessions, files, tests, handoffs. Read-only. |
+| `baton show RUN` | The evidence for one run: the balancing decision and its numbers, models asked for and reported, searches and files read before the first edit, sessions, files, tests, handoffs. Read-only. |
+| `baton areas` | Your project's map: each area's files, entries that no longer exist, and files earlier runs changed. Read-only. |
 | `baton dashboard` | One page with the same numbers as `baton usage` and every run's `baton show`, saved as `~/.baton/dashboard.html` and opened in your browser. Read-only. |
 
 ## Check that it's working
@@ -259,6 +260,54 @@ script run, so a task containing `<script>` shows as those characters and does n
 4. Otherwise a cheap sorting call (`gpt-6-luna` at low effort, `haiku` as backup) picks one and says why.
    If it's unsure between two routes, baton takes the stronger one for sync, auth or payments and
    the cheaper one otherwise.
+
+## Planning first
+
+Ask for a plan in the task ("show me the plan and wait for my OK"). The worker reads the code, changes
+nothing and stops with its plan, shown in full. `baton continue "go ahead"` carries on in the same
+session, so what it read isn't read again. If that plan's usage runs out later, the backup gets the
+whole plan and your answer with the handoff. This is an instruction to the worker, not a lock: if it
+changes files anyway, the report lists them.
+
+## Areas
+
+Every task starts a fresh session that knows nothing about your project, so a worker normally
+searches before it can work. `areas` in `.baton.json` is a small map that tells it where to start:
+
+```json
+"areas": {
+  "shopping-list": {
+    "about": "the shopping list, its export and offline edits",
+    "words": ["groceries", "aisle"],
+    "files": ["src/shoppingList/", "api/routes/list*.py"],
+    "tests": ["npx vitest run src/shoppingList"],
+    "note": "the API client is generated; change api/schema.json instead"
+  }
+}
+```
+
+Only `files` is required: folders, files or patterns inside the project. They don't have to be in
+one folder, so you can map a project as it is, without reorganizing it.
+
+```
+$ baton run "feature: sort the shopping list by aisle"
+baton → feature: sonnet medium (claude), backup gpt-6.2-sol medium (codex) · named at the start of the task
+area: shopping-list (+2 from earlier runs) · named in the task
+```
+
+- **How an area is picked.** `--area NAME` wins. Otherwise, when the sorter is asked for the route,
+  the same call also picks the area. When it isn't asked, or can't be reached, baton looks for the
+  area's name or one of its `words` in the task. There is never an extra model call.
+- **Baton remembers.** Files that earlier finished runs changed in the same area are added, up to 6,
+  most often changed first. This comes from the run folders in `~/.baton`; `.baton.json` is never edited.
+  Runs that failed or covered more than one area don't count.
+- **It's a starting point, not a fence.** Workers may search further, and are told to trust the code
+  over the map. A task with no area, or with more than 3, runs as it would without a map.
+- **Seeing whether it helps.** `baton show` counts the searches and files a run read before its first
+  edit, and `baton stats` compares the average with and without an area. It's worked out from the saved
+  events, so older runs count too. The two groups may hold different kinds of tasks, so compare similar ones.
+- **Keeping it right.** An entry that no longer exists isn't sent to the worker, and baton names it
+  when a run uses that area. `baton areas` checks the whole map.
 
 ## Refusals
 
@@ -432,8 +481,9 @@ settings you name replace only those ones.
 | `routes.*.first`, `backup` | A plan: a model and an effort, like `"sonnet medium"`. Claude models are the aliases `opus`, `sonnet`, `haiku` and `fable`, or a full `claude-` name; Codex models are `gpt-` names. Anything else is rejected, with the closest name suggested. `"backup": "stop"` means never switch models mid-task: stop and tell you. |
 | `routes.*.use_for` | What the sorter reads to pick the route. Be concrete. |
 | `routes.*.cost` | 1 (cheapest) to 5 (strongest), used when the sorter is unsure. |
-| `routes.*.escalate` | A stronger plan to move up to after `failed_checks_before_escalate` (2) failed attempts. |
+| `routes.*.escalate` | A stronger plan to move up to after `failed_checks_before_escalate` (2) failed attempts, or as soon as a worker says it didn't finish. Without one, a worker that gives up hands over to a stronger route's first choice (`default_route` if that's stronger). |
 | `routes.*.balance` | `"yes"`, `"no"` or `"ask"`: whether a run may start on the backup when the first choice's plan is running high (see [Balancing](#balancing)). Missing means `"no"`. |
+| `areas` | A map of the project: where each part lives, so workers start there (see [Areas](#areas)). Empty by default. |
 | `balance` | `on` (true; false turns balancing off for every route), `five_hour_high` (75: percent used), `weekly_ahead_of_pace` (15: points), `weekly_ignore_first_hours` (24), `more_room` (20: points), `ignore_five_hour_reset_within_minutes` (15), `claude_check_after_minutes` (30) and `claude_check` (`"haiku low"`: the model for the usage check). |
 | `default_route`, `sensitive_route`, `sensitive_words` | When the sorter can't be reached, sync/auth/payments words send a task to `sensitive_route` and the rest go to `default_route`. When the sorter is unsure between two routes, the same words make it take the stronger one. |
 | `refuse` | Patterns for the words of tasks baton won't run (deploys, store releases, OTA updates, publishing, running a release script, migrations, social posting, production), each with the command to show you. A match makes the sorter decide whether the task asks for the action or only mentions it (see [Refusals](#refusals)). |
@@ -489,6 +539,8 @@ Claude Code has no sandbox by default. It asks before each `baton` command until
   (`>`, `tee`, `sed -i`, `cp`, `mv`). Files changed by scripts or code generators can be missed.
 - **Parallel runs get separate run folders but share your working tree.** Two runs editing the
   same file at once will clash.
+- **"Done" is the worker's word.** A worker ends with `RESULT: finished` or `not finished`. When it says it
+  gave up, baton moves the work up once instead of calling it done. One that wrongly says it finished isn't caught.
 - **Checks are the worker's own.** Baton judges a result by the worker's final `CHECKS:` line, or
   else by the last test command it ran. Baton doesn't run your test suite itself.
 - **Some tests can't run under Codex.** Its sandbox has no network, not even localhost. A test it
@@ -500,8 +552,10 @@ Claude Code has no sandbox by default. It asks before each `baton` command until
   since the last report counts as empty, which is wrong if that plan was used elsewhere since.
   Claude's numbers are at most 30 minutes old, or refreshed with a usage check, which is one more
   small call on your Claude plan.
-- **The handoff note is written as the worker goes.** If a worker is cut off between an edit and
-  its next note update, baton marks the note as behind and lists the files changed since.
+- **The worker's note can be a stage behind.** Workers write it before their first edit and update it after
+  a decision or a finished stage, not after each file: on real jobs of 40 or more files, note updates were
+  about 4 in 10 of all steps. Baton records every edit and command itself, so a backup always gets the
+  files changed since the note was written.
 - **"Continue" in a new chat depends on the chat model following the skill.** In tests Claude
   went straight to it; Codex sometimes looked around first.
 
@@ -527,6 +581,8 @@ one run that balancing started on Codex (with temporary low thresholds). Not yet
   localhost, so it can't run tests that need a local database or server. Baton lists those tests
   as not run, with the exact command, and never counts them as passed or failed. That is tested
   with pretend workers; no real Codex worker has met a database test yet.
+- **What areas save.** They're tested with pretend workers only: that the right files reach the worker,
+  not how many tokens that saves in a real project.
 - **A real shift at the real thresholds.** One real run has been started on the backup by
   balancing: a tiny feature task moved from Claude to Codex, after a real usage check, with
   Codex's 5-hour window counted as empty because it had reset. That used a temporary config with

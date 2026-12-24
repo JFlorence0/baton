@@ -33,6 +33,10 @@ A plain walk through one run, then where each part lives.
    for sync, auth or payments, the cheaper one otherwise. Baton prints the choice and the reason
    in one line.
 
+   **Area** (`areas.py`), if the project has a map: the sorter's answer also names the area, or
+   the words in the task do when it wasn't asked. The area's files, plus files earlier finished runs
+   changed there, are fixed in `state.json` when the run starts, so a backup gets the same ones.
+
 4. **Balancing** (`balance.py`), only on a route with `"balance": "yes"` or `"ask"`, and only now,
    before the run exists. Baton reads the first choice's plan usage: Codex's from its session
    files, Claude's from the last report a Claude worker printed, refreshed with one tiny haiku
@@ -74,9 +78,9 @@ A plain walk through one run, then where each part lives.
    its token counts. `handoff.md` is rewritten each time from what baton saw. Baton writes it,
    because a model that has run out of usage can't write anything.
 
-8. **The worker's own note.** The worker keeps `note.md` (goal, done, decisions, next step, tests
-   to run), updating it after every file it changes. If it's cut off between an edit and its
-   next update, baton's handoff marks the note as behind and lists the files changed since.
+8. **The worker's own note.** The worker keeps `note.md` (goal, approach, decisions, next step,
+   tests to run). It writes it before the first edit and updates it after a decision or a finished
+   stage. Baton's handoff marks the note as behind and lists the files changed since.
 
 9. **When the worker stops, baton decides what happens next** (`engine.py`):
    - **Done:** report.
@@ -85,8 +89,11 @@ A plain walk through one run, then where each part lives.
      A route whose backup is `stop` (one style across a batch, for example) stops and tells you
      instead. A run that balancing started on the backup hands over to the first choice. If both plans are out, everything is saved and the reset times are shown.
    - **Ordinary error or overload:** stop. These never switch models.
-   - **NEEDS_DECISION:** stop and show the question. `baton continue "answer"` resumes the same
+   - **NEEDS_DECISION:** stop and show the worker's whole message, including any plan. Your answer is saved for a later handoff. `baton continue "answer"` resumes the same
      session with your answer.
+   - **Not finished:** the worker says so on its `RESULT:` line. Baton moves the work up once, with the
+     handoff: to the route's `escalate` plan, or else to a stronger route's first choice. A route whose
+     backup is `stop` and has no `escalate` stops instead, and `baton continue` can pick it up.
    - **Checks failed:** judged on the worker's final `CHECKS:` line, or else its last test run. A
      test that failed midway and later passed is fine; a test that already failed before any edit
      is reported separately and not counted; `CAUSE_NOT_FOUND` counts as a failure. A test that
@@ -125,6 +132,8 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/cli.py` | Commands and flags; background runs and `wait`. |
 | `baton/config.py` | Finding the project, loading and checking config, reading `"model effort"` plans. |
 | `baton/router.py` | Refusals (every pattern match, then the sorter's "asks or only mentions" check, and `--reviewed`), route prefix, `--route`, the sorting call and the unsure rule. |
+| `baton/finding.py` | How many searches and files a run needed before its first edit, for `baton show` and `baton stats`. |
+| `baton/areas.py` | Areas: which part of the project a task is about, the worker's "where to look" section, and files earlier runs changed there. |
 | `baton/balance.py` | Balancing: whether a run starts on the first choice or the backup, from the plans' reported usage. |
 | `baton/tools.py` | Finding `claude` and `codex`, the clean environment, the exact commands, the sorter's one-shot call, the usage check. |
 | `baton/workers.py` | One attempt: start the worker, read each tool's events into the same few facts, judge how it ended. |

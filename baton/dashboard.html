@@ -180,7 +180,7 @@ tr:last-child td { border-bottom: 0; }
   var NOW = Date.now() / 1000;
   var state = { days: 7, all: false, metric: "runs", open: {} };
   var WINDOWS = [["five_hour", "5-hour"], ["seven_day", "weekly"]];
-  var FAILED = { error: "error", checks_failed: "checks failed", out_of_plans: "out of plans", limit_stopped: "stopped at a limit", interrupted: "interrupted" };
+  var FAILED = { error: "error", not_finished: "not finished", checks_failed: "checks failed", out_of_plans: "out of plans", limit_stopped: "stopped at a limit", interrupted: "interrupted" };
 
   // Colors follow the model, never its rank: the order is fixed from every run in the file.
   var allModels = [];

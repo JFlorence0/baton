@@ -31,6 +31,11 @@ Explaining code, reading a file, a one-line answer: no baton.
 
 ## Real work: send it to baton
 
+Send it straight away. Don't read the code, investigate or plan first: the worker does that, and
+work done here is paid for twice. When the user wants a plan before anything changes, that goes to
+baton too, in their words ("show me the plan and wait for my OK"). The worker writes the plan and
+stops, and their answer carries on in the same session.
+
 1. Start it in the background, in the project folder. Send the task on stdin with a quoted
    heredoc, exactly in this shape, so the shell reads nothing inside it (no `$( )`, backticks,
    quotes or variables):
@@ -55,7 +60,7 @@ Explaining code, reading a file, a one-line answer: no baton.
 3. Show the user baton's report word for word, including the whole `answer:` section when there
    is one: that is the result the user asked for. Never summarize, shorten or reword it. If the
    report says the rest of the answer is in `answer.md`, read that file and show all of it too.
-   Don't redo or "improve" the worker's changes unless the user asks.
+   Don't redo, re-check or "improve" the worker's changes unless the user asks.
 
 ## When baton stops
 
@@ -65,7 +70,8 @@ Explaining code, reading a file, a one-line answer: no baton.
   matched words out to get past the check, and never add `--reviewed`, unless the user says so.
   If the user says the task only mentions the action, send the same task again, unchanged, with
   `--reviewed` before `<<`.
-- **NEEDS_DECISION**: show the question and options and ask the user. Send their answer the same
+- **NEEDS_DECISION**: show the user everything under `decision:` word for word, including a whole plan, and
+  ask them. Don't check the plan against the code yourself unless they ask. Send their answer the same
   way as a task, on stdin, then `baton wait <run-id>`:
 
   ```sh
@@ -76,6 +82,8 @@ Explaining code, reading a file, a one-line answer: no baton.
 - **Held back by balancing** ("baton didn't start it"): a batch route won't start while its plan is
   running high. Show the user baton's `balance:` line. Only if they say to go ahead anyway, send the
   same task again with `--no-balance`.
+- **not_finished**: the worker gave up, and baton already tried a stronger model if it had one. Show the
+  report and ask the user. Don't send the task again yourself.
 - **Both plans out / stopped at a limit**: tell the user the reset times. `baton continue` later.
 - **Error**: show it. `baton continue` retries; `baton continue --switch` hands it to the other plan.
 

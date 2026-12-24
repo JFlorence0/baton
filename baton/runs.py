@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import stat
 import time
 from datetime import datetime
@@ -49,6 +50,12 @@ def _chmod(path, mode):
 
 def plain(command):
     """Codex wraps commands as `/bin/zsh -lc '...'`; show the command a person would type."""
+    try:
+        words = shlex.split(command)
+        if len(words) == 3 and re.fullmatch(r"(/\S*/)?(ba|z)?sh", words[0]) and re.fullmatch(r"-l?c", words[1]):
+            return words[2].strip()
+    except ValueError:
+        pass  # quotes that don't close: fall back to taking off the outer ones
     m = SHELL_WRAP.match(command)
     return (m.group(2) if m else command).strip()
 
@@ -152,6 +159,11 @@ class Run:
             lines.append(f"- {clock(a['t'])} {what}")
         if not actions:
             lines.append("- nothing yet")
+        answers = self.state.get("answers", [])
+        if answers:
+            lines += ["", "## What the user decided (follow this)"]
+            for a in answers:
+                lines += ["The worker said:", a["asked"], "", f"The user answered: {a['answer']}", ""]
         lines += ["", "## Last messages from the workers"]
         messages = [m for a in self.state["attempts"] for m in a["messages"]][-3:]
         lines += [f"> {m[:600]}".replace("\n", "\n> ") for m in messages] or ["(none yet)"]

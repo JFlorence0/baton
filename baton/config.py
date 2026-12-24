@@ -140,6 +140,7 @@ def validate(cfg):
     n = cfg.get("failed_checks_before_escalate")
     if isinstance(n, bool) or not isinstance(n, int) or n < 1:
         raise ConfigError("'failed_checks_before_escalate' should be a whole number, 1 or more")
+    validate_areas(cfg.get("areas"))
     if not isinstance(cfg.get("expected_claude_models", {}), dict):
         raise ConfigError("'expected_claude_models' should be an object")
     validate_balance(cfg.get("balance"), cfg)
@@ -171,6 +172,30 @@ def validate_balance(b, cfg):
         raise ConfigError(f"balance claude_check: {e}")
     if not check or check["tool"] != "claude":
         raise ConfigError("balance 'claude_check' should be a Claude model and an effort, like 'haiku low'")
+
+
+def validate_areas(areas):
+    if not isinstance(areas, dict):
+        raise ConfigError("'areas' should be an object, like {\"invites\": {\"files\": [\"src/invites/\"]}}")
+    for name, a in areas.items():
+        if not name.strip():
+            raise ConfigError("an area needs a name")
+        if not isinstance(a, dict):
+            raise ConfigError(f"area '{name}' should be an object")
+        unknown = sorted(set(a) - {"about", "words", "files", "tests", "note"})
+        if unknown:
+            raise ConfigError(f"area '{name}': '{unknown[0]}' isn't a setting. Use about, words, files, tests or note")
+        for key in ("words", "files", "tests"):
+            if not (isinstance(a.get(key, []), list) and all(isinstance(x, str) and x.strip() for x in a.get(key, []))):
+                raise ConfigError(f"area '{name}': '{key}' should be a list of text")
+        if not a.get("files"):
+            raise ConfigError(f"area '{name}' needs 'files': the folders or files to start in")
+        for f in a["files"]:
+            if Path(f).is_absolute() or ".." in Path(f).parts:
+                raise ConfigError(f"area '{name}': '{f}' should be a path inside the project")
+        for key in ("about", "note"):
+            if not isinstance(a.get(key, ""), str):
+                raise ConfigError(f"area '{name}': '{key}' should be text")
 
 
 def _regex(pattern, what):

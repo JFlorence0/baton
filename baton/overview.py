@@ -3,7 +3,7 @@ import time
 from collections import defaultdict
 from datetime import datetime
 
-from . import runs
+from . import finding, runs
 
 
 def status_of(run):
@@ -81,7 +81,7 @@ def stats(project, everywhere=False):
     lines.append(f"{'tool':12}{'tries':>5}{'limits':>14}{'input':>8}{'cached':>10}{'output':>10}")
     for name, t in sorted(by_tool.items()):
         lines.append(f"{name:12}{t['attempts']:>5}{t['limits']:>14}{short(t['input']):>8}{short(t['cached']):>10}{short(t['output']):>10}")
-    return "\n".join(lines)
+    return "\n".join(lines + finding.compare(chosen))
 
 
 def short(n):

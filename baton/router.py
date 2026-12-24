@@ -17,7 +17,7 @@ from .config import ConfigError, plan
 
 SORT_PROMPT = """You sort coding tasks into routes. Do not use any tools. Reply with one JSON object only:
 {{"route": "<best route>", "runner_up": "<next best route>", "sure": true or false,
- "sensitive": true or false, "refuse": true or false, "reason": "<under 15 words>"}}
+ "sensitive": true or false, "refuse": true or false, "reason": "<under 15 words>"{areas_key}}}
 - Pick the route whose description names this kind of work. If a description names it exactly
   (say, a rename), that route wins even if another could also do it.
 - sure: false when two routes fit about equally well.
@@ -30,12 +30,18 @@ SORT_PROMPT = """You sort coding tasks into routes. Do not use any tools. Reply 
 
 Routes:
 {routes}
-
+{areas}
 Task:
 <<<
 {task}
 >>>"""
 
+
+AREAS_SECTION = """
+Areas of the project. In "areas", list the names of the ones the task works on: usually one, [] when
+none fits. A task that only mentions an area isn't working on it.
+{areas}
+"""
 
 JUDGE_PROMPT = """You check one task before baton hands it to a coding agent. Do not use any tools.
 Reply with one JSON object only, the reason first:
@@ -129,7 +135,7 @@ def choose(task, cfg, route_flag=None, context="", reviewed=False, plan=""):
     choice = _route(task, cfg, route_flag, context)
     if choice["refuse"] and reviewed:
         notes.append(f"baton → not refused, because you passed --reviewed. The sorter would have refused it: {choice['reason']}")
-        choice = _picked(choice["would_route"], task, choice["reason"])
+        choice = dict(_picked(choice["would_route"], task, choice["reason"]), sorter_areas=choice.get("sorter_areas"))
     elif choice["refuse"]:  # the router's own sorter refused it, after any match was allowed: show those too
         return dict(choice, refuse=found + choice["refuse"], notes=[])
     return dict(choice, notes=notes, sorted=choice["sorted"] or bool(found and not reviewed))
@@ -146,14 +152,17 @@ def _route(task, cfg, route_flag, context):
         return _picked(route_flag, task, "passed with --route")
 
     answer, who = sort(task + ("\n\n" + context if context else ""), cfg)
-    return dict(decide(task, cfg, answer, who), sorted=True)
+    return dict(decide(task, cfg, answer, who), sorted=True, sorter_areas=(answer or {}).get("areas"))
 
 
 def sort(task, cfg):
     """Ask the sorter, then its backup. Returns (answer dict or None, who answered or why not)."""
     cheapest_first = sorted(cfg["routes"].items(), key=lambda item: item[1]["cost"])
     lines = [f"- {name}: {r['use_for']}" for name, r in cheapest_first]
-    prompt = SORT_PROMPT.format(routes="\n".join(lines), task=task[:4000])
+    areas = "\n".join(f"- {name}" + (f": {a['about']}" if a.get("about") else "") for name, a in cfg["areas"].items())
+    prompt = SORT_PROMPT.format(routes="\n".join(lines), task=task[:4000],
+                                areas_key=', "areas": ["<area>"]' if areas else "",
+                                areas=AREAS_SECTION.format(areas=areas) if areas else "")
     return _ask_sorter(prompt, cfg, lambda a: a.get("route") in cfg["routes"])
 
 

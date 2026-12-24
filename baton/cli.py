@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import balance, config, dashboard, engine, overview, proof, router, runs, tools, usage
+from . import areas, balance, config, dashboard, engine, overview, proof, router, runs, tools, usage
 from .config import ConfigError, describe, plan
 
 
@@ -69,6 +69,7 @@ def parser():
     run.add_argument("task", help="the task, or - to read it from stdin")
     run.add_argument("--route", help="use this route instead of sorting")
     run.add_argument("--plan", help="a file with a detailed plan or spec for the worker to follow")
+    run.add_argument("--area", action="append", help="the area of the project it's about, instead of baton finding it (repeatable)")
     run.add_argument("--dry-run", action="store_true", help="show the route and commands, start nothing")
     run.add_argument("--no-balance", action="store_true", help="start on the first choice whatever the plans' usage")
     run.add_argument("--background", action="store_true", help="start and return at once; `baton wait` shows the result")
@@ -90,6 +91,7 @@ def parser():
     used.add_argument("--all", action="store_true", help="every project, not just this one")
     proof_of = sub.add_parser("show", help="the evidence for one run: models asked for and reported, files, tests, handoffs")
     proof_of.add_argument("run_id", help="a run id, or the first 6 or more characters of one")
+    sub.add_parser("areas", help="the project's map: where each area lives, and entries that no longer exist")
     sub.add_parser("dashboard", help="one page with plan usage, runs and their proof, saved in ~/.baton and opened in your browser")
     return p
 
@@ -101,6 +103,7 @@ def cmd_run(args, project, cfg):
             plan_text = Path(args.plan).read_text()
         except (OSError, UnicodeDecodeError) as e:
             raise ConfigError(f"can't read the plan file '{args.plan}': {getattr(e, 'strerror', None) or e}")
+    areas.named(args.area or [], cfg)  # a typo stops here, before any model is asked
     choice = router.choose(args.task, cfg, args.route, context=plan_text[:2000], reviewed=args.reviewed, plan=plan_text)
     if choice["refuse"]:
         print(refusal_text(choice))
@@ -111,6 +114,10 @@ def cmd_run(args, project, cfg):
     first, backup = plan(route["first"], cfg), plan(route["backup"], cfg)
     line = f"baton → {choice['route']}: {describe(first)}, backup {describe(backup)} · {choice['reason']}"
     print(line)
+    names, how = areas.pick(choice["task"], cfg, args.area, choice.get("sorter_areas"))
+    choice["areas"] = areas.look_up(names, cfg, project)
+    for text in areas.lines(choice["areas"], how):
+        print(text)
     balanced = balance.decide(cfg, choice["route"], project, args.no_balance)
     if balanced["line"]:
         print(balanced["line"])
@@ -129,6 +136,8 @@ def cmd_run(args, project, cfg):
                 print(f"{label + ':':8}{describe(p)}: not available ({tools.missing(p['tool'])})")
             elif p:
                 print(f"{label + ':':8}{show(tools.worker_command(p, project, run_dir, cfg))}")
+        if choice["areas"]:
+            print("the worker is told:" + areas.prompt(choice["areas"]).rstrip())
         if "escalate" in route:
             print(f"after {cfg['failed_checks_before_escalate']} failed checks: {describe(plan(route['escalate'], cfg))}")
         return 0
@@ -181,6 +190,7 @@ def run_argv(args):
     """The same run for a background baton, built from the parsed arguments: no shell, no re-parsing of the task."""
     flags = (["--route", args.route] if args.route else []) + (["--plan", str(Path(args.plan).resolve())] if args.plan else [])
     flags += (["--dry-run"] if args.dry_run else []) + (["--no-balance"] if args.no_balance else [])
+    flags += [x for name in args.area or [] for x in ("--area", name)]
     flags += ["--reviewed"] if args.reviewed else []
     return ["run"] + flags + ["--", args.task]
 
@@ -248,6 +258,11 @@ def cmd_usage(args, project, cfg):
     return 0
 
 
+def cmd_areas(args, project, cfg):
+    print(areas.view(cfg, project))
+    return 0
+
+
 def cmd_dashboard(args, project, cfg):
     path = dashboard.build(project, cfg)
     opened = dashboard.open_in_browser(path)
@@ -286,7 +301,7 @@ def show(cmd):
 
 
 COMMANDS = {"run": cmd_run, "continue": cmd_continue, "status": cmd_status, "stats": cmd_stats, "wait": cmd_wait,
-            "usage": cmd_usage, "show": cmd_show, "dashboard": cmd_dashboard}
+            "usage": cmd_usage, "show": cmd_show, "dashboard": cmd_dashboard, "areas": cmd_areas}
 
 if __name__ == "__main__":
     sys.exit(main())

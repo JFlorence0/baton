@@ -7,15 +7,21 @@
   attempt-N.prompt.txt  exactly what each attempt was told
   attempt-N.stderr
 """
+import fcntl
 import json
 import os
 import re
 import secrets
 import shlex
+import shutil
+import signal
 import stat
+import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
+
+from . import tools
 
 REQUIRED = ("id", "project", "task", "route", "status", "attempts", "updated")
 SHELL_WRAP = re.compile(r"""^\s*(?:/\S*/)?(?:ba|z)?sh\s+-l?c\s+(['"])(.*)\1\s*$""", re.S)
@@ -105,6 +111,40 @@ class Run:
     @property
     def note_path(self):
         return self.dir / "note.md"
+
+    # Grok's sandbox lets it write only in the project and the temp folders, so its note lives in a private
+    # temp folder while it works. Baton copies it here as it changes, so a crash never loses it.
+    def note_for(self, tool):
+        """Where this tool should write the handoff note."""
+        if tool != "grok":
+            return self.note_path
+        if not self.state.get("grok_note_dir"):
+            self.state["grok_note_dir"] = f"/tmp/baton-note-{secrets.token_hex(8)}"  # made when Grok starts
+        return Path(self.state["grok_note_dir"], "note.md")
+
+    def lend_note(self):
+        """Before Grok starts: the same folder every time, because a resumed session remembers its path."""
+        folder = self.note_for("grok").parent
+        try:
+            folder.mkdir(mode=0o700)
+        except FileExistsError:
+            found = os.lstat(folder)
+            if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.getuid():
+                raise tools.ToolMissing(f"{folder} isn't baton's own folder any more, so Grok can't write its note there")
+        if self.note_path.exists():
+            shutil.copy2(self.note_path, folder / "note.md")
+
+    def collect_note(self, done=False):
+        """Copy Grok's note back if it's newer; with done, remove the temp folder."""
+        theirs = self.note_for("grok")
+        try:
+            found = os.lstat(theirs)
+            if stat.S_ISREG(found.st_mode) and (not self.note_path.exists() or found.st_mtime > self.note_path.stat().st_mtime):
+                shutil.copy2(theirs, self.note_path)
+        except OSError:
+            pass  # not written yet
+        if done:
+            shutil.rmtree(theirs.parent, ignore_errors=True)
 
     def log_event(self, attempt, line):
         with open(self.dir / "events.jsonl", "a") as f:
@@ -206,6 +246,111 @@ def active_in(project):
             and r.state["status"] == "running" and pid_alive(r.state.get("pid"))]
 
 
+class GrokTurn:
+    """One Grok worker at a time, across every project: Grok allows few requests a minute, for all of them
+    together. The system holds the lock (flock) for this process, so it goes when baton does, crash or not."""
+
+    def __init__(self):
+        self.file = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.release()
+
+    def take(self, run):
+        """Wait for Grok to be free, saying so once. Does nothing if this run already has it."""
+        if self.file:
+            return
+        home().mkdir(parents=True, exist_ok=True)
+        file, told = open(home() / "grok.lock", "a+"), False
+        try:
+            while True:
+                try:
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if not told:
+                        who = self._read(file)
+                        named = f" (run {who['run']} in {Path(who['project']).name})" if "run" in who else ""
+                        print(f"baton: another Grok worker is running{named}, and only one runs at a time. Waiting for it.", flush=True)
+                        told = True
+                    time.sleep(0.5)
+            left = self._read(file)
+            self._stop_leftover(left)
+            self._rescue_note(left)
+        except BaseException:
+            file.close()
+            raise
+        self.file, self.who = file, {"run": run.id, "project": run.state["project"]}
+        self._write()
+        if told:
+            print("baton: it's this run's turn on Grok.", flush=True)
+
+    def worker(self, pid):
+        """Note which process the worker is, so a later run can tell if a crashed baton left it running."""
+        self.who.update(worker=pid, started=_started(pid))
+        self._write()
+
+    def release(self):
+        if self.file:
+            self.who = {}
+            self._write()
+            self.file.close()  # which also gives up the lock
+            self.file = None
+
+    def _write(self):
+        self.file.seek(0)
+        self.file.truncate()
+        self.file.write(json.dumps(self.who))
+        self.file.flush()
+
+    @staticmethod
+    def _read(file):
+        try:
+            file.seek(0)
+            who = json.loads(file.read() or "{}")
+            return who if isinstance(who, dict) else {}
+        except ValueError:
+            return {}
+
+    @staticmethod
+    def _stop_leftover(who):
+        """The lock was free, so the baton that wrote this is gone. If its worker isn't, nobody reads what it
+        does any more: stop it. Its start time must match, so another program with the same number is safe."""
+        pid, started = who.get("worker"), who.get("started")
+        if not (isinstance(pid, int) and started and _started(pid) == started):
+            return
+        print(f"baton: stopping a Grok worker that a crashed run left behind (run {who.get('run')}, pid {pid}).", flush=True)
+        for how in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.kill(pid, how)
+            except OSError:
+                return
+            for _ in range(50):
+                if _started(pid) != started:
+                    return
+                time.sleep(0.1)
+
+    @staticmethod
+    def _rescue_note(who):
+        """Keep the last note of the run that crashed, and remove its temp folder."""
+        try:
+            crashed = Run(home() / "runs" / str(who["run"]))
+            if crashed.state.get("grok_note_dir"):
+                crashed.collect_note(done=True)
+        except (KeyError, OSError, ValueError):
+            pass  # nobody crashed, or that run's folder is gone
+
+
+def _started(pid):
+    """When this process started, in ps's words; '' if it isn't running (or has ended and is only listed)."""
+    p = subprocess.run(["ps", "-o", "stat=", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, env=dict(os.environ, LC_ALL="C"))
+    state, _, when = p.stdout.strip().partition(" ")
+    return "" if state.startswith("Z") else when.strip()
+
+
 def log_check(entry):
     """Every usage check baton made (a tiny call to refresh Claude's numbers), so `baton usage` can count them."""
     home().mkdir(parents=True, exist_ok=True)
@@ -227,6 +372,23 @@ def checks():
         if isinstance(entry, dict) and isinstance(entry.get("at"), (int, float)):
             found.append(entry)
     return found
+
+
+def last_limit(tool):
+    """The newest usage limit this tool hit in a baton run: {'at', 'resets': its own words or None}, or None."""
+    try:
+        rows = (home() / "limits.jsonl").read_text().splitlines()
+    except OSError:
+        return None
+    for row in reversed(rows):
+        try:
+            entry = json.loads(row)
+            if entry["tool"] == tool:
+                at = entry.get("at") or datetime.fromisoformat(entry["time"]).timestamp()  # 'at' is to the moment (Grok only)
+                return {"at": at, "resets": entry.get("resets")}
+        except (ValueError, KeyError, TypeError):
+            continue
+    return None
 
 
 def log_limit(entry):

@@ -1,6 +1,7 @@
 """Run one attempt with one worker, read its events as they arrive, and say how it ended.
 
-Outcomes: done, not_finished, checks_failed, needs_decision, limit, error, interrupted.
+Outcomes: done, not_finished, checks_failed, needs_decision, limit, error, interrupted, and for Grok also
+too_many_requests (asked too often, which passes; never a used-up plan) and refused_command (which ends its turn).
 """
 import glob
 import json
@@ -13,6 +14,8 @@ from pathlib import Path
 from . import limits, runs, tools
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+GROK_EDITS = {"search_replace", "write"}
+REFUSED = re.compile(r"^permission required: (.*?) was not run\b[^\n]*", re.M | re.S)
 HEREDOC = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?\n\s*\1\b", re.S)
 SHELL_TEST = re.compile(r"(^|[;&|(]|\b(?:if|while|then|do))\s*test\s+(!\s*)?-[a-zA-Z]\b")
 DENIED = re.compile(r"permission for this tool use was denied|requested permissions to use|haven't granted", re.I)
@@ -20,7 +23,7 @@ BLOCKED = re.compile(r"operation not permitted|sandbox|read-only file system|per
                      r"could not resolve host|network is unreachable", re.I)
 
 
-def attempt(run, key, plan, prompt, session, cfg):
+def attempt(run, key, plan, prompt, session, cfg, turn=None):
     project = Path(run.state["project"])
     att = {"n": len(run.state["attempts"]) + 1, "plan": key, "tool": plan["tool"], "model": plan["model"],
            "effort": plan["effort"], "model_id": None, "started": runs.now(), "session": session,
@@ -28,16 +31,25 @@ def attempt(run, key, plan, prompt, session, cfg):
            "errors": [], "blocked": [], "actions": [], "not_run": [], "outcome": None, "detail": ""}
     run.state["attempts"].append(att)
     run.save()
-    events = (ClaudeEvents if plan["tool"] == "claude" else CodexEvents)(att, project, run.dir, cfg)
+    grok = plan["tool"] == "grok"
+    events = {"claude": ClaudeEvents, "codex": CodexEvents, "grok": GrokEvents}[plan["tool"]](att, project, run.dir, cfg)
+    if grok:
+        run.lend_note()
+        events.note_dir = os.path.realpath(run.note_for("grok").parent)
     (run.dir / f"attempt-{att['n']}.prompt.txt").write_text(prompt)
     stderr_path = run.dir / f"attempt-{att['n']}.stderr"
     cmd = tools.worker_command(plan, project, run.dir, cfg, session)
     with open(stderr_path, "w") as stderr:
-        proc = subprocess.Popen(cmd, cwd=project, env=tools.clean_env(), stdin=subprocess.PIPE, umask=tools.USER_UMASK,
+        proc = subprocess.Popen(cmd, cwd=project, env=tools.clean_env(plan["tool"]), stdin=subprocess.PIPE, umask=tools.USER_UMASK,
                                 stdout=subprocess.PIPE, stderr=stderr, text=True)
         att["pid"] = proc.pid
-        proc.stdin.write(prompt)
-        proc.stdin.close()
+        if turn and grok:
+            turn.worker(proc.pid)
+        try:
+            proc.stdin.write(prompt)
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass  # it stopped before reading the task; its error output says why
         try:
             for line in proc.stdout:
                 run.log_event(att["n"], line)
@@ -51,15 +63,27 @@ def attempt(run, key, plan, prompt, session, cfg):
                 events.feed(event)
                 if events.session:
                     run.state["sessions"][key] = att["session"] = events.session
+                if grok:
+                    run.collect_note()
+                    if "not_on_plan" in att and proc.poll() is None:
+                        proc.terminate()
                 run.save()
             code = proc.wait()
         except KeyboardInterrupt:
             proc.terminate()
+            if grok:  # really gone before another run gets its turn
+                try:
+                    proc.wait(10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                run.collect_note(done=True)
             att["outcome"], att["detail"] = "interrupted", "stopped with Ctrl-C"
             run.save()
             raise
     if plan["tool"] == "codex" and events.session:
         att["model_id"], att["confirmed_effort"] = codex_session_model(events.session)
+    if grok:
+        run.collect_note(done=True)
     judge(att, code, stderr_path.read_text(), cfg)
     att["ended"] = runs.now()
     run.save()
@@ -68,6 +92,8 @@ def attempt(run, key, plan, prompt, session, cfg):
 
 def judge(att, exit_code, stderr, cfg):
     """Decide how the attempt ended. Limits are looked for only in error output, never in the model's text."""
+    if att["tool"] == "grok" and stopped_early(att, exit_code, stderr):
+        return
     final = att["messages"][-1] if att["messages"] else ""
     error_text = "\n".join(att["errors"] + [stderr])
     # Tests the worker couldn't run here: never counted as passed, always listed for the user.
@@ -90,6 +116,39 @@ def judge(att, exit_code, stderr, cfg):
     gave_up = re.findall(r"^[\s*_`]*RESULT:[\s*_`]*(finished|not[ _]finished)\b[\s*_`]*[:.,-]?[ \t]*(.*)$", final, re.M | re.I)
     if att["outcome"] == "done" and gave_up and gave_up[-1][0].lower() != "finished":
         att["outcome"], att["detail"] = "not_finished", gave_up[-1][1].strip()[:300] or "it didn't say why"
+
+
+def stopped_early(att, exit_code, stderr):
+    """Grok only: True, with the outcome set, unless its turn really finished. Exit code 0 isn't enough,
+    because a turn that a refused command cancelled ends with it too."""
+    refused = list(dict.fromkeys(REFUSED.findall(stderr)))
+    if not refused and att.get("stop_reason") == "cancelled" and "refused" in att:
+        refused = [att["refused"]]  # it ended the turn, but stderr didn't name it
+    att["blocked"] += [said for said in (f"permission denied: {what[:200]}" for what in refused) if said not in att["blocked"]]
+    if "not_on_plan" in att:
+        why = "; ".join(dict.fromkeys(att["errors"] + [x for x in stderr.splitlines() if x.strip()]))
+        att["outcome"] = "error"
+        att["detail"] = (f"Grok didn't say it was using your Grok login (it said '{att['not_on_plan']}', not 'oauth'), so baton "
+                         "stopped it. Sign in with `grok login`, and take any API key out of Grok's settings"
+                         + (f". Grok also said: {why}" if why else ""))[:300]
+        return True
+    if att.get("finished") and exit_code == 0:
+        return False
+    error_text = "\n".join(att["errors"] + [REFUSED.sub("", stderr)])  # not the refused command's own words
+    often = limits.asked_too_often("grok", error_text)
+    hit = None if often else limits.detect("grok", error_text)
+    if often:
+        att["outcome"], att["detail"] = "too_many_requests", often[:300]
+    elif hit:
+        att["outcome"], att["limit"] = "limit", hit
+    elif refused:
+        att["outcome"], att["detail"] = "refused_command", "; ".join(refused)[:500]
+    else:
+        said = [x.strip() for x in error_text.splitlines() if x.strip()]
+        att["outcome"] = "error"
+        att["detail"] = ("Grok's turn was cancelled before it finished" if att.get("stop_reason") == "cancelled" else
+                         said[-1][:300] if said else f"Grok stopped without a result (exit code {exit_code})")
+    return True
 
 
 def checks(att, final):
@@ -211,6 +270,70 @@ class ClaudeEvents(Events):
                 args = d.get("tool_input") or {}
                 what = args.get("command") or args.get("file_path") or ""
                 self.att["blocked"].append(f"permission denied: {d.get('tool_name')}({what[:150]})")
+
+
+class GrokEvents(ClaudeEvents):
+    """Grok's events have Claude's shape, with its own tool names and results that are JSON text."""
+    note_dir = None
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.first = True
+
+    def feed(self, e):
+        kind = e.get("type")
+        if self.first:  # anything but your Grok login could be billed, so this comes before all else
+            self.first = False
+            if not (kind == "system" and e.get("subtype") == "init" and e.get("apiKeySource") == "oauth"):
+                self.att["not_on_plan"] = str(e.get("apiKeySource") or "nothing")
+        if "not_on_plan" in self.att:
+            self.att["errors"] += [str(x) for x in e.get("errors") or []]
+        elif kind == "user":
+            content = e.get("message", {}).get("content", [])
+            for part in content if isinstance(content, list) else []:
+                if part.get("type") == "tool_result":
+                    self.used(*self.pending.pop(part.get("tool_use_id"), (None, {})), part)
+        elif kind == "result":
+            usage = e.get("usage") or {}
+            for ours, theirs in (("input", "input_tokens"), ("input", "cache_creation_input_tokens"),
+                                 ("cached", "cache_read_input_tokens"), ("output", "output_tokens")):
+                self.att["tokens"][ours] += usage.get(theirs) or 0
+            self.att["stop_reason"] = e.get("stop_reason")
+            if e.get("subtype") == "success" and not e.get("is_error"):
+                self.att["finished"] = time.time()
+                text = e.get("result") or ""
+                if text.strip() and (not self.att["messages"] or self.att["messages"][-1] != text):
+                    self.att["messages"].append(text)
+            else:
+                self.att["errors"] += [str(x) for x in e.get("errors") or [e.get("subtype") or "error"]]
+        else:
+            super().feed(e)
+
+    def used(self, name, args, part):
+        text = as_text(part.get("content"))
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = None
+        data = data if isinstance(data, dict) else {}
+        failed = part.get("is_error", False) or "error" in data
+        if name in GROK_EDITS:
+            if failed or (data.get("type") == "SearchReplace" and "EditsApplied" not in data):
+                return
+            self.touched(args.get("file_path") or "?")
+        elif name == "run_terminal_command":
+            if "exit_code" not in data and re.search("cancelled the execution|denied by permission policy", text, re.I):
+                self.att["refused"] = f"Execute `{args.get('command', '')}`"  # so it never ran
+                if "cancelled the execution" not in text:  # a deny rule: Grok is told, its turn goes on, stderr says nothing
+                    self.att["blocked"].append(f"permission denied: {self.att['refused'][:200]}")
+                return
+            # Grok calls a failed command a success ("is_error": false). Only the exit code inside tells.
+            failed = failed or data.get("exit_code") != 0 or bool(data.get("timed_out")) or bool(data.get("signal"))
+            self.ran(args.get("command", ""), failed, data.get("output_for_prompt") or text)
+
+    def touched(self, path):
+        if not (self.note_dir and os.path.realpath(path).startswith(self.note_dir)):
+            super().touched(path)
 
 
 class CodexEvents(Events):

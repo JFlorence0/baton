@@ -1,7 +1,8 @@
-"""How to call Claude Code and Codex: where they are, a clean environment, and the exact commands."""
+"""How to call Claude Code, Codex and Grok Build: where they are, a clean environment, and the exact commands."""
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -13,6 +14,14 @@ from . import limits
 # Removed from every worker's environment so runs use your plans, not API billing.
 API_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY")
 
+# Also removed for Grok, so it can only use your Grok login. GROK_CONFIG* could point it at other settings.
+GROK_KEYS = ("XAI_API_KEY", "GROK_CODE_XAI_API_KEY", "GROK_AUTH", "GROK_DEPLOYMENT_KEY", "GROK_CONFIG", "GROK_CONFIG_PATH")
+# No API key sign-in, memory or workflows, and none of the skills, rules, agents, MCP servers and hooks
+# that Grok would otherwise load from your Claude and Cursor settings.
+GROK_ENV = {"GROK_DISABLE_API_KEY_AUTH": "1", "GROK_MEMORY": "0", "GROK_WORKFLOWS": "0", "GROK_MANAGED_MCPS_ENABLED": "0",
+            **{f"GROK_{who}_{what}_ENABLED": "0" for who in ("CLAUDE", "CURSOR")
+               for what in ("SKILLS", "RULES", "AGENTS", "MCPS", "HOOKS")}}
+
 # Baton keeps its own files private (umask 077); workers get the umask you started with.
 USER_UMASK = -1
 
@@ -22,7 +31,7 @@ class ToolMissing(Exception):
 
 
 def binary(tool):
-    """BATON_CLAUDE / BATON_CODEX if set (tests use this), else PATH, else the VS Code extension's codex."""
+    """BATON_CLAUDE / BATON_CODEX / BATON_GROK if set (tests use this), else PATH, else the VS Code extension's codex."""
     variable = f"BATON_{tool.upper()}"
     if os.environ.get(variable):
         chosen = os.environ[variable]
@@ -47,8 +56,10 @@ def missing(tool):
         return str(e)
 
 
-def clean_env():
+def clean_env(tool=None):
     env = {k: v for k, v in os.environ.items() if k not in API_KEYS}
+    if tool == "grok":
+        env = dict({k: v for k, v in env.items() if k not in GROK_KEYS}, **GROK_ENV)
     env["BATON_WORKER"] = "1"  # baton refuses to start when it sees this, so workers can't call it
     return env
 
@@ -56,6 +67,11 @@ def clean_env():
 def no_connectors(cfg):
     """Claude flags that load no MCP servers, so the user's own connectors stay out of baton's calls."""
     return ["--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}'] if cfg["claude_strict_mcp"] else []
+
+
+def shell_commands(cfg, key="claude_allowed_tools"):
+    """The commands in one of the two tool lists, without the Bash( *) around them: 'git status', 'pytest'."""
+    return [re.sub(r"( \*|:\*)$", "", t[5:-1]) for t in cfg[key] if t.startswith("Bash(") and t.endswith(")")]
 
 
 def worker_command(plan, project, run_dir, cfg, session=None):
@@ -71,6 +87,18 @@ def worker_command(plan, project, run_dir, cfg, session=None):
         if session:
             cmd += ["--resume", session]
         return cmd
+    if plan["tool"] == "grok":  # it works only in the folder it starts in, so there is no --add-dir for run_dir
+        cmd = [binary("grok"), "-p", "-", "--output-format", "streaming-messages-json", "-m", model, "--effort", effort,
+               "--permission-mode", "dontAsk", "--sandbox", "workspace", "--no-auto-update", "--disable-web-search",
+               "--no-subagents", "--no-plan"]
+        for rule in ("Read", "Edit", "Write", "Grep"):
+            cmd += ["--allow", rule]
+        # `Bash(pytest *)` doesn't cover a plain `pytest` in Grok, so each command goes in both ways. Grok also follows
+        # the rules in .claude/settings.json; a deny here beats an allow there.
+        for flag, key in (("--allow", "claude_allowed_tools"), ("--deny", "claude_denied_tools")):
+            for command in shell_commands(cfg, key):
+                cmd += [flag, f"Bash({command})", flag, f"Bash({command} *)"]
+        return cmd + (["-r", session] if session else [])
     common = ["--json", "--model", model, "--effort", effort, "--skip-git-repo-check"]
     if session:  # resume has no --sandbox/--add-dir flags, so set the same things as config
         return [binary("codex"), "exec", "resume", *common,

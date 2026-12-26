@@ -8,7 +8,8 @@ from pathlib import Path
 BATON_DIR = Path(__file__).resolve().parent.parent
 EXAMPLE = BATON_DIR / "baton.example.json"
 PROJECT_FILE = ".baton.json"
-EFFORTS = {"low", "medium", "high", "xhigh", "max"}  # the same for both tools
+EFFORTS = {"low", "medium", "high", "xhigh", "max"}  # the same for Claude and Codex
+GROK_EFFORTS = EFFORTS - {"max"}
 MODEL_CHARS = re.compile(r"[a-z0-9][a-z0-9.\-]*", re.I)
 BALANCE = ("yes", "no", "ask")  # a route's 'balance' setting; a route without one is 'no'
 BALANCE_NUMBERS = ("five_hour_high", "weekly_ahead_of_pace", "weekly_ignore_first_hours", "more_room",
@@ -61,13 +62,16 @@ def plan(text, cfg):
         tool = "claude"
     elif MODEL_CHARS.fullmatch(model) and model.startswith("gpt-"):
         tool = "codex"
+    elif MODEL_CHARS.fullmatch(model) and model.startswith("grok-"):
+        tool = "grok"
     else:
         guess = difflib.get_close_matches(model, known_models(cfg), n=1, cutoff=0.6)
         hint = f"; did you mean '{guess[0]}'?" if guess else ""
         raise ConfigError(f"'{model}' isn't a model name. Use {', '.join(cfg['claude_models'])}, "
-                          f"or a full claude- or gpt- name{hint}")
-    if effort not in EFFORTS:
-        raise ConfigError(f"'{text}': effort must be one of {', '.join(sorted(EFFORTS))}")
+                          f"or a full claude-, gpt- or grok- name{hint}")
+    efforts = GROK_EFFORTS if tool == "grok" else EFFORTS
+    if effort not in efforts:
+        raise ConfigError(f"'{text}': effort must be one of {', '.join(sorted(efforts))}")
     return {"tool": tool, "model": model, "effort": effort}
 
 
@@ -77,8 +81,8 @@ def known_models(cfg):
     routes = cfg.get("routes") if isinstance(cfg.get("routes"), dict) else {}
     for r in routes.values():
         if isinstance(r, dict):
-            named += [r.get(k) for k in ("first", "backup", "escalate")]
-    full = {t.split()[0] for t in named if isinstance(t, str) and t.split() and t.startswith(("gpt-", "claude-"))}
+            named += [r.get(k) for k in ("first", "backup", "third", "escalate")]
+    full = {t.split()[0] for t in named if isinstance(t, str) and t.split() and t.startswith(("gpt-", "claude-", "grok-"))}
     return list(cfg["claude_models"]) + sorted(full)
 
 
@@ -104,7 +108,7 @@ def validate(cfg):
             raise ConfigError(f"route '{name}': 'use_for' should be text")
         if isinstance(r["cost"], bool) or not isinstance(r["cost"], (int, float)):
             raise ConfigError(f"route '{name}': 'cost' should be a number from 1 to 5")
-        for key in ("first", "backup", "escalate"):
+        for key in ("first", "backup", "third", "escalate"):
             if key in r:
                 if not isinstance(r[key], str):
                     raise ConfigError(f"route '{name}': '{key}' should be text like 'sonnet medium'")
@@ -114,6 +118,12 @@ def validate(cfg):
                     raise ConfigError(f"route '{name}' {key}: {e}")
                 if p is None and key != "backup":
                     raise ConfigError(f"route '{name}': {key} can't be 'stop'")
+        if "third" in r:
+            if r["backup"] == "stop":
+                raise ConfigError(f"route '{name}': a route whose backup is 'stop' never switches models, so it can't have a 'third'")
+            if plan(r["third"], cfg)["tool"] in (plan(r["first"], cfg)["tool"], plan(r["backup"], cfg)["tool"]):
+                raise ConfigError(f"route '{name}': 'third' should use a different tool from 'first' and 'backup'. "
+                                  "It's only used when both of those are out, so it would be out too")
         if r.get("balance", "no") not in BALANCE:
             raise ConfigError(f"route '{name}': 'balance' should be \"yes\", \"no\" or \"ask\"")
     for key in ("default_route", "sensitive_route"):
@@ -124,8 +134,11 @@ def validate(cfg):
         raise ConfigError("'sorter' needs a 'first' and a 'backup' plan, like {\"first\": \"gpt-6-luna low\", \"backup\": \"haiku low\"}")
     for key in ("first", "backup"):
         try:
-            if plan(sorter[key], cfg) is None:
+            p = plan(sorter[key], cfg)
+            if p is None:
                 raise ConfigError("can't be 'stop'")
+            if p["tool"] == "grok":
+                raise ConfigError("Grok can't be the sorter. Use a Claude or Codex model")
         except ConfigError as e:
             raise ConfigError(f"sorter {key}: {e}")
     if not isinstance(cfg.get("refuse"), list):

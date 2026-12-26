@@ -266,13 +266,45 @@ class InABrowser(DashboardTest):
         self.assertEqual(got, [
             ("green", "5-hour: 0% used, 100% left", "0"), ("green", "weekly: 59% used, 41% left", "59"),
             ("orange", "5-hour: 60% used, 40% left", "60"), ("orange", "weekly: 84% used, 16% left", "84"),
-            ("red", "5-hour: 85% used, 15% left, running high", "85"), ("red", "weekly: 100% used, 0% left, running high", "100"),
+            ("red", "5-hour: 85% used, 15% left, running high", "85"), ("red", "weekly: 100% used, 0% left, limit hit", "100"),
             ("unknown", "5-hour: unknown", ""), ("unknown", "weekly: unknown", "")])
         for _, label, _, pace in bars:
             if label.startswith("weekly") and "unknown" not in label:
                 self.assertAlmostEqual(float(pace), 100 * 5 / 7, delta=0.5)  # the mark sits at the pace on the used scale
         for shown in ("0% used", "100% left", "59% used", "41% left", "85% used", "15% left"):
             self.assertIn(shown, dom)  # the number is always written, so color is never the only signal
+
+    def test_a_plan_that_ran_out_says_so_and_a_reset_window_is_not_unknown(self):
+        import time
+        now = time.time()
+        folder = self.tmp / "user" / ".codex" / "sessions" / "2026" / "12" / "26"
+        folder.mkdir(parents=True)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now - 120))
+        five = {"used_percent": 100.0, "window_minutes": 300, "resets_at": int(now + 7200)}
+        week = {"used_percent": 18.0, "window_minutes": 10080, "resets_at": int(now + 5 * 86400)}
+
+        def report(*limits):
+            (folder / "rollout-x.jsonl").write_text("".join(json.dumps({"timestamp": stamp, "type": "event_msg", "payload": {
+                "type": "token_count", "rate_limits": {"primary": a, "secondary": b}}}) + "\n" for a, b in limits))
+
+        self.home.mkdir(parents=True, exist_ok=True)
+        (self.home / "limits.jsonl").write_text(json.dumps({"tool": "codex", "resets": "at 11:26 AM",
+            "time": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now - 119))}) + "\n")
+        report((five, week), (None, None))  # what Codex writes as its plan runs out
+        dom, p = self.rendered()
+        codex = p.text["plans"].split("Codex", 1)[1]
+        self.assertIn('aria-label="5-hour: 100% used, 0% left, limit hit"', dom)
+        self.assertIn("✕ limit hit", codex)
+        self.assertIn("Nothing left until it resets", codex)
+        self.assertIn("18% used", codex)
+        self.assertIn("(resets at 11:26 AM).", codex)
+        self.assertNotIn("unknown", codex)
+        report((dict(five, resets_at=int(now - 60)), week), (None, None))  # later: the window has reset
+        dom, p = self.rendered()
+        codex = p.text["plans"].split("Codex", 1)[1]
+        self.assertIn('aria-label="5-hour: reset"', dom)
+        self.assertIn("so it has room again. It was 100% used before that; no new number yet.", codex)
+        self.assertNotIn("unknown", codex)
 
     def test_a_dismissed_run_leaves_needs_you_and_stays_in_recent_runs(self):
         self.scenario(claude=["error", "needs_decision"])

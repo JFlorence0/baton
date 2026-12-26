@@ -1,5 +1,5 @@
 {
-  "_how": "The one place that says what a used-up plan looks like for each tool. 'limit': wording that means the plan is out (regular expressions, case ignored). 'not_limit': similar wording that is NOT a used-up plan; it wins over 'limit'. 'resets': where to find when the plan comes back; the first group is shown to you, and a 10-digit number is read as a Unix time. Baton only looks at error output (failed results, error events, stderr), never at the model's own text, so code that mentions limits can't trigger a switch.",
+  "_how": "The one place that says what a used-up plan looks like for each tool. 'limit': wording that means the plan is out (regular expressions, case ignored). 'not_limit': similar wording that is NOT a used-up plan; it wins over 'limit'. 'resets': where to find when the plan comes back; the first group is shown to you, and a 10-digit number is read as a Unix time. Grok also has 'wait': wording that means it was asked too often, which passes in about a minute and is never recorded as a used-up plan; it is checked first, and 'not_wait' wins over it. Go by the words and never by the number 429: Grok uses it for both. Baton only looks at error output (failed results, error events, stderr), never at the model's own text, so code that mentions limits can't trigger a switch.",
 
   "claude": {
     "limit": [
@@ -30,5 +30,24 @@
       "resets_at\\D{1,4}(\\d{10})",
       "try again ((?:at|in) [^\"\\n]{1,40}?)(?:\\.(?:\\s|$|\")|\"|$)"
     ]
+  },
+
+  "grok": {
+    "wait": [
+      "too many requests",
+      "sending requests too quickly"
+    ],
+    "not_wait": ["spending-limit", "usage-exhausted"],
+    "limit": [
+      "spending-limit",
+      "run out of credits",
+      "status 402",
+      "usage-exhausted",
+      "reached your (\\w+ )?(grok build )?usage limit",
+      "hit your (weekly |usage )?limit",
+      "hit the credit limit"
+    ],
+    "not_limit": [],
+    "resets": []
   }
 }

@@ -1,7 +1,7 @@
 """What baton tells workers."""
 from pathlib import Path
 
-from . import areas
+from . import areas, tools
 
 WORKER = """You are a worker started by baton, a task router. Nobody is watching this session live.
 
@@ -60,8 +60,9 @@ Fix the cause, run the covering tests again, and finish with the same closing li
 ANSWER = """The user's decision: {answer}
 Carry on with the task, and finish with the same closing lines as before."""
 
-# Each tool reads one of these by itself; baton hands it the other one.
-OTHER_RULES = {"claude": "AGENTS.md", "codex": "CLAUDE.md"}
+# Claude and Codex each read one of these by themselves; baton hands them the other one. Grok reads AGENTS.md
+# only in folders you've told it to trust, and baton turns its reading of CLAUDE.md off, so it is handed both.
+OTHER_RULES = {"claude": ("AGENTS.md",), "codex": ("CLAUDE.md",), "grok": ("AGENTS.md", "CLAUDE.md")}
 
 
 def worker(run, plan, cfg):
@@ -71,10 +72,12 @@ def worker(run, plan, cfg):
     script = cfg.get("translation_script")
     translation = (f"- Add new strings in English only. Never translate by hand: the project translates them\n"
                    f"  with `{script}`. Add a RUN_YOURSELF: {script} line when you add strings.\n") if script else ""
-    rules_file = project / OTHER_RULES[plan["tool"]]
-    rules = ""
-    if rules_file.exists():
-        rules = f"\nPROJECT RULES (from {rules_file.name}; follow them)\n{rules_file.read_text()[:30000]}\n"
+    rules, handed = "", []
+    for rules_file in (project / name for name in OTHER_RULES[plan["tool"]]):
+        text = rules_file.read_text()[:30000] if rules_file.exists() else None
+        if text is not None and text not in handed:  # one is often a link to the other
+            handed.append(text)
+            rules += f"\nPROJECT RULES (from {rules_file.name}; follow them)\n{text}\n"
     tool_rules = ""
     if plan["tool"] == "codex":
         cant = cfg.get("codex_cant_run")
@@ -90,8 +93,14 @@ def worker(run, plan, cfg):
         tool_rules = ("- Change files with the Edit and Write tools, not shell commands. These shell commands are\n"
                       f"  allowed: {', '.join(commands)}. Anything else is denied, but a denial blocks only that\n"
                       "  one command: keep running the allowed ones, including the tests.\n")
+    if plan["tool"] == "grok":
+        tool_rules = ("- You're already in the project folder, so don't use cd. The only shell commands you may run are:\n"
+                      f"  {', '.join(tools.shell_commands(cfg))},\n"
+                      "  and read-only ones like cat, head, tail, grep and wc. Run them one at a time. Any other command is\n"
+                      "  refused and ends your turn. Change files with your edit and write tools, not the shell.\n"
+                      "- Decisions in an earlier worker's note still stand. Follow them, even if the task doesn't mention them.\n")
     return WORKER.format(task=s["task"], plan=plan_text, areas=areas.prompt(s.get("areas")), project=project, translation=translation,
-                         tool_rules=tool_rules, note=run.note_path, rules=rules,
+                         tool_rules=tool_rules, note=run.note_for(plan["tool"]), rules=rules,
                          note_state="The last worker's note is there; keep what still holds." if run.note_path.exists()
                          else "It doesn't exist yet, so don't try to read it.")
 
@@ -114,6 +123,15 @@ the same closing lines as before."""
 
 def carry_on(why):
     return CARRY_ON.format(why=why)
+
+
+REFUSED = """Your turn ended because this isn't allowed here, so it was not run: {what}
+Don't try it again, or another way of doing the same thing. If the task needs it, name it in a RUN_YOURSELF:
+line. Carry on with the task from where you stopped, and finish with the same closing lines as before."""
+
+
+def refused(what):
+    return REFUSED.format(what=what)
 
 
 def answer(text):

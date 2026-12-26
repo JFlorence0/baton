@@ -1,4 +1,4 @@
-"""A pretend `claude` or `codex`, so tests cost nothing.
+"""A pretend `claude`, `codex` or `grok`, so tests cost nothing.
 
 FAKE_DIR/scenario.json says what each call does, per tool, in order:
     {"claude": ["limit_midway"], "codex": ["ok"]}
@@ -21,6 +21,9 @@ it report plan usage: claude as a rate_limit_event, codex as a rate_limits line 
 file, "usage_age" seconds ago. The pretend codex writes a session file only when CODEX_HOME is set,
 so it never touches a real one, and "no_session_file": true leaves it out.
 
+"seconds": n makes a call take that long, and "says": "text" is the exact error a "limit" or "too_many" gives.
+The pretend grok writes FAKE_DIR/overlap if two of it ever run at once.
+
 Baton's usage check (a claude call with stream-json and no tools) takes its steps from the "check"
 list instead, and is logged as tool "check": "ok" answers OK (with "usage" to report plan usage),
 "limit" and "error" fail.
@@ -40,6 +43,14 @@ Behaviours
   needs_decision   stop with NEEDS_DECISION and two options
   permission       finish, but report a command it wasn't allowed to run
   slow             like ok, but takes a second (for parallel runs)
+  too_many         (grok) told "too many requests" before it starts on the work
+  too_many_midway  (grok) the same, after an edit and a handoff note
+  refused          (grok) an edit, then a command it may not run: that cancels the turn, exit code 0
+                   ("quiet": true leaves out the line on stderr that names it)
+  tries            (grok) like ok, but first runs "command", if its rules let it: a deny wins, then an allow, from the
+                   flags or the project's .claude/settings.json, as Grok's docs say; with neither it's "refused"
+  cancelled        (grok) an edit, then the turn is cancelled for no stated reason, exit code 0
+  not_oauth        (grok) says it uses an API key, then works slowly: baton should stop it first
   sort:ROUTE       answer a sorting call with ROUTE, sure
   sort:ROUTE?OTHER answer a sorting call unsure between ROUTE and OTHER (sort:ROUTE! also says refuse)
                    (sort:ROUTE@a,b also says the task is about areas a and b; sort:ROUTE@ says none)
@@ -47,6 +58,7 @@ Behaviours
                    mentions it; judge:unsure: can't tell; judge:junk: an answer that isn't the JSON asked for)
 """
 import fcntl
+import fnmatch
 import hashlib
 import json
 import os
@@ -59,6 +71,12 @@ from pathlib import Path
 API_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY")
 CLAUDE_LIMIT = "You've hit your limit · resets 3pm (UTC)"
 CODEX_LIMIT = "You've hit your usage limit. Upgrade to Pro or try again at 6:12 PM."
+# Grok's own words, as seen in real runs (the team id is made up).
+GROK_LIMIT = ("You\u2019ve reached your free Grok Build usage limit for now. Get SuperGrok for much higher limits, "
+              "or try again later: https://grok.com/supergrok?referrer=grok-build")
+GROK_TOO_MANY = ("resource-exhausted: Too many requests for team 00000000-0000-0000-0000-000000000000 and model grok...te limit "
+                 "tier is determined based on your historical API spend. To learn how to increase your rate\u2026")
+GROK_KEYS = ("XAI_API_KEY", "GROK_CODE_XAI_API_KEY", "GROK_AUTH", "GROK_DEPLOYMENT_KEY", "GROK_CONFIG", "GROK_CONFIG_PATH")
 
 
 def main(tool):
@@ -68,8 +86,26 @@ def main(tool):
     step = next_behaviour("check" if check else tool, argv, prompt)
     step = step if isinstance(step, dict) else {"do": step}
     behaviour = step["do"]
-    out = Claude(argv, prompt) if tool == "claude" else Codex(argv, prompt)
+    out = {"claude": Claude, "codex": Codex, "grok": Grok}[tool](argv, prompt)
     out.step = step
+    if tool == "grok":
+        return alone(lambda: act(tool, step, behaviour, out, prompt, check))
+    return act(tool, step, behaviour, out, prompt, check)
+
+
+def alone(work):
+    """Leaves a mark if another pretend grok is running at the same time."""
+    fake = Path(os.environ["FAKE_DIR"])
+    with open(fake / "grok.running", "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            (fake / "overlap").write_text("two at once")
+        return work()
+
+
+def act(tool, step, behaviour, out, prompt, check):
+    time.sleep(step.get("seconds", 0) if behaviour != "not_oauth" else 0)
     if check:
         out.start()
         return out.fail(out.LIMIT if behaviour == "limit" else "Error: check crashed") if behaviour in ("limit", "error") \
@@ -83,9 +119,15 @@ def main(tool):
         emit({"type": "result", "subtype": "success", "is_error": True, "session_id": out.session,
               "result": "Claude AI usage limit reached|1798790400", "usage": {"input_tokens": 0, "output_tokens": 0}})
         return 0
+    if behaviour == "not_oauth":
+        out.start("user")
+        time.sleep(step.get("seconds", 3))
+    if behaviour == "too_many":
+        out.start()
+        return out.fail(step.get("says", GROK_TOO_MANY))
     if behaviour in ("limit", "error", "overloaded"):
         out.start()
-        return out.fail({"limit": out.LIMIT, "error": "Error: worker crashed: TypeError in fake",
+        return out.fail({"limit": step.get("says", out.LIMIT), "error": "Error: worker crashed: TypeError in fake",
                          "overloaded": "API Error: 529 Overloaded. Please try again."}[behaviour])
     if behaviour == "gives_up":
         out.start()
@@ -110,6 +152,12 @@ def main(tool):
         database_test(out, db)
     if behaviour == "limit_midway":
         return out.fail(out.LIMIT)
+    if behaviour == "too_many_midway":
+        return out.fail(step.get("says", GROK_TOO_MANY))
+    if behaviour in ("refused", "cancelled"):
+        return out.cancelled(step.get("command", "npm run build") if behaviour == "refused" else None, step.get("quiet"))
+    if behaviour == "tries" and not out.tries(step["command"]):
+        return out.cancelled(step["command"])
     if behaviour == "cause_not_found":
         return out.finish("I could not find it.\nCAUSE_NOT_FOUND: checked the cache and the API client")
     if behaviour == "fail_then_pass":
@@ -157,6 +205,8 @@ def next_behaviour(tool, argv, prompt):
         behaviour = steps[min(n, len(steps) - 1)]
         log.write(json.dumps({"tool": tool, "behaviour": behaviour, "argv": argv, "cwd": os.getcwd(),
                               "prompt": prompt, "api_keys_seen": [k for k in API_KEYS if k in os.environ],
+                              "grok_keys_seen": [k for k in GROK_KEYS if k in os.environ],
+                              "grok_env": {k: v for k, v in os.environ.items() if k.startswith("GROK_") and k not in GROK_KEYS},
                               "baton_worker": os.environ.get("BATON_WORKER")}) + "\n")
     return behaviour
 
@@ -253,6 +303,78 @@ class Claude:
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": text,
                           "session_id": self.session}))
         return 0
+
+
+class Grok:
+    """Prints Grok Build's `streaming-messages-json` events, in the shapes real runs gave."""
+    LIMIT = GROK_LIMIT
+
+    def __init__(self, argv, prompt):
+        self.session = value_after(argv, "-r") or str(uuid.uuid4())
+        self.model = value_after(argv, "-m")
+        self.argv = argv
+
+    def start(self, source="oauth"):
+        emit({"type": "system", "subtype": "init", "session_id": self.session, "apiKeySource": source,
+              "model": self.step.get("ran_as", self.model), "cwd": os.getcwd(), "permissionMode": "dontAsk"})
+
+    def edit(self, name, text=None):
+        path = Path(os.getcwd(), name)
+        write(path, text)
+        self._tool("write", {"file_path": str(path), "content": text or ""},
+                   json.dumps({"type": "SearchReplace", "EditsApplied": {"absolute_path": str(path)}}))
+
+    def command(self, cmd, code, output):  # a failed command isn't an error to Grok: only exit_code tells
+        self._tool("run_terminal_command", {"command": cmd, "description": "run it"},
+                   json.dumps({"type": "Bash", "output": list(output.encode()), "output_for_prompt": f"exit: {code}\n{output}",
+                               "exit_code": code, "command": cmd, "signal": None, "timed_out": False}))
+
+    def _tool(self, name, args, result, is_error=False):
+        tid = "call-" + uuid.uuid4().hex[:8]
+        emit({"type": "assistant", "session_id": self.session, "message": {"role": "assistant",
+              "content": [{"type": "tool_use", "id": tid, "name": name, "input": args}]}})
+        emit({"type": "user", "session_id": self.session, "message": {"role": "user",
+              "content": [{"type": "tool_result", "tool_use_id": tid, "content": result, "is_error": is_error}]}})
+
+    def finish(self, text, denials=()):
+        emit({"type": "assistant", "session_id": self.session,
+              "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
+        return self._result({"subtype": "success", "is_error": False, "result": text, "stop_reason": "end_turn"},
+                            {"input_tokens": 1100, "output_tokens": 200, "cache_read_input_tokens": 3000, "cache_creation_input_tokens": 0}, 0)
+
+    def fail(self, message):
+        print(f"Error: {message}", file=sys.stderr)
+        return self._result({"subtype": "error_during_execution", "is_error": True, "stop_reason": None, "errors": [message]},
+                            {"input_tokens": 0, "output_tokens": 0}, 1)
+
+    def cancelled(self, command, quiet=False):
+        if command:
+            self._tool("run_terminal_command", {"command": command},
+                       json.dumps([{"type": "content", "content": {"type": "text", "text":
+                                    "User cancelled the execution for tool `run_terminal_command`"}}]), True)
+        if command and not quiet:
+            print(f"permission required: Execute `{command}` was not run, as a headless run cannot ask for approval", file=sys.stderr)
+        return self._result({"subtype": "error_during_execution", "is_error": True, "stop_reason": "cancelled", "errors": ["cancelled"]},
+                            {"input_tokens": 500, "output_tokens": 50}, 0)
+
+    def tries(self, command):
+        """False if no rule covers it. A denied command gives an error result, and the turn goes on."""
+        def covered(rules):
+            return any(fnmatch.fnmatchcase(command, r[5:-1]) for r in rules if r.startswith("Bash("))
+        flags = {name: [rule for flag, rule in zip(self.argv, self.argv[1:]) if flag == name] for name in ("--allow", "--deny")}
+        settings = Path(".claude/settings.json")
+        theirs = json.loads(settings.read_text())["permissions"]["allow"] if settings.exists() else []
+        if covered(flags["--deny"]):
+            self._tool("run_terminal_command", {"command": command}, f"Denied by permission policy: {command}", True)
+        elif covered(flags["--allow"] + theirs):
+            self.command(command, 0, "ran")
+        else:
+            return False
+        return True
+
+    def _result(self, body, usage, code):
+        emit(dict({"type": "result", "session_id": self.session, "usage": usage}, **body))
+        return code
 
 
 class Codex:

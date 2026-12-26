@@ -130,6 +130,63 @@ class WhenToShift(BalanceTest):
         self.assertIn("so starting on gpt-6.2-sol medium (codex)", self.dry("feature: add a timer")[1])
 
 
+class WhenTheFirstChoiceIsOut(BalanceTest):
+    """A plan that has hit its limit can't do the work, so any room on the backup is enough."""
+    def hit_limit(self, tool, age):
+        self.home.mkdir(parents=True, exist_ok=True)
+        when = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - age))
+        with open(self.home / "limits.jsonl", "a") as f:
+            f.write(json.dumps({"tool": tool, "resets": None, "time": when}) + "\n")
+
+    def test_codex_out_starts_on_claude_even_when_claude_is_running_high(self):
+        self.codex_numbers((100, 2 * HOUR), (18, 5 * DAY))
+        self.claude_numbers((79, 1 * HOUR), (10, 5 * DAY))
+        code, out = self.baton("run", "small: fix the servings rounding")
+        self.assertEqual(code, 0, out)
+        self.assertIn("balance: Codex has hit its 5-hour limit and Claude still has room (5-hour 79% used but it resets in 59m, "
+                      "weekly 10% used", out)
+        self.assertIn("so starting on sonnet low (claude)", out)
+        self.assertEqual((len(self.calls("claude")), len(self.calls("codex"))), (1, 0))  # no wasted start
+        self.assertTrue(self.state()["balance"]["shifted"])
+
+    def test_claude_out_starts_on_codex(self):
+        self.claude_numbers((10, 3 * HOUR), (100, 12 * HOUR))  # weekly, and only 7 points ahead of pace
+        self.codex_numbers((80, 2 * HOUR), (10, 5 * DAY))
+        self.assertIn("balance: Claude has hit its weekly limit and Codex still has room (5-hour 80% used",
+                      self.dry("feature: add a timer")[1])
+
+    def test_out_counts_even_when_the_window_resets_soon(self):
+        self.codex_numbers((100, 10 * MIN), (10, 5 * DAY))
+        self.claude_numbers(*CALM)
+        self.assertIn("so starting on sonnet low (claude)", self.dry("small: fix the servings rounding")[1])
+
+    def test_both_out_stays_on_the_first_choice(self):
+        self.codex_numbers((100, 2 * HOUR), (10, 5 * DAY))
+        self.claude_numbers((100, 1 * HOUR), (10, 5 * DAY))
+        self.assertIn("balance: Codex has hit its 5-hour limit, and Claude has hit its 5-hour limit too, "
+                      "so starting on gpt-6.2-sol medium (codex)", self.dry("small: fix the servings rounding")[1])
+
+    def test_a_limit_a_run_hit_counts_when_the_last_number_was_just_short(self):
+        self.codex_numbers((99, 2 * HOUR), (10, 5 * DAY), age=5 * MIN)
+        self.claude_numbers((85, 1 * HOUR), (10, 5 * DAY))
+        self.assertIn("both are running high, so starting on gpt-6.2-sol", self.dry("small: fix the servings rounding")[1])
+        self.hit_limit("codex", 4 * MIN)
+        self.assertIn("balance: Codex has hit its 5-hour limit and Claude still has room", self.dry("small: fix the servings rounding")[1])
+
+    def test_a_limit_whose_window_has_reset_is_over(self):
+        self.codex_numbers((99, 1 * HOUR), (76, 1 * DAY), age=2 * HOUR)  # reset an hour ago; weekly is high but not out
+        self.hit_limit("codex", 2 * HOUR - MIN)
+        self.claude_numbers(*CALM)
+        self.assertIn("not running high, so starting on gpt-6.2-sol medium (codex)", self.dry("small: fix the servings rounding")[1])
+
+    def test_a_usage_check_claude_refuses_means_claude_is_out(self):
+        self.codex_numbers((20, 3 * HOUR), (10, 5 * DAY))
+        self.claude_numbers((81, 2 * HOUR), (10, 5 * DAY), age=45 * MIN)
+        self.scenario(check=["limit"])
+        self.assertIn("balance: Claude has hit its limit and Codex still has room (5-hour 20% used",
+                      self.dry("feature: add a timer")[1])
+
+
 class UnknownNumbers(BalanceTest):
     def test_no_backup_number_stays_on_the_first_choice(self):
         self.claude_numbers((81, 2 * HOUR), (10, 5 * DAY))
@@ -204,9 +261,9 @@ class UnknownNumbers(BalanceTest):
     def test_an_old_number_whose_check_fails_counts_as_unknown(self):
         self.codex_numbers((20, 3 * HOUR), (10, 5 * DAY))
         self.claude_numbers((81, 2 * HOUR), (10, 5 * DAY), age=45 * MIN)
-        self.scenario(check=["limit"])
+        self.scenario(check=["error"])
         self.assertIn("balance: Claude's usage is unknown (its last report is 45m old, and the usage check got "
-                      "usage limit), so starting on sonnet medium (claude)", self.dry("feature: add a timer")[1])
+                      "error: Error: check crashed), so starting on sonnet medium (claude)", self.dry("feature: add a timer")[1])
 
     def test_the_backups_old_claude_number_is_refreshed_only_when_needed(self):
         self.claude_numbers(*CALM, age=2 * HOUR)

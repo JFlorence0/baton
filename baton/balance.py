@@ -1,6 +1,7 @@
 """Balancing: decided once, before a run starts. A route with balance "yes" starts on its backup when
-the first choice's plan is running high and the backup's plan clearly has more room. "ask" stops
-before starting when the first choice's plan is running high. "no" (the default) never balances.
+the first choice's plan is running high and the backup's plan clearly has more room, or when the first
+choice's plan has hit its limit and the backup's hasn't. "ask" stops before starting when the first
+choice's plan is running high. "no" (the default) never balances.
 
 Only the numbers the tools reported are used. A number baton doesn't have means the first choice.
 """
@@ -12,7 +13,7 @@ from .config import describe
 
 WEEK = 7 * 86400
 LABEL = {"five_hour": "5-hour", "seven_day": "weekly"}
-NAME = {"claude": "Claude", "codex": "Codex"}
+NAME = {"claude": "Claude", "codex": "Codex", "grok": "Grok"}
 EMPTY = "reset since last report, treated as empty"
 
 
@@ -37,12 +38,18 @@ def decide(cfg, route_name, project, no_balance=False, now=None):
     now = now or time.time()
     F, start_first = NAME[first["tool"]], f"so starting on {describe(first)}"
     mine = reading(first["tool"], cfg, project, now, d)
-    if mine is None:
+    # A usage check that Claude refused gives no number, but it does say the plan is out.
+    refused = mine is None and d["setting"] == "yes" and any(c["outcome"] == "usage limit" for c in d["checks"])
+    if mine is None and not refused:
         return said(d, f"balance: {F}'s usage is unknown ({d['numbers'][first['tool']]['why']}), {start_first}")
-    high = running_high(mine, b, now)
-    if not high:
+    out = [] if refused else used_up(first["tool"], mine, b, now)
+    high = {} if refused else dict(running_high(mine, b, now), **{w: f"{LABEL[w]} is used up" for w in out})
+    if not high and not refused:
         return said(d, f"balance: {F} {summary(mine, b, now)}: not running high, {start_first}")
-    why = f"balance: {F} " + " and ".join(high.values())
+    if out or refused:
+        why = f"balance: {F} has hit its {' and '.join(LABEL[w] for w in out) + ' ' if out else ''}limit"
+    else:
+        why = f"balance: {F} " + " and ".join(high.values())
     if d["setting"] == "ask":
         resets = ", ".join(f"{LABEL[w]} at {when(mine['windows'][w][1])}" for w in high)
         d["hold"] = True
@@ -61,6 +68,12 @@ def decide(cfg, route_name, project, no_balance=False, now=None):
     gaps = [w for w in LABEL if w not in theirs["windows"]]
     if gaps:
         return said(d, f"{why}, but {B}'s {' and '.join(LABEL[w] for w in gaps)} number is unknown, {start_first}")
+    if out or refused:  # starting on a plan that is out only wastes a start, so any room on the backup will do
+        gone = used_up(backup["tool"], theirs, b, now)
+        if gone:
+            return said(d, f"{why}, and {B} has hit its {' and '.join(LABEL[w] for w in gone)} limit too, {start_first}")
+        d["start"], d["shifted"] = "backup", True
+        return said(d, f"{why} and {B} still has room ({summary(theirs, b, now)}), so starting on {describe(backup)}")
     also = running_high(theirs, b, now)
     if also:
         return said(d, f"{why}, and {B} " + " and ".join(also.values()) + f": both are running high, {start_first}")
@@ -84,6 +97,9 @@ def said(d, line):
 def reading(tool, cfg, project, now, d):
     """This tool's numbers that still apply now, refreshing Claude's first if they're old.
     Saves what was read in d['numbers'] and returns it, or None when baton has no number."""
+    if tool == "grok":
+        d["numbers"][tool] = {"why": usage.GROK_UNKNOWN}
+        return None
     b = cfg["balance"]
     report = usage.claude_report(runs.all_runs()) if tool == "claude" else usage.codex_report()
     if tool == "claude" and (report is None or now - report["at"] > b["claude_check_after_minutes"] * 60):
@@ -108,6 +124,17 @@ def reading(tool, cfg, project, now, d):
         d["numbers"][tool]["why"] = "its report named no usage windows"
         return None
     return d["numbers"][tool]
+
+
+def used_up(tool, report, b, now):
+    """The windows this plan has nothing left in: at 100%, or the fullest one when a baton run hit the
+    limit after this report (the last number before a limit can be 99%). A window that has reset since isn't."""
+    full = [w for w, (used, _) in report["windows"].items() if w not in report["reset"] and round(used) >= 100]
+    if full or not usage.limit_hit(tool, report, now):
+        return full
+    last = {**report["windows"], **report["reset"]}
+    fullest = max(last, key=lambda w: last[w][0])
+    return [fullest] if fullest not in report["reset"] and last[fullest][0] >= b["five_hour_high"] else []
 
 
 def running_high(report, b, now):

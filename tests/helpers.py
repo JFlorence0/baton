@@ -43,6 +43,7 @@ class BatonTest(unittest.TestCase):
         for inherited in ("BATON_WORKER", "BATON_RUN_ID", "BATON_JOB"):  # set when the tests run inside a baton run
             env.pop(inherited, None)
         env.update(BATON_CLAUDE=str(FAKES / "claude"), BATON_CODEX=str(FAKES / "codex"),
+                   BATON_GROK=str(FAKES / "grok"), BATON_GROK_WAIT="0.1",
                    FAKE_DIR=str(self.fake), BATON_HOME=str(self.home), HOME=str(self.tmp / "user"),
                    CODEX_HOME=str(self.tmp / "user" / ".codex"),
                    ANTHROPIC_API_KEY="sk-test", ANTHROPIC_AUTH_TOKEN="t", OPENAI_API_KEY="sk-test", CODEX_API_KEY="c")

@@ -68,6 +68,13 @@ def reported_model(a, cfg):
         if want and not got.startswith(want):
             wrong.append(f"asked for {a['model']}, which should be {want}, but Claude Code reported {got}")
         return f"Claude Code reported {got} (it doesn't report effort)", wrong
+    if a["tool"] == "grok":
+        got = a.get("model_id")
+        if not got:
+            return "Grok didn't report a model (unconfirmed)", wrong
+        if got != a["model"]:
+            wrong.append(f"asked for {a['model']}, but Grok reported {got}")
+        return f"Grok reported {got} (it doesn't report effort here)", wrong
     got, effort = a.get("model_id"), a.get("confirmed_effort")
     if not got:
         return "Codex's session file didn't name a model (unconfirmed)", wrong
@@ -96,6 +103,8 @@ def balance_lines(s):
 
 def takeover_reason(atts, i, s=None):
     a = atts[i]
+    if i == 0 and a["plan"] == "third":
+        return "started on the third choice: neither the first choice's tool nor the backup's was available"
     if i == 0 and a["plan"] == "backup":
         if ((s or {}).get("balance") or {}).get("shifted"):
             return "started on the backup by balancing (see balance above)"
@@ -110,6 +119,8 @@ def takeover_reason(atts, i, s=None):
         return f"moved up from {describe(before)} {after}, starting from the handoff note"
     if before.get("outcome") == "limit":
         return f"handoff: took over from {describe(before)} when its usage limit ran out"
+    if before.get("outcome") == "too_many_requests":
+        return f"handoff: took over from {describe(before)} when it still said too many requests after waiting (not a used-up plan)"
     return f"handoff: took over from {describe(before)} with `baton continue --switch`"
 
 

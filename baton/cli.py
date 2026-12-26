@@ -78,7 +78,7 @@ def parser():
     cont = sub.add_parser("continue", help="pick up the latest unfinished run here, or a given one")
     cont.add_argument("run_id", nargs="?", help="a run id, or the first 6 or more characters of one; otherwise your answer")
     cont.add_argument("answer", nargs="?", help="your answer, if the run is waiting for a decision (- reads it from stdin)")
-    cont.add_argument("--switch", action="store_true", help="hand the run to the other plan instead")
+    cont.add_argument("--switch", action="store_true", help="hand the run to the route's next choice instead")
     cont.add_argument("--background", action="store_true", help="start and return at once; `baton wait` shows the result")
     wait = sub.add_parser("wait", help="wait for a background run and print its report")
     wait.add_argument("run_id", nargs="?", help="defaults to the latest background run")
@@ -114,8 +114,9 @@ def cmd_run(args, project, cfg):
     for note in choice["notes"]:
         print(note)
     route = cfg["routes"][choice["route"]]
-    first, backup = plan(route["first"], cfg), plan(route["backup"], cfg)
-    line = f"baton → {choice['route']}: {describe(first)}, backup {describe(backup)} · {choice['reason']}"
+    first, backup, third = (plan(route.get(key), cfg) for key in ("first", "backup", "third"))
+    line = (f"baton → {choice['route']}: {describe(first)}, backup {describe(backup)}"
+            + (f", third {describe(third)}" if third else "") + f" · {choice['reason']}")
     print(line)
     names, how = areas.pick(choice["task"], cfg, args.area, choice.get("sorter_areas"))
     choice["areas"] = areas.look_up(names, cfg, project)
@@ -134,7 +135,7 @@ def cmd_run(args, project, cfg):
         asked = f"only {' and '.join(asked)} {'was' if len(asked) == 1 else 'were'} asked; no worker started" if asked else "nothing started"
         print(f"dry run: {asked}. Project {project}, config {Path(cfg['source']).name}")
         run_dir = runs.home() / "runs" / "<run-id>"
-        for label, p in (("first", first), ("backup", backup)):
+        for label, p in (("first", first), ("backup", backup), ("third", third)):
             if p and tools.missing(p["tool"]):
                 print(f"{label + ':':8}{describe(p)}: not available ({tools.missing(p['tool'])})")
             elif p:
@@ -301,7 +302,7 @@ def cmd_stats(args, project, cfg):
 def cmd_usage(args, project, cfg):
     if args.days < 1:
         raise ConfigError("--days should be 1 or more")
-    print(usage.view(project, args.all, args.days))
+    print(usage.view(project, args.all, args.days, cfg=cfg))
     return 0
 
 
@@ -332,6 +333,10 @@ def cmd_show(args, project, cfg):
 
 def show(cmd):
     """A command for display: program name only, long tool lists shortened to a count."""
+    for flag in ("--allow", "--deny"):  # Grok takes one flag per rule
+        at = [i for i, part in enumerate(cmd) if part == flag]
+        if at:
+            cmd = cmd[:at[0]] + [flag, f"<{len(at)} from config>"] + cmd[at[-1] + 2:]
     out, counting = [Path(cmd[0]).name], None
     for part in cmd[1:] + ["--end"]:
         if counting and not part.startswith("--"):

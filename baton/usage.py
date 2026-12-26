@@ -3,7 +3,8 @@
 Claude Code reports usage in its stream events (`rate_limit_event`, under `unifiedWindows`), so the
 only Claude numbers are the ones its workers printed during baton runs. Codex writes `rate_limits`
 into its own session files (~/.codex/sessions/**/rollout-*.jsonl); baton reads only those lines,
-from the end of the newest few files, and never Codex's login file.
+from the end of the newest few files, and never Codex's login file. Grok can't report its plan usage, so
+baton only knows when a run hit its limit, and that a later Grok run that finished means it has room again.
 """
 import glob
 import json
@@ -16,6 +17,7 @@ from .overview import ago, short, status_of
 
 WINDOWS = (("five_hour", "5-hour"), ("seven_day", "weekly"))
 CODEX_WINDOWS = {300: "five_hour", 10080: "seven_day"}  # Codex names windows by their length in minutes
+GROK_UNKNOWN = "Grok can't report its plan usage"
 NEWEST_FILES = 5
 TAIL_BYTES = 4 * 1024 * 1024
 
@@ -44,16 +46,41 @@ def claude_report(all_runs):
 
 
 def codex_report():
-    """The newest `rate_limits` line in Codex's own session files, read from the end of each file."""
+    """The newest `rate_limits` line with numbers in it in Codex's own session files, read from the end of
+    each file. When a plan runs out, Codex ends with a line whose windows are all empty: that one says
+    nothing new, so it never hides the numbers before it."""
     home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
     files = glob.glob(os.path.join(home, "sessions", "*", "*", "*", "rollout-*.jsonl"))
     newest = sorted(files, key=_mtime, reverse=True)[:NEWEST_FILES]
     best = None
     for path in newest:
         found = _last_rate_limits(path)
-        if found and (best is None or found["at"] > best["at"]):
+        if found and (best is None or (bool(found["windows"]), found["at"]) > (bool(best["windows"]), best["at"])):
             best = found
     return best
+
+
+def limit_hit(tool, report, now):
+    """The usage limit this tool hit in a baton run, while no newer report has replaced it, else None.
+    One older than the longest window is over."""
+    hit = runs.last_limit(tool)
+    if not hit or hit["at"] < now - 7 * 86400:
+        return None
+    # The limit is logged in whole seconds, so it can look up to a second older than the report just before it.
+    return hit if not report or hit["at"] + 1 >= report["at"] else None
+
+
+def grok_limit_hit(all_runs, now):
+    """The usage limit Grok hit in a baton run, until a Grok worker finishes a turn after it, else None."""
+    hit = limit_hit("grok", None, now)
+    worked = max((a.get("finished") or 0 for r in all_runs for a in r.state["attempts"] if a["tool"] == "grok"), default=0)
+    return hit if hit and worked < hit["at"] else None
+
+
+def shows_grok(all_runs, cfg):
+    """Grok appears only for people who use it: a route in this config names it, or a run has used it."""
+    plans = [str(r.get(key) or "") for r in ((cfg or {}).get("routes") or {}).values() for key in ("first", "backup", "third", "escalate")]
+    return any(p.startswith("grok-") for p in plans) or any(a["tool"] == "grok" for r in all_runs for a in r.state["attempts"])
 
 
 def _last_rate_limits(path):
@@ -65,6 +92,7 @@ def _last_rate_limits(path):
             tail = f.read()
     except OSError:
         return None
+    empty = None  # the newest line without numbers, used only when no line has any
     for raw in reversed(tail.splitlines()):
         if b'"rate_limits"' not in raw:
             continue
@@ -85,17 +113,22 @@ def _last_rate_limits(path):
                 resets = at + w["resets_in_seconds"]  # older Codex versions said "in N seconds" from the report
             if name and _number(w.get("used_percent")) and _number(resets):
                 windows[name] = (w["used_percent"], resets)
-        return {"at": at, "where": "Codex's session files", "windows": windows}
-    return None
+        found = {"at": at, "where": "Codex's session files", "windows": windows}
+        if windows:
+            return found
+        empty = empty or found
+    return empty
 
 
-def lines(all_runs, now=None):
-    """Two lines, one per tool. A window whose reset time has passed is unknown: the old number no longer applies."""
+def lines(all_runs, now=None, cfg=None):
+    """Two lines, one per tool, and one for Grok if it's used. A window whose reset time has passed is unknown: the old number no longer applies."""
     now = now or time.time()
     out = []
     for tool, report in (("claude", claude_report(all_runs)), ("codex", codex_report())):
+        hit = limit_hit(tool, report, now)
+        hit = f" · hit its usage limit {_when(hit['at'])}" + (f" (resets {hit['resets']})" if hit["resets"] else "") if hit else ""
         if not report:
-            out.append(f"  {tool:7}unknown: no report yet" + (" (Claude reports it only while baton runs it)" if tool == "claude" else ""))
+            out.append(f"  {tool:7}unknown: no report yet" + (" (Claude reports it only while baton runs it)" if tool == "claude" else "") + hit)
             continue
         parts = []
         for name, label in WINDOWS:
@@ -106,8 +139,13 @@ def lines(all_runs, now=None):
             if resets <= now:
                 parts.append(f"{label}: unknown (it was {used:.0f}% used, but that window reset at {_when(resets)})")
             else:
-                parts.append(f"{label}: {max(0, 100 - used):.0f}% left ({used:.0f}% used), resets {_when(resets)}")
-        out.append(f"  {tool:7}" + " · ".join(parts) + f" · reported {ago(now - report['at'])} in {report['where']}")
+                parts.append(f"{label}: {max(0, 100 - used):.0f}% left ({used:.0f}% used)"
+                             + (", LIMIT HIT" if round(used) >= 100 else "") + f", resets {_when(resets)}")
+        out.append(f"  {tool:7}" + " · ".join(parts) + f" · reported {ago(now - report['at'])} in {report['where']}" + hit)
+    if shows_grok(all_runs, cfg):
+        hit = grok_limit_hit(all_runs, now)
+        out.append(f"  {'grok':7}unknown: {GROK_UNKNOWN} (run /usage inside grok to see it)"
+                   + (f" · hit its usage limit {_when(hit['at'])}" if hit else ""))
     return out
 
 
@@ -130,13 +168,13 @@ def _mtime(path):
 FAILED = ("error", "not_finished", "checks_failed", "out_of_plans", "limit_stopped", "interrupted")
 
 
-def view(project, everywhere=False, days=7, now=None):
+def view(project, everywhere=False, days=7, now=None, cfg=None):
     """`baton usage`: plan usage left, the runs in the period, and the last 10 runs. Read-only."""
     now = now or time.time()
     every = runs.all_runs()
     scope = [r for r in every if everywhere or r.state["project"] == str(project)]
     where = "all projects" if everywhere else "this project"
-    out = ["Plan usage left, as each tool last reported it (baton never estimates):"] + lines(every, now)
+    out = ["Plan usage left, as each tool last reported it (baton never estimates):"] + lines(every, now, cfg)
 
     period = [r for r in scope if r.state.get("created", 0) >= now - days * 86400]
     out += ["", f"Runs in the last {days} day{'s' if days != 1 else ''} ({where}): {len(period)}"]

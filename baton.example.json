@@ -9,7 +9,9 @@
     "bulk":    {"use_for": "renames, bulk edits, finding files, mechanical text swaps",                        "first": "gpt-6-luna medium", "backup": "haiku medium",   "cost": 1, "balance": "yes"}
   },
 
-  "_balance_how": "Before a run starts, a route with balance 'yes' starts on its backup when the first choice's plan is running high and the backup's plan clearly has more room. 'ask' stops before starting when the first choice's plan is running high; 'no' (the default) only switches on a real limit. Set \"on\": false to turn it off for every route.",
+  "_grok_how": "Grok Build is off: no route here uses it. To turn it on as a last resort, add \"third\": \"grok-4.7 medium\" to a route, next to its first and backup. It is used only when both of those are out or can't run. A route whose backup is 'stop' can't have one. Grok can also be a route's first or backup, but not the sorter. Read 'Grok' in the README first.",
+
+  "_balance_how": "Before a run starts, a route with balance 'yes' starts on its backup when the first choice's plan is running high and the backup's plan clearly has more room, or when the first choice's plan has hit its limit and the backup's hasn't. 'ask' stops before starting when the first choice's plan is running high; 'no' (the default) only switches on a real limit. Set \"on\": false to turn it off for every route.",
   "balance": {"on": true, "five_hour_high": 75, "weekly_ahead_of_pace": 15, "weekly_ignore_first_hours": 24,
               "more_room": 20, "ignore_five_hour_reset_within_minutes": 15,
               "claude_check_after_minutes": 30, "claude_check": "haiku low"},
@@ -34,6 +36,7 @@
   "claude_models": ["opus", "sonnet", "haiku", "fable"],
   "expected_claude_models": {"opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-6", "haiku": "claude-haiku-5-5"},
 
+  "_claude_allowed_tools_how": "Grok workers may run the Bash commands listed here too, read-only ones, and any you allowed in .claude/settings.json. They may never run the Bash commands in claude_denied_tools.",
   "claude_allowed_tools": ["Read", "Edit", "Write", "Glob", "Grep", "TodoWrite",
                            "Bash(git status *)", "Bash(git diff *)", "Bash(git log *)", "Bash(ls *)",
                            "Bash(npm test *)", "Bash(npx vitest *)", "Bash(npx jest *)", "Bash(npx tsc *)",

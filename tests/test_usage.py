@@ -88,6 +88,46 @@ class PlanUsage(UsageTest):
         self.assertIn("weekly: 91% left (9% used)", codex)
         self.assertIn("reported 5m ago", codex)
 
+    def codex_file(self, name, *reports):
+        """A Codex session file; each report is (seconds ago, 5-hour % used or None for a line without numbers)."""
+        folder = self.tmp / "user" / ".codex" / "sessions" / "2026" / "12" / "26"
+        folder.mkdir(parents=True, exist_ok=True)
+        rows = []
+        for age, used in reports:
+            windows = {"primary": None, "secondary": None} if used is None else {
+                "primary": {"used_percent": used, "window_minutes": 300, "resets_at": int(time.time() + HOUR)},
+                "secondary": {"used_percent": 18.0, "window_minutes": 10080, "resets_at": int(time.time() + DAY)}}
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - age))
+            rows.append(json.dumps({"timestamp": stamp, "type": "event_msg", "payload": {"type": "token_count", "rate_limits": windows}}))
+        (folder / f"rollout-{name}.jsonl").write_text("\n".join(rows) + "\n")
+
+    def hit_limit(self, tool, age):
+        self.home.mkdir(parents=True, exist_ok=True)
+        when = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - age))
+        with open(self.home / "limits.jsonl", "a") as f:
+            f.write(json.dumps({"tool": tool, "resets": "at 11:26 AM", "time": when}) + "\n")
+
+    def test_the_empty_line_codex_ends_with_at_a_limit_doesnt_hide_the_numbers(self):
+        self.codex_file("a", (130, 99.0), (121, 100.0), (120, None))
+        self.codex_file("b", (60, None))  # a newer session that was refused straight away: no numbers at all
+        codex = self.plan_line(self.usage(), "codex")
+        self.assertIn("5-hour: 0% left (100% used), LIMIT HIT, resets", codex)
+        self.assertIn("weekly: 82% left (18% used), resets", codex)
+        self.assertIn("reported 2m ago", codex)
+
+    def test_only_empty_lines_are_still_unknown(self):
+        self.codex_file("a", (60, None))
+        self.assertIn("5-hour: unknown · weekly: unknown · reported 1m ago", self.plan_line(self.usage(), "codex"))
+
+    def test_a_limit_a_run_hit_is_shown_until_a_newer_report(self):
+        self.codex_file("a", (121, 99.0), (120, None))
+        self.hit_limit("codex", 119)
+        out = self.usage()
+        self.assertRegex(self.plan_line(out, "codex"), r"1% left \(99% used\), resets .* · hit its usage limit .* \(resets at 11:26 AM\)$")
+        self.assertNotIn("hit its usage limit", self.plan_line(out, "claude"))
+        self.codex_file("b", (30, 2.0))
+        self.assertNotIn("hit its usage limit", self.plan_line(self.usage(), "codex"))
+
     def test_only_session_files_are_read_and_nothing_goes_online(self):
         from baton import usage
         codex_home = self.tmp / "user" / ".codex"

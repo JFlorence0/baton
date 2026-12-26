@@ -65,6 +65,7 @@ def stats(project, everywhere=False):
         row["runs"] += 1
         row["done"] += status_of(r) == "done"
         row["backup"] += any(a["plan"] == "backup" for a in s["attempts"])
+        row["third"] += any(a["plan"] == "third" for a in s["attempts"])
         row["moved up"] += any(a["plan"] == "escalate" for a in s["attempts"])
         row["limits"] += len(s["limits"])
         for a in s["attempts"]:
@@ -74,10 +75,11 @@ def stats(project, everywhere=False):
             for k in ("input", "cached", "output"):
                 t[k] += a["tokens"][k]
                 row["tokens"] += a["tokens"][k] if k != "cached" else 0
-    lines = [f"{'route':12}{'runs':>5}{'done':>6}{'limits':>8}{'backup':>8}{'moved up':>10}{'tokens':>10}"]
+    third = any(row["third"] for row in by_route.values())  # a column only for those who use one
+    lines = [f"{'route':12}{'runs':>5}{'done':>6}{'limits':>8}{'backup':>8}" + (f"{'third':>7}" if third else "") + f"{'moved up':>10}{'tokens':>10}"]
     for name, row in sorted(by_route.items()):
         lines.append(f"{name:12}{row['runs']:>5}{row['done']:>6}{row['limits']:>8}{row['backup']:>8}"
-                     f"{row['moved up']:>10}{short(row['tokens']):>10}")
+                     + (f"{row['third']:>7}" if third else "") + f"{row['moved up']:>10}{short(row['tokens']):>10}")
     lines.append(f"{'tool':12}{'tries':>5}{'limits':>14}{'input':>8}{'cached':>10}{'output':>10}")
     for name, t in sorted(by_tool.items()):
         lines.append(f"{name:12}{t['attempts']:>5}{t['limits']:>14}{short(t['input']):>8}{short(t['cached']):>10}{short(t['output']):>10}")

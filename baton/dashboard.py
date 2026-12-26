@@ -40,11 +40,13 @@ def collect(project, cfg, now=None):
     every = runs.all_runs()
     plans = []
     for tool, name, report in (("claude", "Claude", usage.claude_report(every)), ("codex", "Codex", usage.codex_report())):
-        plans.append({"tool": tool, "name": name,
+        plans.append({"tool": tool, "name": name, "hit": usage.limit_hit(tool, report, now),
                       "why": "no report yet" + (" (Claude reports it only while baton runs it)" if tool == "claude" else ""),
                       "report": report and {"at": report["at"], "where": report["where"],
                                             "windows": {k: [used, resets, level(used, cfg)]
                                                         for k, (used, resets) in report["windows"].items()}}})
+    if usage.shows_grok(every, cfg):
+        plans.append({"tool": "grok", "name": "Grok", "hit": usage.grok_limit_hit(every, now), "why": usage.GROK_UNKNOWN, "report": None})
     configs = {}
     found = []
     for r in every:

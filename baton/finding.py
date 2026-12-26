@@ -9,7 +9,7 @@ import re
 import shlex
 
 from .runs import plain
-from .workers import EDIT_TOOLS, HEREDOC, shell_writes
+from .workers import EDIT_TOOLS, GROK_EDITS, HEREDOC, shell_writes
 
 SEARCH = {"rg", "grep", "egrep", "fgrep", "find", "fd", "ls", "tree", "ag", "ack"}
 READ = {"cat", "sed", "head", "tail", "nl", "less", "more", "awk", "bat"}
@@ -60,13 +60,15 @@ def steps(event):
             if not isinstance(part, dict) or part.get("type") != "tool_use":
                 continue
             tool, args = part.get("name"), part.get("input") or {}
-            if tool in ("Grep", "Glob"):
+            if tool in ("Grep", "Glob", "grep", "list_dir"):  # the lowercase names are Grok's
                 yield "search", ""
             elif tool == "Read" and args.get("file_path"):
                 yield "read", args["file_path"]
-            elif tool in EDIT_TOOLS:
+            elif tool == "read_file" and args.get("target_file"):
+                yield "read", args["target_file"]
+            elif tool in EDIT_TOOLS | GROK_EDITS:
                 yield "edit", args.get("file_path") or args.get("notebook_path") or "?"
-            elif tool == "Bash":
+            elif tool in ("Bash", "run_terminal_command"):
                 yield from command_steps(args.get("command") or "")
     elif event.get("type") == "item.completed":
         item = event.get("item") or {}

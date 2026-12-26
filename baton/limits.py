@@ -12,6 +12,18 @@ from pathlib import Path
 WORDING = json.loads((Path(__file__).parent / "limits.json").read_text())
 
 
+def asked_too_often(tool, error_text):
+    """The line that says this tool was sent requests too quickly, else None. That passes by itself: it is
+    never a used-up plan, so check it before detect()."""
+    words = WORDING[tool]
+    for line in error_text.splitlines():
+        if any(re.search(p, line, re.I) for p in words.get("not_wait", [])):
+            continue
+        if any(re.search(p, line, re.I) for p in words.get("wait", [])):
+            return line.strip()[:1000]
+    return None
+
+
 def detect(tool, error_text):
     """Return {'raw': the line, 'resets': when or None} if this is a usage limit, else None."""
     words = WORDING[tool]

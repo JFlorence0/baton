@@ -1,14 +1,14 @@
 # baton
 
 > **Early.** Baton is new. It has a test suite and has been run for real on small tasks, on one Mac,
-> and it depends on the output of two fast-moving tools. Read [What isn't proven yet](#what-isnt-proven-yet)
+> and it depends on the output of two fast-moving tools (three with Grok). Read [What isn't proven yet](#what-isnt-proven-yet)
 > before you rely on it.
 
 You describe a coding task. Baton picks a route for it, runs it in **Claude Code** or **Codex**
 with the right model and effort, and if that plan's usage runs out partway through, it hands
 the work to a backup with a handoff note. Before a run starts, it can also start on the backup
 when the first choice's plan is running high and the other has more room ([Balancing](#balancing)).
-You never pick a model.
+You never pick a model. A route can also have an optional third choice, [Grok](#grok), for when both plans are out.
 
 ```
 $ baton run "the shopping list export does nothing on Android"
@@ -39,7 +39,7 @@ worker's first turn bigger, not smaller: 40,670 tokens against 34,718. A coding 
 use for artifacts, so `claude_denied_tools` blocks those three as well, which brought the same
 run down to 27,379. A project with its own `claude_denied_tools` should list them too.
 
-Python 3 standard library only, about 2,850 lines, plus one HTML page for the dashboard.
+Python 3 standard library only, about 3,455 lines, plus one HTML page for the dashboard.
 
 ## What you need
 
@@ -51,6 +51,7 @@ Python 3 standard library only, about 2,850 lines, plus one HTML page for the da
 - You can use baton with only one of the two. Each route then runs on whichever of its two
   choices uses the tool you have, with no backup. A route whose choices both need the missing
   tool stops with a message before anything starts.
+- Optional: [Grok Build](https://grok.com) (`grok`), signed in with `grok login` ([Grok](#grok)).
 
 ## Install
 
@@ -78,6 +79,7 @@ Everything baton saves goes in `~/.baton/`, never in your project:
   CLAUDE.md or AGENTS.md), every raw event the workers printed (which includes what they read and
   the output of commands they ran), baton's handoff note and the worker's own note.
 - `jobs/`: the output of background runs. `limits.jsonl`: every usage-limit message seen.
+- `grok.lock`: which run has Grok's turn, while a Grok worker runs.
 - `checks.jsonl`: every usage check baton made before balancing (one tiny Claude call each) and
   what it reported.
 - Each run also keeps the plan-usage report Claude Code printed, if any, for `baton usage`.
@@ -85,6 +87,9 @@ Everything baton saves goes in `~/.baton/`, never in your project:
   longer than the 60 lines the report shows.
 - `dashboard.html`: the page `baton dashboard` last built. It holds the tasks, answers and proof
   of the last 30 days' runs, so it is private like the rest (600).
+
+While a Grok worker runs, its handoff note is in a private `/tmp/baton-note-…` folder, because Grok's sandbox
+can't write in `~/.baton`. Baton copies the note into the run folder as it changes and removes the folder afterwards.
 
 Folders are made readable by you only (700) and files likewise (600); baton fixes older ones each
 time it runs. Nothing is uploaded anywhere and nothing is deleted for you: it's kept until you
@@ -122,7 +127,7 @@ work to baton and answers quick questions itself. If a chat dies, open the other
 | Command | What it does |
 |---|---|
 | `baton run "<task>" [--route NAME] [--plan FILE] [--area NAME] [--dry-run] [--no-balance] [--background] [--reviewed]` | Route and run a task. `-` as the task reads it from stdin. `--plan` gives the worker a spec or plan to follow. `--area` names the part of the project it's about (see [Areas](#areas)). `--no-balance` starts on the first choice whatever the plans' usage. `--reviewed` runs a task baton refused, for that one run, once you've checked it only mentions the action (see [Refusals](#refusals)). |
-| `baton continue [RUN] ["answer"] [--switch] [--background]` | Resume the latest unfinished run here (or RUN). Give an answer if it is waiting for a decision; `-` reads it from stdin. RUN is a full run id or its first 6 or more characters, from this project; anything else is taken as your answer. `--switch` hands it to the other plan. |
+| `baton continue [RUN] ["answer"] [--switch] [--background]` | Resume the latest unfinished run here (or RUN). Give an answer if it is waiting for a decision; `-` reads it from stdin. RUN is a full run id or its first 6 or more characters, from this project; anything else is taken as your answer. `--switch` hands it to the route's other choice, or to the next one when it has three. |
 | `baton wait [RUN]` | Wait for a `--background` run (up to 9 minutes per call) and print its report. |
 | `baton status [--all]` | Recent runs in this project. |
 | `baton stats [--all]` | Runs, tokens, limits hit, backups used and moves up, per route and tool, and how much workers look around before their first edit, with and without an area. |
@@ -166,6 +171,9 @@ Last 9 runs (this project; `baton show <id>` for the evidence):
 - **How old it is.** Each line says when the number was reported. If a window has reset since,
   the old number no longer applies, so it shows `unknown` with what it last was. With no report
   at all, it shows `unknown`. Baton never fills in a number itself.
+- **When a plan runs out.** A window at 100% says `LIMIT HIT`, and the line ends with when a baton
+  run hit the limit, until a newer report arrives. Codex's last line at a limit has no numbers in
+  it; baton skips it and keeps the ones just before.
 - **Compare with the tools.** Type `/usage` in a Claude Code chat, and open Codex's own usage page
   (or type `/status` in a Codex chat). The percentages and reset times should match what baton
   shows, allowing for anything you've used since baton's number was reported.
@@ -231,7 +239,9 @@ From the top:
    `dashboard_red_from` in the config). The color is judged on the whole number shown, so a bar
    that says 60% is never green. The weekly bar marks where an even pace would be.
    "▲ running high" is a separate label that follows balancing's own thresholds, so a bar can be
-   orange without it, or green with it. An unknown number is a gray striped bar that says
+   orange without it, or green with it. A window at 100% says "✕ limit hit" and when it resets
+   instead, and the card says when a baton run hit the limit. A window that has reset since its
+   last report is a gray striped bar that says `reset`. An unknown number is a gray striped bar that says
    `unknown` and why, never an empty or full one, and never colored. The three colors were checked
    to stay apart for color-blind readers in both light and dark mode, and the number is always
    written next to the bar, so color is never the only signal.
@@ -394,6 +404,11 @@ It starts on the backup only when both of these are true:
 - **The backup's plan clearly has more room.** It isn't running high itself, and it has at least
   20 points more left in the window that triggered the shift.
 
+There's one exception: **a first choice that has hit its limit.** Starting there only wastes a start,
+so the run starts on the backup as long as the backup hasn't hit its own limit, even if it's running
+high. Baton knows a plan is out from a window at 100%, a limit a run hit since the last report, or
+a usage check that Claude refused. Once the window resets, this no longer applies.
+
 It works both ways, Claude to Codex and Codex to Claude. If both plans are running high, the run
 starts on the first choice and says so. A number baton doesn't have means the first choice:
 baton never guesses. Every run on a balancing route prints one line saying why, and so does a dry
@@ -411,6 +426,7 @@ Other lines you may see:
 balance: Codex weekly is 70% used with 50% of the week gone, Claude 30%, so starting on sonnet low (claude)
 balance: Claude 5-hour 40% used, weekly 22% used with 35% of the week gone: not running high, so starting on sonnet medium (claude)
 balance: Claude 5-hour is 81% used, and Codex 5-hour is 78% used: both are running high, so starting on sonnet medium (claude)
+balance: Codex has hit its 5-hour limit and Claude still has room (5-hour 79% used but it resets in 1h, weekly 40% used with 75% of the week gone), so starting on sonnet low (claude)
 balance: Claude 5-hour is 81% used, but Codex's usage is unknown (no report yet), so starting on sonnet medium (claude)
 balance: Claude 5-hour is 81% used, and Codex weekly is 80% used with 50% of the week gone: both are running high, so starting on sonnet medium (claude)
 ```
@@ -453,6 +469,63 @@ in `.baton.json` turns it off for every route. The thresholds are in the same ob
 Balancing only chooses where a run starts, from what the tools report. It doesn't measure money or
 usage saved, and baton makes no claim about either.
 
+## Grok
+
+Baton can also use [Grok Build](https://grok.com) (the `grok` program). **It's off until a route names it.**
+The usual way is as a last resort, for when both of a route's other choices are out. In `.baton.json`:
+
+```json
+"small": {"use_for": "a scoped fix, a small change, writing or fixing tests",
+          "first": "gpt-6.2-sol medium", "backup": "sonnet low", "third": "grok-4.7 medium", "cost": 2, "balance": "yes"}
+```
+
+Setting `routes` replaces all of the example's routes, so list every route you want, not only this one.
+
+- **When the third choice is used.** Only when the first choice and the backup are both out of usage or can't
+  run here. An ordinary error never moves a run to it. It has to use a different tool from the other two, and a
+  route whose backup is `stop` can't have one.
+- **Other places.** Grok can be a route's `first` or `backup` too, but not the sorter. Models are `grok-` names, with
+  `low`, `medium`, `high` or `xhigh` effort. `grok-4.7 medium` is the one that has been tried.
+- **`--switch`** goes round the choices in order (first, backup, third, first), skips one that was out or can't
+  run, and says which it picked.
+
+**Only your Grok login, never an API key.** Baton takes `XAI_API_KEY`, `GROK_CODE_XAI_API_KEY`, `GROK_AUTH`,
+`GROK_DEPLOYMENT_KEY`, `GROK_CONFIG` and `GROK_CONFIG_PATH` out of a Grok worker's environment and turns API key
+sign-in off. Grok's first line says how it's signed in, and baton stops the run unless that says `oauth`. It never
+reads Grok's login file. **Baton can't see whether you've bought extra credits or turned on auto top-up.** If you
+have, xAI may charge you for use past your plan, so check Grok's own settings before you turn Grok on.
+
+**What it may do.** Grok runs in its `workspace` sandbox. It can write in the project, the temporary folders and
+its own `~/.grok`, and nowhere else. **The sandbox leaves the network open**, and Grok can read any file you can.
+It may run the commands in `claude_allowed_tools` and read-only ones like `cat`. Its own memory, workflows,
+subagents and web search are off, and so are the skills, rules, agents, MCP servers and hooks it would load from
+your Claude and Cursor settings.
+
+**What it may never run.** Every `Bash(...)` command in `claude_denied_tools` goes to Grok as a deny rule, in both
+forms: `git push` on its own and `git push` with anything after it. Grok also follows the permission rules in
+`.claude/settings.json` files and in its own settings, which baton can't turn off. A deny always wins, so a command
+on baton's list stays blocked even if you've allowed it there. **A command you've allowed there that isn't on
+baton's list may still run,** so add any others you never want to `claude_denied_tools`. Grok matches a rule by how
+the command starts, so denying `ssh` also blocks `ssh-keygen`.
+
+**When a command isn't allowed,** Grok's whole turn ends. Baton carries on in the same session once, telling Grok
+what was refused. If it happens again, the run counts as not finished. A command on the never-run list is different:
+Grok is told no and carries on, and baton lists it as blocked.
+
+**One Grok worker at a time.** Grok allows few requests a minute, for all your sessions together, so only one Grok
+worker runs at once across all your projects. Another run says it's waiting and takes its turn. If baton crashes,
+the lock goes with it, and the next run stops a Grok worker that was left behind.
+
+**Two different limits.** Baton tells them apart by their words, because Grok uses error 429 for both:
+
+| Grok says | What baton does |
+|---|---|
+| Too many requests | Waits 60 seconds and carries on, up to three times. Still blocked: hands over, or stops if nothing is left. It's never recorded as a used-up plan. |
+| Out of usage or credits | Hands over at once, or stops if nothing is left. `baton usage` and the dashboard show it until a Grok worker finishes a turn again. |
+
+**Grok can't report its plan usage.** `baton usage` and the dashboard say `unknown`; run `/usage` inside `grok` to
+see it. Balancing never guesses, so work is never shifted onto Grok, and a route that starts on Grok always starts there.
+
 ## Config
 
 Baton reads `.baton.json` from your project (the nearest one above where you run it), laid over
@@ -480,7 +553,8 @@ settings you name replace only those ones.
 
 | Key | Meaning |
 |---|---|
-| `routes.*.first`, `backup` | A plan: a model and an effort, like `"sonnet medium"`. Claude models are the aliases `opus`, `sonnet`, `haiku` and `fable`, or a full `claude-` name; Codex models are `gpt-` names. Anything else is rejected, with the closest name suggested. `"backup": "stop"` means never switch models mid-task: stop and tell you. |
+| `routes.*.first`, `backup` | A plan: a model and an effort, like `"sonnet medium"`. Claude models are the aliases `opus`, `sonnet`, `haiku` and `fable`, or a full `claude-` name; Codex models are `gpt-` names. Anything else is rejected, with the closest name suggested. `"backup": "stop"` means never switch models mid-task: stop and tell you. Grok models are `grok-` names. |
+| `routes.*.third` | Optional: a plan used only when the first choice and the backup are both out or can't run (see [Grok](#grok)). |
 | `routes.*.use_for` | What the sorter reads to pick the route. Be concrete. |
 | `routes.*.cost` | 1 (cheapest) to 5 (strongest), used when the sorter is unsure. |
 | `routes.*.escalate` | A stronger plan to move up to after `failed_checks_before_escalate` (2) failed attempts, or as soon as a worker says it didn't finish. Without one, a worker that gives up hands over to a stronger route's first choice (`default_route` if that's stronger). |
@@ -489,7 +563,7 @@ settings you name replace only those ones.
 | `balance` | `on` (true; false turns balancing off for every route), `five_hour_high` (75: percent used), `weekly_ahead_of_pace` (15: points), `weekly_ignore_first_hours` (24), `more_room` (20: points), `ignore_five_hour_reset_within_minutes` (15), `claude_check_after_minutes` (30) and `claude_check` (`"haiku low"`: the model for the usage check). |
 | `default_route`, `sensitive_route`, `sensitive_words` | When the sorter can't be reached, sync/auth/payments words send a task to `sensitive_route` and the rest go to `default_route`. When the sorter is unsure between two routes, the same words make it take the stronger one. |
 | `refuse` | Patterns for the words of tasks baton won't run (deploys, store releases, OTA updates, publishing, running a release script, migrations, social posting, production), each with the command to show you. A match makes the sorter decide whether the task asks for the action or only mentions it (see [Refusals](#refusals)). |
-| `claude_allowed_tools`, `claude_denied_tools` | What Claude workers may run, in Claude Code's permission syntax. Anything not allowed is denied. Put your test commands here (see Limits: this is a guardrail, not a sandbox). The example also denies `Artifact`, `ArtifactComments` and `ArtifactData` (see above), so keep them if you write your own list. |
+| `claude_allowed_tools`, `claude_denied_tools` | What Claude workers may run, in Claude Code's permission syntax. Anything not allowed is denied. Put your test commands here (see Limits: this is a guardrail, not a sandbox). Grok workers get the `Bash(...)` commands from both lists; other entries in the denied list are for Claude only. The example also denies `Artifact`, `ArtifactComments` and `ArtifactData` (see above), so keep them if you write your own list. |
 | `dashboard_orange_from`, `dashboard_red_from` | Where the dashboard's plan bars turn from green to orange (60) and from orange to red (85), in percent used. |
 | `claude_strict_mcp` | `true`: every Claude call starts with `--strict-mcp-config` and no servers, so your MCP servers and connectors aren't loaded. `false` loads them as in your own Claude Code. |
 | `translation_script` | If set, workers add English strings only and tell you to run this. |
@@ -537,6 +611,8 @@ Claude Code has no sandbox by default. It asks before each `baton` command until
     `pytest`, `cargo test`) runs code the worker can write or edit, such as a test file or a
     package script. So a Claude worker can in effect run anything, with network access. Keep
     the work you hand it to what you'd trust it with.
+  - **Grok workers** can't write outside the project, the temporary folders and `~/.grok`, but their network is open,
+    so an allowed test command can reach the internet, as with Claude. See [Grok](#grok).
 - **"Files touched" comes from the workers' own events.** That includes simple shell writes
   (`>`, `tee`, `sed -i`, `cp`, `mv`). Files changed by scripts or code generators can be missed.
 - **Parallel runs get separate run folders but share your working tree.** Two runs editing the
@@ -571,8 +647,8 @@ Claude Code and Codex handing work to baton and saying "continue", including a t
 `$( )`, backticks and two lines sent through the skill's stdin heredoc, a real usage check, and
 one run that balancing started on Codex (with temporary low thresholds). Not yet proven:
 
-- **A real usage limit.** None has been hit for real. Detection is built from the wording inside
-  the installed tools and tested with pretend ones.
+- **A real usage limit on Claude or Codex.** None has been hit for real. Detection is built from the wording
+  inside the installed tools and tested with pretend ones.
 - **Reset times** read from real limit messages.
 - **The VS Code panels.** The same programs and skills were tested from a terminal, not by
   clicking in the panels, including the Codex panel's approval prompt for running baton outside
@@ -597,13 +673,30 @@ one run that balancing started on Codex (with temporary low thresholds). Not yet
 - **Two runs editing the same files** at once (they will clash).
 - **Linux and Windows.**
 
+With Grok, run for real: nine small coding tasks by a separate test script with the same command and settings (all
+passed, one run each), its sandbox blocking writes to the home folder from a command and from Grok's own write tool, a
+session resumed after a refused command, and a run that recognised Grok's real "usage limit" message as a used-up plan
+and stopped. Two small tasks have also been finished through baton: a bug fix from start to finish, and a half-finished
+task taken over from a pretend Codex worker, where Grok left the finished half alone and followed a decision that was
+only in the handoff note. That was one run each; an earlier try at the second, before the prompt said such decisions
+still stand, dropped the decision. And in one direct call with baton's exact flags, a deny rule stopped `git push` in a
+project whose `.claude/settings.json` allowed it: Grok named the rule, and git never started a push. Not yet proven:
+
+- **Bigger tasks, and taking over from a real worker** that ran out partway.
+- **Waiting out "too many requests".** The message is real, but no run has yet waited 60 seconds and carried on.
+- **Grok's limits on a paid plan.** Every limit message seen so far came from a login that Grok treated as free. A paid plan
+  may word them differently.
+- **The one-at-a-time lock and clean-up after a crash** with real Grok workers. Both are tested with pretend ones.
+- **The other deny rules.** Only plain `git push` has been tried for real. The rest of the never-run list, and denied
+  commands inside a longer one (`git status && git push`), rest on Grok's docs.
+
 ## Tests
 
 ```sh
 python3 -m unittest discover -s tests
 ```
 
-The tests use pretend `claude` and `codex` programs (`tests/fakes/`), so they cost nothing.
+The tests use pretend `claude`, `codex` and `grok` programs (`tests/fakes/`), so they cost nothing.
 The pretend sorter can only show what baton does with each answer. To check that the real sorter
 models tell a task that asks for an action from one that only mentions it, run the opt-in live
 test. It makes about 40 small calls per model on your plans, using invented tasks only:

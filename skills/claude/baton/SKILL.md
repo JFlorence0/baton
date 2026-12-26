@@ -77,8 +77,11 @@ stops, and their answer carries on in the same session.
   same task again with `--no-balance`.
 - **not_finished**: the worker gave up, and baton already tried a stronger model if it had one. Show the
   report and ask the user. Don't send the task again yourself.
-- **Both plans out / stopped at a limit**: tell the user the reset times. `baton continue` later.
-- **Error**: show it. `baton continue` retries; `baton continue --switch` hands it to the other plan.
+- **Out of plans / stopped at a limit**: tell the user the reset times. `baton continue` later.
+- **"Too many requests"** (Grok only): baton waits and carries on by itself. That is not a used-up plan, so never
+  tell the user it is. Another line may say it's waiting for another Grok worker: that's normal too.
+- **Error**: show it. `baton continue` retries; `baton continue --switch` hands it to the route's
+  next choice and says which.
 
 ## Other commands
 

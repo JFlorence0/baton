@@ -51,6 +51,7 @@ section { margin-top: 28px; }
 .seg button:focus-visible, .row:focus-visible { outline: 2px solid var(--s1); outline-offset: -2px; }
 
 .plans { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.plans.three { grid-template-columns: 1fr 1fr 1fr; }
 .window + .window { margin-top: 14px; }
 .window-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
 .window-head b { font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -63,6 +64,7 @@ section { margin-top: 28px; }
 .meter.unknown { background: repeating-linear-gradient(135deg, var(--hatch) 0 2px, transparent 2px 7px); border: 1px dashed var(--axis); }
 .flag { font-weight: 600; }
 .flag.high { color: var(--warning-text); }
+.flag.out { color: var(--critical-text); }
 .plan-foot { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
 
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; margin: 4px 0 8px; }
@@ -113,7 +115,7 @@ tr:last-child td { border-bottom: 0; }
 
 @media (max-width: 680px) {
   main { padding: 16px 12px 48px; }
-  .plans { grid-template-columns: 1fr; }
+  .plans, .plans.three { grid-template-columns: 1fr; }
   .runs thead { display: none; }
   .runs tr.row { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 8px 4px; border-bottom: 1px solid var(--border); }
   .runs tr.row td { border: 0; padding: 0 4px; }
@@ -253,22 +255,33 @@ tr:last-child td { border-bottom: 0; }
   function planCard(p) {
     var card = h("div", { class: "card" }, h("h3", { text: p.name }));
     var t = D.thresholds;
+    if (p.tool === "grok") {  // it has no numbers to give, now or later, so one bar says so
+      card.appendChild(h("div", { class: "window" },
+        h("div", { class: "window-head" }, h("span", { text: "plan usage" }), h("b", { text: "unknown" })),
+        h("div", { class: "meter unknown", role: "img", "aria-label": "plan usage: unknown" }),
+        h("div", { class: "note", text: p.why + ". Run /usage inside grok to see it." })));
+      card.appendChild(h("div", { class: "note plan-foot" },
+        p.hit ? h("div", { class: "flag out", text: "Hit its usage limit " + when(p.hit.at) + "." }) : "No limit hit in a baton run since it last worked."));
+      return card;
+    }
     WINDOWS.forEach(function (w) {
       var key = w[0], label = w[1];
       var got = p.report && p.report.windows[key];
       var box = h("div", { class: "window" });
       if (!got || got[1] <= NOW) {
+        // A window that reset has room again, but the tool hasn't said how much of it is used since.
+        var word = got ? "reset" : "unknown";
         var why = !p.report ? p.why
           : !got ? "the last report didn't include this window"
-          : "it was " + round(got[0]) + "% used, but that window reset at " + when(got[1]);
-        box.appendChild(h("div", { class: "window-head" }, h("span", { text: label }), h("b", { text: "unknown" })));
-        box.appendChild(h("div", { class: "meter unknown", role: "img", "aria-label": label + ": unknown" }));
+          : "Reset " + when(got[1]) + ", so it has room again. It was " + round(got[0]) + "% used before that; no new number yet.";
+        box.appendChild(h("div", { class: "window-head" }, h("span", { text: label }), h("b", { text: word })));
+        box.appendChild(h("div", { class: "meter unknown", role: "img", "aria-label": label + ": " + word }));
         box.appendChild(h("div", { class: "note", text: why }));
         card.appendChild(box);
         return;
       }
       var used = got[0], resets = got[1], left = Math.max(0, 100 - used), color = got[2];
-      var high = false, paceAt = null, paceText = "";
+      var high = false, out = round(used) >= 100, paceAt = null, paceText = "";
       if (key === "five_hour") high = used >= t.five_hour_high;
       else {
         var gone = WEEK - (resets - NOW);
@@ -281,20 +294,24 @@ tr:last-child td { border-bottom: 0; }
       // The bar fills with the percent used, left to right; its color comes from the config's cutoffs and
       // the number is always written next to it, so color is never the only signal.
       var meter = h("div", { class: "meter " + color, role: "img",
-        "aria-label": label + ": " + round(used) + "% used, " + round(left) + "% left" + (high ? ", running high" : "") },
+        "aria-label": label + ": " + round(used) + "% used, " + round(left) + "% left" + (out ? ", limit hit" : high ? ", running high" : "") },
         h("div", { class: "fill", style: { width: Math.max(0, Math.min(100, used)) + "%" } }));
       if (paceAt !== null) meter.appendChild(h("div", { class: "pace", title: "even pace", style: { left: "calc(" + paceAt + "% - 1px)" } }));
-      box.appendChild(h("div", { class: "window-head" }, h("span", {}, label, high ? h("span", { class: "flag high", text: "  ▲ running high" }) : null),
+      box.appendChild(h("div", { class: "window-head" }, h("span", {}, label,
+          out ? h("span", { class: "flag out", text: "  ✕ limit hit" }) : high ? h("span", { class: "flag high", text: "  ▲ running high" }) : null),
         h("b", { text: round(used) + "% used" })));
       box.appendChild(meter);
-      box.appendChild(h("div", { class: "note", text: round(left) + "% left" + paceText + ". Resets " + when(resets) + " (in " + span(resets - NOW) + ")." }));
+      box.appendChild(h("div", { class: "note", text: (out ? "Nothing left until it resets" : round(left) + "% left" + paceText + ". Resets") + " " + when(resets) + " (in " + span(resets - NOW) + ")." }));
       card.appendChild(box);
     });
-    card.appendChild(h("div", { class: "note plan-foot", text: p.report ? "Reported " + ago(p.report.at) + " in " + p.report.where + "." : "No report yet." }));
+    card.appendChild(h("div", { class: "note plan-foot" },
+      p.hit ? h("div", { class: "flag out", text: "Hit its usage limit " + when(p.hit.at) + (p.hit.resets ? " (resets " + p.hit.resets + ")" : "") + "." }) : null,
+      p.report ? "Reported " + ago(p.report.at) + " in " + p.report.where + "." : "No report yet."));
     return card;
   }
   function renderPlans() {
     var box = clear(document.getElementById("plans"));
+    box.className = D.plans.length > 2 ? "plans three" : "plans";
     D.plans.forEach(function (p) { box.appendChild(planCard(p)); });
   }
 

@@ -47,7 +47,8 @@ A plain walk through one run, then where each part lives.
    high (5-hour at 75% or more, or weekly 15 points ahead of the week's pace after its first day,
    and not about to reset), it starts there. If it is, baton reads the backup's numbers the same
    way and starts on the backup only if the backup isn't running high and has 20 points more left
-   in each window that triggered it. Anything unknown means the first choice. An `"ask"` route
+   in each window that triggered it. If the first choice has hit its limit, the backup only needs
+   not to have hit its own. Anything unknown means the first choice. An `"ask"` route
    doesn't start at all while its plan is running high. Baton prints one line saying why, and
    saves the decision and the numbers behind it in the run's `state.json` for `baton show` and
    `baton usage`.
@@ -56,8 +57,8 @@ A plain walk through one run, then where each part lives.
    share files there. Baton keeps everything under `~/.baton` private to you (folders 700, files
    600). Workers get your normal permissions, so files they create in your project look like
    any others. Before the folder is made, baton checks that the route's first choice can run.
-   If its tool isn't installed, it uses the backup when that runs on the other tool, and
-   otherwise stops with a message, so no run is left half-started. If balancing chose the backup,
+   If its tool isn't installed, it uses the backup when that runs on the other tool, then the third
+   choice if the route has one, and otherwise stops with a message, so no run is left half-started. If balancing chose the backup,
    the run starts there.
 
 6. **The worker starts.** The route's first plan (or its backup, when balancing or a missing tool
@@ -66,12 +67,19 @@ A plain walk through one run, then where each part lives.
      plus your allow and deny lists, and `--strict-mcp-config` with no servers unless
      `claude_strict_mcp` is false. Anything not allowed is denied, never asked.
    - Codex: `codex exec --json --model … --effort … --sandbox workspace-write`.
-   - Both: the API keys are removed from the environment, and `BATON_WORKER=1` is set so a worker
+   - Grok, on routes that name it: `grok -p - --output-format streaming-messages-json -m … --effort … --permission-mode
+     dontAsk --sandbox workspace`, with an `--allow` rule for each allowed command and a `--deny` rule for each denied
+     one (twice, because Grok's `Bash(x *)` doesn't cover a plain `x`). A deny beats an allow from anywhere, including
+     `.claude/settings.json`, which Grok reads too. Its own key variables go too, and so does what it would load from Claude's and Cursor's
+     settings. It first waits its turn (`GrokTurn` in `runs.py`, a lock the system drops if baton dies). It must say
+     `oauth` in its first event, or baton stops it. It works only in the project folder, so its note is in a temp folder
+     that baton copies back after every event.
+   - All: the API keys are removed from the environment, and `BATON_WORKER=1` is set so a worker
      can't start baton itself. The prompt goes in on stdin. It holds the task, the rules (no
      deploys or publishing, only the tests that cover the change, `NEEDS_DECISION` instead of
      questions), where to keep the handoff note, and the closing lines to end with
      (`CHECKS:`, `ALREADY_FAILING:`, `RUN_YOURSELF:`, `NOT_RUN:`). Each tool reads its own project rules file
-     (Claude reads CLAUDE.md, Codex reads AGENTS.md); baton hands it the other one.
+     (Claude reads CLAUDE.md, Codex reads AGENTS.md); baton hands it the other one, and hands Grok both.
 
 7. **Watching.** Baton reads the worker's events as they arrive and saves after every one: the
    session ID, the files it edits, the commands it runs and whether they failed, its messages and
@@ -87,7 +95,15 @@ A plain walk through one run, then where each part lives.
    - **Usage limit** (recognised from `limits.json`, only in error output): note it, then start
      the backup with the handoff and an instruction to check the current files before editing.
      A route whose backup is `stop` (one style across a batch, for example) stops and tells you
-     instead. A run that balancing started on the backup hands over to the first choice. If both plans are out, everything is saved and the reset times are shown.
+     instead. A run that balancing started on the backup hands over to the first choice. If both plans are out, the run goes to the route's `third` choice if it has one. With nothing left,
+     everything is saved and the reset times are shown.
+   - **Too many requests** (Grok only, and checked before the usage limit): wait 60 seconds and carry on, up to three
+     times, keeping Grok's turn. After that it goes where a usage limit would send it, but nothing is recorded as used up.
+   - **A refused command** (Grok only): Grok's turn ends as `cancelled`, with exit code 0. Baton resumes the
+     session once and says what was refused. The second time, the run is not finished. A command stopped by a `--deny`
+     rule is an error result inside a turn that goes on: it's listed as blocked, never as a command or test that ran.
+   - **A Grok turn without a successful result** is never done, whatever its exit code. A command inside it is
+     judged by the `exit_code` in its result, because Grok calls a failing test run a success.
    - **Ordinary error or overload:** stop. These never switch models.
    - **NEEDS_DECISION:** stop and show the worker's whole message, including any plan. Your answer is saved for a later handoff. `baton continue "answer"` resumes the same
      session with your answer.
@@ -118,7 +134,8 @@ first 6 or more characters; runs in other projects are never picked. Any other a
 answer, so a short answer like `2` can't be mistaken for a run. It resumes the same session where
 it can.
 It never balances again: a run stays on the tool it's on.
-`--switch` hands the run to the other plan with a full handoff. That's for when a worker was cut
+`--switch` hands the run to the other plan with a full handoff, or to the next of three choices, skipping one that was
+out or can't run. That's for when a worker was cut
 off, or when a real limit wasn't recognised because the wording changed.
 
 `baton dismiss <run-id>` notes `dismissed` in the run's `state.json` and changes nothing else: the
@@ -141,18 +158,18 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/finding.py` | How many searches and files a run needed before its first edit, for `baton show` and `baton stats`. |
 | `baton/areas.py` | Areas: which part of the project a task is about, the worker's "where to look" section, and files earlier runs changed there. |
 | `baton/balance.py` | Balancing: whether a run starts on the first choice or the backup, from the plans' reported usage. |
-| `baton/tools.py` | Finding `claude` and `codex`, the clean environment, the exact commands, the sorter's one-shot call, the usage check. |
+| `baton/tools.py` | Finding `claude`, `codex` and `grok`, the clean environment, the exact commands, the sorter's one-shot call, the usage check. |
 | `baton/workers.py` | One attempt: start the worker, read each tool's events into the same few facts, judge how it ended. |
 | `baton/engine.py` | What happens after each attempt: switch, retry, move up, stop. The short report. |
 | `baton/prompts.py` | Everything baton tells workers. |
-| `baton/runs.py` | Run folders, `state.json`, `handoff.md`, the limits log, the usage-check log. |
+| `baton/runs.py` | Run folders, `state.json`, `handoff.md`, the limits log, the usage-check log, and Grok's lock and temp-folder note. |
 | `baton/overview.py` | `status` and `stats`, and finding a run by id. |
 | `baton/usage.py` | `baton usage`: plan usage as each tool reported it, runs in the period, the last 10 runs. |
 | `baton/proof.py` | `baton show`: one run's models asked for and reported, sessions, files, tests and handoffs. |
 | `baton/dashboard.py`, `baton/dashboard.html` | `baton dashboard`: the same data as `baton usage` and `baton show` in one page, saved as `~/.baton/dashboard.html` (600). |
-| `baton/limits.json`, `limits.py` | The usage-limit wording for each tool, and the code that matches it. |
+| `baton/limits.json`, `limits.py` | The usage-limit wording for each tool, Grok's "too many requests" wording, and the code that matches them. |
 | `skills/` | The Claude Code and Codex skills that make chats hand work to baton. |
-| `tests/` | Tests, and the pretend `claude` and `codex` they run against. `test_refusals_live.py` is the one exception: when you set `BATON_LIVE_JUDGE`, it asks the real sorter models about invented tasks. |
+| `tests/` | Tests, and the pretend `claude`, `codex` and `grok` they run against. `test_refusals_live.py` is the one exception: when you set `BATON_LIVE_JUDGE`, it asks the real sorter models about invented tasks. |
 
 ## A run folder
 

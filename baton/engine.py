@@ -4,18 +4,26 @@ After each attempt:
   done            -> finished
   needs_decision  -> stop; `baton continue <id> "answer"` resumes the same session
   error           -> stop; ordinary errors never switch models
-  limit           -> switch to the backup with the handoff (or stop, if the backup is 'stop'),
-                     or, when both plans are out, save everything and show reset times
+  limit           -> switch to the backup with the handoff (or stop, if the backup is 'stop'); when both
+                     are out, to the route's 'third' if it has one; with nothing left, save everything
+                     and show reset times
   not_finished    -> the worker says it gave up: move up once, to the route's 'escalate' plan or else the
                      next stronger route's first choice; stop if it was already moved up
+  too_many_requests -> Grok only: wait a minute and carry on, up to three times, then switch like a limit,
+                     but never recorded as one
+  refused_command -> Grok only: tell it what was refused and carry on, once; the second time is not_finished
   checks_failed   -> retry in the same session; after failed_checks_before_escalate failures (2),
                      move up to the route's 'escalate' plan if it has one, otherwise stop.
 """
 import os
 import re
+import time
 
 from . import config, prompts, runs, tools, workers
 from .config import describe
+
+WAITS = 3  # how many times one run waits when Grok says it's asked too often
+WAIT_SECONDS = float(os.environ.get("BATON_GROK_WAIT") or 60)  # tests set it shorter
 
 
 def start(cfg, project, choice, plan_text="", balanced=None):
@@ -36,34 +44,43 @@ def start(cfg, project, choice, plan_text="", balanced=None):
 
 
 def startable(cfg, name):
-    """Which of the route's choices can run here: 'first', else 'backup' if its tool is installed.
-    Raises ToolMissing, before any run exists, when neither can."""
+    """Which of the route's choices can run here: 'first', else 'backup', else 'third', if its tool is
+    installed. Raises ToolMissing, before any run exists, when none can."""
     route = cfg["routes"][name]
-    first, backup = config.plan(route["first"], cfg), config.plan(route["backup"], cfg)
+    first, backup, third = (config.plan(route.get(key), cfg) for key in ("first", "backup", "third"))
     why = tools.missing(first["tool"])
     if not why:
         return "first"
     if backup and not tools.missing(backup["tool"]):
-        print(f"baton: {first['tool']} isn't available, so using {describe(backup)} instead (no backup for this run).")
+        print(f"baton: {first['tool']} isn't available, so using {describe(backup)} instead" + ("." if third else " (no backup for this run)."))
         return "backup"
+    if third and not tools.missing(third["tool"]):
+        print(f"baton: {first['tool']} and {backup['tool']} aren't available, so using {describe(third)} instead.")
+        return "third"
     other = f"its backup {describe(backup)} can't run either" if backup else "its backup is 'stop'"
+    other = f"neither its backup {describe(backup)} nor its third choice {describe(third)} can run either" if third else other
     raise tools.ToolMissing(f"can't run the {name} route: {describe(first)} needs {first['tool']} ({why}), and {other}.")
 
 
 def resume(cfg, run, answer=None, switch=False):
-    """Pick a stopped run back up: same session, the user's answer, or (switch) the other plan."""
+    """Pick a stopped run back up: same session, the user's answer, or (switch) another of the route's choices."""
     s = run.state
     route = cfg["routes"][s["route"]]
     stopped = s["status"]
+    were_out = s["out"]
     s["out"] = []  # plans may have reset since it stopped; a new limit will show up again if not
     s["failed_checks"].pop(s["current"], None)
+    for spent in ("waits", "refused", "too_busy"):
+        s.pop(spent, None)
     if switch:
-        other = "first" if s["current"] == "backup" else "backup"
-        before, target = plan_for(cfg, s["route"], s["current"]), config.plan(route[other], cfg)
+        other = switch_to(cfg, route, s["current"], were_out)
+        before = plan_for(cfg, s["route"], s["current"]) if s["current"] in ("escalate", *route) else s["attempts"][-1]
+        target = config.plan(route[other], cfg)
         if target is None:
             print(f"baton: the {s['route']} route never switches models (its backup is 'stop').")
             return 2
-        print(f"baton: handing run {run.id} from {describe(before)} to {describe(target)}.")
+        named = {"first": ", the route's first choice", "backup": ", the route's backup", "third": ", the route's third choice"}
+        print(f"baton: handing run {run.id} from {describe(before)} to {describe(target)}{named[other] if 'third' in route else ''}.")
         s["current"] = other
         why = f"it stopped before finishing ({stopped}) and the user asked baton to switch"
         return drive(run, cfg, prompts.takeover(run, target, cfg, describe(before), why), resume=False)
@@ -78,11 +95,29 @@ def resume(cfg, run, answer=None, switch=False):
     return drive(run, cfg, prompts.carry_on(f"it stopped: {stopped}"), resume=True)
 
 
+def switch_to(cfg, route, current, were_out):
+    """The choice `--switch` hands to: the next one after this, in the order first, backup, third, first.
+    It skips a choice that can't run here or was out when the run stopped, unless they all are."""
+    order = [key for key in ("first", "backup", "third") if key in route]
+    if len(order) == 2:  # two choices: always the other one
+        return "first" if current == "backup" else "backup"
+    at = order.index(current) if current in order else 0  # moved up: like the first choice, so the backup is next
+    after = [key for key in order[at + 1:] + order[:at + 1] if key != current]
+    for key in after:
+        tool = config.plan(route[key], cfg)["tool"]
+        if tool not in were_out and not tools.missing(tool):
+            return key
+    return after[0]
+
+
 def plan_for(cfg, name, key):
     """The plan behind 'first', 'backup' or 'escalate'. A route with no 'escalate' of its own borrows the
     first choice of a stronger route (the default route if it's stronger, else the next one up in cost).
     None when there is nothing to move up to, or when the route never switches models."""
     route = cfg["routes"][name]
+    if key == "third" and key not in route:
+        raise config.ConfigError(f"this run was on the {name} route's third choice, which the config no longer has. "
+                                 "Put 'third' back, or hand the run on with `baton continue --switch`.")
     if key != "escalate" or "escalate" in route:
         return config.plan(route[key], cfg)
     if config.plan(route["backup"], cfg) is None:
@@ -97,7 +132,78 @@ def plan_for(cfg, name, key):
     return None
 
 
+def next_choice(cfg, s, key, limit):
+    """Where a run goes when the plan at `key` can't go on: ('backup', None), or (None, (status, message))
+    to stop. The third choice comes only when the first and the backup are both out or can't run.
+    limit is False when Grok was only asked too often, which isn't a used-up plan."""
+    route = cfg["routes"][s["route"]]
+    first, backup, third = (config.plan(route.get(k), cfg) for k in ("first", "backup", "third"))
+    plan = plan_for(cfg, s["route"], key)
+    closed = set(s["out"]) | set(s.get("too_busy", []))
+    hit = f"{describe(plan)} hit its usage limit" if limit else \
+        (f"{describe(plan)} still says too many requests after {WAITS} waits. That isn't your plan running out, and it usually passes. "
+         "There was nothing else to hand the task to")
+
+    def gone(p):
+        return p["tool"] in closed or bool(tools.missing(p["tool"]))
+
+    def stop(status, message):
+        if third and key != "third" and gone(first) and gone(backup) and not gone(third):
+            return "third", None
+        return None, (status if limit else "error", message)
+
+    if third and key in ("backup", "third"):  # it got here by --switch, so an earlier choice may still have room
+        left = [k for k, p in (("first", first), ("backup", backup)) if k != key and not gone(p)]
+        if left:
+            return left[0], None
+    if third:
+        states = [state_of(k, p, s) for k, p in (("first", first), ("backup", backup), ("third", third))]
+        everything = f"No choice is left: {'; '.join(states)}. "
+    else:
+        everything = "Both plans are out. "
+    if key == "third":
+        return stop("out_of_plans", all_out(s, hit, limit, everything, True))
+    first_missing = tools.missing(first["tool"])
+    if key == "backup" and first_missing:  # started on the backup because the first choice can't run here
+        return stop("limit_stopped", f"{hit}, and the first choice can't run here ({first_missing}). "
+                                     f"{reset_times(s)} `baton continue` resumes it.")
+    if key == "backup" and (s.get("balance") or {}).get("shifted") and first["tool"] not in closed:
+        return "first", None  # balancing started it on the backup; the first choice was running high, not out
+    if key == "backup" or (backup and backup["tool"] in closed):
+        return stop("out_of_plans", all_out(s, hit, limit, everything, bool(third)))
+    if backup is None:
+        return stop("limit_stopped", f"{hit}. This route doesn't switch models mid-task, "
+                                     f"so it stopped. {reset_times(s)} `baton continue` resumes it.")
+    if key == "first" and tools.missing(backup["tool"]):
+        return stop("limit_stopped", f"{hit}, and the backup can't run: {backup['tool']} isn't "
+                                     f"available ({tools.missing(backup['tool'])}). {reset_times(s)} `baton continue` resumes it.")
+    return "backup", None
+
+
+def state_of(key, p, s):
+    why = ("is out of usage" if p["tool"] in s["out"] else "kept saying too many requests" if p["tool"] in s.get("too_busy", [])
+           else "can't run here" if tools.missing(p["tool"])
+           else "was already tried" if key in [a["plan"] for a in s["attempts"]]
+           else "wasn't used, because the first choice still has room")
+    return f"{describe(p)} {why}"
+
+
+def all_out(s, hit, limit, everything, three):
+    """Why nothing is left, without ever calling Grok's plan used up when it was only asked too often."""
+    if not limit:
+        return f"{hit}. {reset_times(s) + ' ' if s['limits'] else ''}`baton continue` tries again."
+    if s.get("too_busy") and not three:
+        return f"{hit}, and Grok kept saying too many requests (which isn't its plan running out). {reset_times(s)}"
+    return everything + reset_times(s)
+
+
 def drive(run, cfg, prompt, resume):
+    """One Grok worker runs at a time, so a run keeps Grok's turn while it's on Grok, waits included."""
+    with runs.GrokTurn() as turn:
+        return drive_on(run, cfg, prompt, resume, turn)
+
+
+def drive_on(run, cfg, prompt, resume, turn):
     route = cfg["routes"][run.state["route"]]
     s = run.state
     s["status"], s["pid"] = "running", os.getpid()
@@ -113,7 +219,11 @@ def drive(run, cfg, prompt, resume):
         if resume and not session:  # nothing to resume: start fresh from the handoff instead
             prompt = prompts.takeover(run, plan, cfg, "An earlier attempt", "it ended before a session started") + "\n" + prompt
         try:
-            att = workers.attempt(run, key, plan, prompt, session, cfg)
+            if plan["tool"] == "grok":
+                turn.take(run)
+            else:
+                turn.release()
+            att = workers.attempt(run, key, plan, prompt, session, cfg, turn)
         except KeyboardInterrupt:
             return finish(run, "interrupted", "Stopped with Ctrl-C. `baton continue` picks it up.")
         if att.get("warning") and att["warning"] not in s["warnings"]:
@@ -131,42 +241,52 @@ def drive(run, cfg, prompt, resume):
 
         if outcome == "limit":
             hit = dict(att["limit"], tool=plan["tool"], model=plan["model"], run=run.id, time=runs.now())
+            if plan["tool"] == "grok":
+                hit["at"] = time.time()  # to the moment, so a Grok run that finishes later clears it
             s["limits"].append(hit)
             runs.log_limit(hit)
             if plan["tool"] not in s["out"]:
                 s["out"].append(plan["tool"])
-            backup = config.plan(route["backup"], cfg)
-            first_missing = tools.missing(config.plan(route["first"], cfg)["tool"])
-            if key == "backup" and first_missing:  # started on the backup because the first choice can't run here
-                return finish(run, "limit_stopped", f"{describe(plan)} hit its usage limit, and the first choice can't "
-                                                    f"run here ({first_missing}). {reset_times(s)} `baton continue` resumes it.")
-            first = config.plan(route["first"], cfg)
-            if key == "backup" and (s.get("balance") or {}).get("shifted") and first["tool"] not in s["out"]:
-                # balancing started it on the backup; the first choice was running high, not out
-                print(f"baton: {plan['model']} hit its usage limit; handing over to {describe(first)}.")
-                s["current"] = "first"
-                prompt = prompts.takeover(run, first, cfg, describe(plan), "its usage limit ran out")
-                resume = False
-                continue
-            if key == "backup" or (backup and backup["tool"] in s["out"]):
-                return finish(run, "out_of_plans", "Both plans are out. " + reset_times(s))
-            if backup is None:
-                return finish(run, "limit_stopped",
-                              f"{describe(plan)} hit its usage limit. This route doesn't switch models mid-task, "
-                              f"so it stopped. {reset_times(s)} `baton continue` resumes it.")
-            if key == "first" and tools.missing(backup["tool"]):
-                return finish(run, "limit_stopped",
-                              f"{describe(plan)} hit its usage limit, and the backup can't run: {backup['tool']} isn't "
-                              f"available ({tools.missing(backup['tool'])}). {reset_times(s)} `baton continue` resumes it.")
-            print(f"baton: {plan['model']} hit its usage limit; handing over to {describe(backup)}.")
-            s["current"] = "backup"
-            prompt = prompts.takeover(run, backup, cfg, describe(plan), "its usage limit ran out")
+            going, why = "hit its usage limit", "its usage limit ran out"
+
+        if outcome == "too_many_requests":  # never a used-up plan: nothing goes in 'out', 'limits' or limits.jsonl
+            waits = s["waits"] = s.get("waits", 0) + 1
+            if waits <= WAITS:
+                print(f"baton: Grok said too many requests. That isn't your plan running out: waiting {WAIT_SECONDS:g} seconds, "
+                      f"then carrying on ({waits} of {WAITS}).", flush=True)
+                try:
+                    time.sleep(WAIT_SECONDS)
+                except KeyboardInterrupt:
+                    return finish(run, "interrupted", "Stopped with Ctrl-C. `baton continue` picks it up.")
+                if att["actions"] or att["messages"] or any(att["tokens"].values()):
+                    prompt, resume = prompts.carry_on("Grok was asked too often"), True
+                continue  # if it hadn't started on the work, the same prompt goes in again
+            s.setdefault("too_busy", []).append(plan["tool"])
+            going, why = f"still says too many requests after {WAITS} waits", "it was asked too often, and waiting didn't clear it"
+
+        if outcome in ("limit", "too_many_requests"):
+            to, ending = next_choice(cfg, s, key, outcome == "limit")
+            if ending:
+                return finish(run, *ending)
+            target = config.plan(route[to], cfg)
+            print(f"baton: {plan['model']} {going}; handing over to {describe(target)}.")
+            s["current"] = to
+            prompt = prompts.takeover(run, target, cfg, describe(plan), why)
             resume = False
             continue
 
+        if outcome == "refused_command":
+            times = s["refused"] = s.get("refused", 0) + 1
+            if times == 1:
+                print(f"baton: Grok's turn ended because a command isn't allowed ({short(att['detail'])}); telling it and carrying on.", flush=True)
+                prompt, resume = prompts.refused(att["detail"]), True
+                continue
+            outcome = att["outcome"] = "not_finished"
+            att["detail"] = f"a command that isn't allowed ended its turn a second time ({short(att['detail'])})"
+
         if outcome == "not_finished":
             up = plan_for(cfg, s["route"], "escalate") if key != "escalate" else None
-            if up and up["tool"] not in s["out"] and not tools.missing(up["tool"]):
+            if up and up["tool"] not in s["out"] + s.get("too_busy", []) and not tools.missing(up["tool"]):
                 print(f"baton: {plan['model']} didn't finish ({att['detail']}); moving up to {describe(up)}.")
                 s["current"] = "escalate"
                 prompt = prompts.takeover(run, up, cfg, describe(plan), f"it gave up before finishing ({att['detail']})")
@@ -182,7 +302,7 @@ def drive(run, cfg, prompt, resume):
             prompt, resume = prompts.retry(att), True
             continue
         up = config.plan(route["escalate"], cfg) if "escalate" in route and key != "escalate" else None
-        if up and up["tool"] not in s["out"] and not tools.missing(up["tool"]):
+        if up and up["tool"] not in s["out"] + s.get("too_busy", []) and not tools.missing(up["tool"]):
             print(f"baton: checks failed {fails} times; moving up to {describe(up)}.")
             s["current"] = "escalate"
             prompt = prompts.takeover(run, up, cfg, describe(plan), f"its result failed the checks {fails} times ({att['detail']})")

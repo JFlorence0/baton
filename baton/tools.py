@@ -4,8 +4,10 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -147,6 +149,69 @@ def ask(plan, prompt, cfg, timeout=180):
         if hit:
             return "", {"limit": hit}
         return "", {"error": (error_text.strip().splitlines() or [f"exit {p.returncode}"])[-1][:300]}
+
+
+def grok_usage(timeout=15):
+    """Ask Grok for its plan usage the way its own /usage screen does: start its agent mode, say hello, and
+    call `_x.ai/billing`. No session and no prompt, so no model is asked. Grok uses its own login; baton never
+    reads it. Returns (Grok's answer, None) or (None, why there is none)."""
+    try:
+        cmd = [binary("grok"), "agent", "--no-leader", "stdio"]
+    except ToolMissing as e:
+        return None, str(e)
+    late = threading.Event()
+    with tempfile.TemporaryDirectory(prefix="baton-usage-") as tmp:
+        try:
+            proc = subprocess.Popen(cmd, cwd=tmp, env=clean_env("grok"), umask=USER_UMASK, text=True, errors="replace",
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    start_new_session=True)
+        except OSError as e:
+            return None, f"Grok didn't start: {e}"
+
+        def stop():
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)  # its own group, so nothing it started stays behind
+            except (ProcessLookupError, PermissionError):
+                pass
+
+        def too_late():
+            late.set()
+            stop()
+
+        timer = threading.Timer(timeout, too_late)
+        timer.start()
+        try:
+            _rpc(proc, 1, "initialize", {"protocolVersion": 1, "clientCapabilities": {}})
+            return _rpc(proc, 2, "_x.ai/billing", {}), None  # ACP puts "_" before a tool's own methods
+        except (OSError, ValueError) as e:
+            return None, f"no answer within {timeout:g}s" if late.is_set() else str(e)[:200]
+        finally:
+            timer.cancel()
+            stop()
+            proc.wait()
+            proc.stdout.close()
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass  # it had already gone
+
+
+def _rpc(proc, number, method, params):
+    """One JSON-RPC call over a process's stdin and stdout: its result, or ValueError with the reason."""
+    proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": number, "method": method, "params": params}) + "\n")
+    proc.stdin.flush()
+    for line in proc.stdout:
+        try:
+            said = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(said, dict) or said.get("id") != number or "method" in said:
+            continue  # a notification, or something Grok asks of us
+        if "result" in said:
+            return said["result"]
+        error = said.get("error")
+        raise ValueError(f"Grok said: {error.get('message') if isinstance(error, dict) else error}")
+    raise ValueError("Grok stopped without answering")
 
 
 CHECK_PROMPT = "Reply with the single word OK."

@@ -256,6 +256,9 @@ class InABrowser(DashboardTest):
                 "five_hour": [five, now + 3600, dashboard.level(five, cfg)],
                 "seven_day": [weekly, now + 2 * 86400, dashboard.level(weekly, cfg)]}}})  # 5 of 7 days gone: pace 71%
         data["plans"].append({"tool": "codex", "name": "D", "why": "no report yet", "report": None})
+        data["plans"].append({"tool": "grok", "name": "E", "why": "Grok said: no", "report": {"at": now, "where": "a test", "windows": {
+            "seven_day": [19, now + 2 * 86400, "green"]}}})
+        data["plans"].append({"tool": "grok", "name": "F", "why": "Grok said: no", "report": None})
         page = self.tmp / "bars.html"
         page.write_text(dashboard.render(data))
         dom = subprocess.run([CHROME, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={self.tmp / 'chrome'}",
@@ -267,7 +270,10 @@ class InABrowser(DashboardTest):
             ("green", "5-hour: 0% used, 100% left", "0"), ("green", "weekly: 59% used, 41% left", "59"),
             ("orange", "5-hour: 60% used, 40% left", "60"), ("orange", "weekly: 84% used, 16% left", "84"),
             ("red", "5-hour: 85% used, 15% left, running high", "85"), ("red", "weekly: 100% used, 0% left, limit hit", "100"),
-            ("unknown", "5-hour: unknown", ""), ("unknown", "weekly: unknown", "")])
+            ("unknown", "5-hour: unknown", ""), ("unknown", "weekly: unknown", ""),
+            ("green", "weekly: 19% used, 81% left", "19"), ("unknown", "plan usage: unknown", "")])  # Grok has only a weekly bar
+        self.assertIn("No newer number: Grok said: no.", dom)
+        self.assertIn("No number yet: Grok said: no. Run /usage inside grok to see it.", dom)
         for _, label, _, pace in bars:
             if label.startswith("weekly") and "unknown" not in label:
                 self.assertAlmostEqual(float(pace), 100 * 5 / 7, delta=0.5)  # the mark sits at the pace on the used scale

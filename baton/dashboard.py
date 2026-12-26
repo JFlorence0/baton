@@ -1,4 +1,4 @@
-"""`baton dashboard`: one HTML page from the same data as `baton usage` and `baton show`. Read-only:
+"""`baton dashboard`: one HTML page from the same data as `baton usage` and `baton show`. Changes no run:
 no server, no worker, no model call. The page is saved in ~/.baton (600) and opened in the browser."""
 import base64
 import hashlib
@@ -20,6 +20,7 @@ DAYS = 30  # the longest period the page offers
 
 def build(project, cfg, now=None):
     """Write ~/.baton/dashboard.html and return its path."""
+    usage.refresh_grok(runs.all_runs(), cfg)
     page = render(collect(project, cfg, now))
     path = runs.home() / "dashboard.html"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -39,14 +40,16 @@ def collect(project, cfg, now=None):
     now = now or time.time()
     every = runs.all_runs()
     plans = []
-    for tool, name, report in (("claude", "Claude", usage.claude_report(every)), ("codex", "Codex", usage.codex_report())):
-        plans.append({"tool": tool, "name": name, "hit": usage.limit_hit(tool, report, now),
-                      "why": "no report yet" + (" (Claude reports it only while baton runs it)" if tool == "claude" else ""),
+    reports = [("claude", "Claude", usage.claude_report(every), "no report yet (Claude reports it only while baton runs it)"),
+               ("codex", "Codex", usage.codex_report(), "no report yet")]
+    if usage.shows_grok(every, cfg):
+        reports.append(("grok", "Grok", *usage.grok_report()))
+    for tool, name, report, why in reports:
+        plans.append({"tool": tool, "name": name, "why": why,
+                      "hit": usage.grok_limit_hit(every, now) if tool == "grok" else usage.limit_hit(tool, report, now),
                       "report": report and {"at": report["at"], "where": report["where"],
                                             "windows": {k: [used, resets, level(used, cfg)]
                                                         for k, (used, resets) in report["windows"].items()}}})
-    if usage.shows_grok(every, cfg):
-        plans.append({"tool": "grok", "name": "Grok", "hit": usage.grok_limit_hit(every, now), "why": usage.GROK_UNKNOWN, "report": None})
     configs = {}
     found = []
     for r in every:

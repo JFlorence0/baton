@@ -139,7 +139,8 @@ work to baton and answers quick questions itself. If a chat dies, open the other
 
 ## Check that it's working
 
-Both commands only read what's already on disk. They start no worker and ask no model.
+Both commands start no worker and ask no model. They only read what's already on disk, except that if you use Grok,
+`baton usage` and `baton dashboard` ask it for its plan usage.
 
 `baton usage` shows how much of each plan is left, as the tools themselves last reported it:
 
@@ -168,6 +169,7 @@ Last 9 runs (this project; `baton show <id>` for the evidence):
   so the Claude line only changes when baton runs a Claude worker. Codex writes its usage into its
   own session files (`~/.codex/sessions`), so the Codex line also reflects your own Codex chats.
   Baton reads only the usage lines near the end of the newest few files, and never a login file.
+  Grok doesn't save its usage, so if you use Grok, baton asks the `grok` program each time.
 - **How old it is.** Each line says when the number was reported. If a window has reset since,
   the old number no longer applies, so it shows `unknown` with what it last was. With no report
   at all, it shows `unknown`. Baton never fills in a number itself.
@@ -523,8 +525,13 @@ the lock goes with it, and the next run stops a Grok worker that was left behind
 | Too many requests | Waits 60 seconds and carries on, up to three times. Still blocked: hands over, or stops if nothing is left. It's never recorded as a used-up plan. |
 | Out of usage or credits | Hands over at once, or stops if nothing is left. `baton usage` and the dashboard show it until a Grok worker finishes a turn again. |
 
-**Grok can't report its plan usage.** `baton usage` and the dashboard say `unknown`; run `/usage` inside `grok` to
-see it. Balancing never guesses, so work is never shifted onto Grok, and a route that starts on Grok always starts there.
+**Its plan usage is one weekly number.** Grok doesn't save it, so `baton usage` and `baton dashboard` start
+`grok agent --no-leader stdio` for a moment and ask what its own `/usage` screen asks (`_x.ai/billing`), with Grok's own
+login. That uses the network, but it has no prompt and asks no model. Grok's docs don't mention this call, so an
+update could break it. When Grok doesn't answer within 15 seconds, or not with a weekly number, baton shows the last
+number it gave, how old it is and why there's no newer one. With none, it says `unknown`; run `/usage` inside `grok`
+to see it. Balancing doesn't use Grok's number, so work is never shifted onto Grok, and a route that starts on Grok
+always starts there.
 
 ## Config
 
@@ -686,6 +693,8 @@ project whose `.claude/settings.json` allowed it: Grok named the rule, and git n
 - **Waiting out "too many requests".** The message is real, but no run has yet waited 60 seconds and carried on.
 - **Grok's limits on a paid plan.** Every limit message seen so far came from a login that Grok treated as free. A paid plan
   may word them differently.
+- **Grok's weekly number next to its own `/usage` screen.** Baton has read it from a real Grok, on one Mac and one plan
+  (SuperGrok Lite), but nobody has compared the two by eye.
 - **The one-at-a-time lock and clean-up after a crash** with real Grok workers. Both are tested with pretend ones.
 - **The other deny rules.** Only plain `git push` has been tried for real. The rest of the never-run list, and denied
   commands inside a longer one (`git status && git push`), rest on Grok's docs.

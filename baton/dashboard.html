@@ -255,11 +255,11 @@ tr:last-child td { border-bottom: 0; }
   function planCard(p) {
     var card = h("div", { class: "card" }, h("h3", { text: p.name }));
     var t = D.thresholds;
-    if (p.tool === "grok") {  // it has no numbers to give, now or later, so one bar says so
+    if (p.tool === "grok" && !p.report) {  // it has never given a number, so one bar says so
       card.appendChild(h("div", { class: "window" },
         h("div", { class: "window-head" }, h("span", { text: "plan usage" }), h("b", { text: "unknown" })),
         h("div", { class: "meter unknown", role: "img", "aria-label": "plan usage: unknown" }),
-        h("div", { class: "note", text: p.why + ". Run /usage inside grok to see it." })));
+        h("div", { class: "note", text: "No number yet: " + p.why + ". Run /usage inside grok to see it." })));
       card.appendChild(h("div", { class: "note plan-foot" },
         p.hit ? h("div", { class: "flag out", text: "Hit its usage limit " + when(p.hit.at) + "." }) : "No limit hit in a baton run since it last worked."));
       return card;
@@ -267,6 +267,7 @@ tr:last-child td { border-bottom: 0; }
     WINDOWS.forEach(function (w) {
       var key = w[0], label = w[1];
       var got = p.report && p.report.windows[key];
+      if (p.tool === "grok" && !got) return;  // Grok has no 5-hour window
       var box = h("div", { class: "window" });
       if (!got || got[1] <= NOW) {
         // A window that reset has room again, but the tool hasn't said how much of it is used since.
@@ -306,7 +307,8 @@ tr:last-child td { border-bottom: 0; }
     });
     card.appendChild(h("div", { class: "note plan-foot" },
       p.hit ? h("div", { class: "flag out", text: "Hit its usage limit " + when(p.hit.at) + (p.hit.resets ? " (resets " + p.hit.resets + ")" : "") + "." }) : null,
-      p.report ? "Reported " + ago(p.report.at) + " in " + p.report.where + "." : "No report yet."));
+      p.report ? "Reported " + ago(p.report.at) + " in " + p.report.where + "." +
+        (p.tool === "grok" && p.why ? " No newer number: " + p.why + "." : "") : "No report yet."));
     return card;
   }
   function renderPlans() {

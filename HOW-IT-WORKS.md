@@ -158,13 +158,13 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/finding.py` | How many searches and files a run needed before its first edit, for `baton show` and `baton stats`. |
 | `baton/areas.py` | Areas: which part of the project a task is about, the worker's "where to look" section, and files earlier runs changed there. |
 | `baton/balance.py` | Balancing: whether a run starts on the first choice or the backup, from the plans' reported usage. |
-| `baton/tools.py` | Finding `claude`, `codex` and `grok`, the clean environment, the exact commands, the sorter's one-shot call, the usage check. |
+| `baton/tools.py` | Finding `claude`, `codex` and `grok`, the clean environment, the exact commands, the sorter's one-shot call, the usage check, asking Grok for its plan usage. |
 | `baton/workers.py` | One attempt: start the worker, read each tool's events into the same few facts, judge how it ended. |
 | `baton/engine.py` | What happens after each attempt: switch, retry, move up, stop. The short report. |
 | `baton/prompts.py` | Everything baton tells workers. |
 | `baton/runs.py` | Run folders, `state.json`, `handoff.md`, the limits log, the usage-check log, and Grok's lock and temp-folder note. |
 | `baton/overview.py` | `status` and `stats`, and finding a run by id. |
-| `baton/usage.py` | `baton usage`: plan usage as each tool reported it, runs in the period, the last 10 runs. |
+| `baton/usage.py` | `baton usage`: plan usage as each tool reported it (Grok's last answer is kept in `~/.baton/grok-usage.json`), runs in the period, the last 10 runs. |
 | `baton/proof.py` | `baton show`: one run's models asked for and reported, sessions, files, tests and handoffs. |
 | `baton/dashboard.py`, `baton/dashboard.html` | `baton dashboard`: the same data as `baton usage` and `baton show` in one page, saved as `~/.baton/dashboard.html` (600). |
 | `baton/limits.json`, `limits.py` | The usage-limit wording for each tool, Grok's "too many requests" wording, and the code that matches them. |

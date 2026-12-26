@@ -2,6 +2,7 @@
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 import unittest
@@ -419,13 +420,75 @@ class Third(GrokTest):
 
 
 class Views(GrokTest):
-    """Usage, balancing and the dashboard: Grok's usage is always unknown, and only a real limit is shown."""
+    """Usage, balancing and the dashboard: Grok's own weekly number, or unknown and why; never used to balance."""
 
-    def usage_line(self):
-        return next((x for x in self.baton("usage")[1].splitlines() if x.startswith("  grok ") and "/usage" in x), None)
+    def usage_line(self):  # the runs table further down has a grok line too
+        plans = self.baton("usage")[1].split("Runs in the last")[0]
+        return next((x for x in plans.splitlines() if x.startswith("  grok ")), None)
+
+    def card(self, build=False):
+        """The dashboard's data for Grok, built by the real command or read from what's saved."""
+        env = dict(self.env(), PATH="/usr/bin:/bin")
+        code = ("import json, sys; from baton import config, dashboard; from pathlib import Path; p = Path(sys.argv[1]); "
+                "c = config.load(p); print(json.dumps(dashboard.collect(p, c)['plans']))")
+        if build:
+            opener = ("import sys; from baton import config, dashboard; from pathlib import Path; p = Path(sys.argv[1]); "
+                      "dashboard.build(p, config.load(p))")
+            subprocess.run([sys.executable, "-c", opener, str(self.project)], cwd=ROOT, env=env, check=True, timeout=60)
+        p = subprocess.run([sys.executable, "-c", code, str(self.project)], cwd=ROOT, env=env, check=True,
+                           capture_output=True, text=True, timeout=60)
+        return {x["tool"]: x for x in json.loads(p.stdout)}
+
+    def test_the_weekly_number_grok_gives(self):
+        self.scenario(grok_usage=[{"do": "ok", "week": [19.0, 3 * 86400]}])
+        line = self.usage_line()
+        self.assertRegex(line, r"^  grok   weekly: 81% left \(19% used\), resets .* · reported just now in Grok's billing data$")
+        call, = self.calls("grok_usage")
+        self.assertEqual(call["argv"], ["agent", "--no-leader", "stdio"])
+        self.assertEqual((call["api_keys_seen"], call["grok_keys_seen"]), ([], []))
+        self.assertNotEqual(call["cwd"], str(self.project))
+        self.assertEqual(self.calls("grok"), [])  # no worker, no prompt
+        self.assertEqual((self.home / "grok-usage.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual([p.name for p in self.home.glob("grok-usage*")], ["grok-usage.json"])
+
+    def test_the_last_number_stays_when_grok_cant_say(self):
+        self.scenario(grok_usage=[{"do": "ok", "week": [19, 3 * 86400]}, "signed_out"])
+        self.usage_line()
+        line = self.usage_line()
+        self.assertIn("81% left (19% used)", line)
+        self.assertIn("no newer number: Grok said: Authentication required", line)
+
+    def test_a_week_that_ended_is_unknown(self):
+        self.scenario(grok_usage=[{"do": "ok", "week": [90, -60]}])
+        self.assertIn("weekly: unknown (it was 90% used, but that window reset at", self.usage_line())
+
+    def test_anything_else_is_unknown_with_the_reason(self):
+        no_number = "Grok's answer had no weekly number in it"
+        for step, why in (("signed_out", "Grok said: Authentication required"), ("ok", "Grok said: Method not found"),
+                          ("quits", None), ({"do": "ok", "week": [None, 900]}, no_number),
+                          ({"do": "ok", "week": [5, 900], "period": "USAGE_PERIOD_TYPE_MONTHLY"}, no_number)):
+            with self.subTest(step=step):
+                (self.fake / "calls.jsonl").unlink(missing_ok=True)
+                self.scenario(grok_usage=[step])
+                line = self.usage_line()
+                self.assertTrue(line.startswith("  grok   unknown: " + (why or "")), line)
+                self.assertNotIn("%", line)
+        (self.home / "grok-usage.json").write_text("{half a fi")
+        self.assertIn("unknown", self.usage_line())
+
+    def test_a_grok_that_hangs_is_stopped(self):
+        from unittest import mock
+        from baton import tools
+        self.scenario(grok_usage=["hangs"])
+        with mock.patch.dict(os.environ, self.env()):
+            started = time.time()
+            self.assertEqual(tools.grok_usage(timeout=2), (None, "no answer within 2s"))
+            self.assertLess(time.time() - started, 20)
+        with mock.patch.dict(os.environ, BATON_GROK=str(self.tmp / "gone")):
+            self.assertIn("isn't a program it can run", tools.grok_usage()[1])
 
     def test_a_limit_is_marked_until_grok_works_again(self):
-        self.assertIn("unknown: Grok can't report its plan usage", self.usage_line())
+        self.assertIn("unknown: Grok said: Method not found (run /usage inside grok to see it)", self.usage_line())
         self.go("limit")
         self.assertIn("hit its usage limit", self.usage_line())
         self.go("error")  # not a success, so the mark stays
@@ -441,34 +504,32 @@ class Views(GrokTest):
     def test_grok_is_left_out_for_people_who_dont_use_it(self):
         self.route({"use_for": "x", "first": "sonnet low", "backup": "gpt-6.2-sol low", "cost": 2})
         self.assertIsNone(self.usage_line())
+        self.assertEqual(self.calls("grok_usage"), [])
         self.assertNotIn("grok", self.baton("run", "x", "--route", "small", "--dry-run")[1].lower())
 
     def test_balancing_never_guesses(self):
         self.route(dict(ON_GROK, balance="yes"))
         self.go("limit")
         code, out = self.go("ok", claude=["ok"])
-        self.assertIn("balance: Grok's usage is unknown (Grok can't report its plan usage), so starting on grok-4.7 medium (grok)", out)
+        self.assertIn("balance: Grok's usage is unknown (balancing doesn't use Grok's number), so starting on grok-4.7 medium (grok)", out)
         self.assertEqual(self.outcomes(), [("grok", "done")])
         self.route({"use_for": "x", "first": "sonnet low", "backup": "grok-4.7 medium", "cost": 2, "balance": "yes"})
         busy = {"do": "ok", "usage": {"five_hour": [95, 9000], "seven_day": [20, 300000]}}
         self.scenario(claude=[busy], check=[busy], grok=["ok"])
         self.baton("run", "x", "--route", "small")
         out = self.baton("run", "y", "--route", "small")[1]
-        self.assertIn("5-hour is 95% used, but Grok's usage is unknown (Grok can't report its plan usage), so starting on sonnet low", out)
+        self.assertIn("5-hour is 95% used, but Grok's usage is unknown (balancing doesn't use Grok's number), so starting on sonnet low", out)
 
     def test_dashboard_card(self):
-        from baton import dashboard
         self.go("limit")
-        seen = {}
-        os.environ.update(BATON_HOME=str(self.home), CODEX_HOME=str(self.tmp / "none"))
-        try:
-            from baton import config
-            seen = {p["tool"]: p for p in dashboard.collect(self.project, config.load(self.project))["plans"]}
-        finally:
-            del os.environ["BATON_HOME"], os.environ["CODEX_HOME"]
+        seen = self.card()
         self.assertEqual(list(seen), ["claude", "codex", "grok"])
-        self.assertEqual((seen["grok"]["report"], seen["grok"]["why"]), (None, "Grok can't report its plan usage"))
+        self.assertEqual((seen["grok"]["report"], seen["grok"]["why"]), (None, "no report yet"))
         self.assertTrue(seen["grok"]["hit"])
+        self.scenario(grok_usage=[{"do": "ok", "week": [72, 3 * 86400]}])
+        grok = self.card(build=True)["grok"]
+        used, _, color = grok["report"]["windows"]["seven_day"]
+        self.assertEqual((used, color, list(grok["report"]["windows"]), grok["why"]), (72, "orange", ["seven_day"], None))
 
     def test_show_names_what_grok_reported(self):
         self.go({"do": "ok", "ran_as": "grok-4.7-mini"})

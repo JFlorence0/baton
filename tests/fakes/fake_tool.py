@@ -28,6 +28,11 @@ Baton's usage check (a claude call with stream-json and no tools) takes its step
 list instead, and is logged as tool "check": "ok" answers OK (with "usage" to report plan usage),
 "limit" and "error" fail.
 
+Baton asking for Grok's plan usage (`grok agent --no-leader stdio`) takes its steps from the "grok_usage" list,
+and is logged as tool "grok_usage": {"do": "ok", "week": [percent used, seconds until it resets]}, with "period" for
+another kind of period and null for no percent; "signed_out" and "ok" without "week" are refused, "hangs" never
+answers, "quits" ends at once.
+
 Behaviours
   ok               edit a file, run a passing test, write the handoff note, finish with CHECKS: pass
   checks_fail      the same, but the test fails and it reports CHECKS: fail
@@ -66,6 +71,7 @@ import re
 import sys
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 API_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY")
@@ -81,6 +87,8 @@ GROK_KEYS = ("XAI_API_KEY", "GROK_CODE_XAI_API_KEY", "GROK_AUTH", "GROK_DEPLOYME
 
 def main(tool):
     argv = sys.argv[1:]
+    if tool == "grok" and argv[:1] == ["agent"]:
+        return grok_usage(argv)
     prompt = sys.stdin.read()
     check = tool == "claude" and "--tools" in argv and value_after(argv, "--output-format") == "stream-json"
     step = next_behaviour("check" if check else tool, argv, prompt)
@@ -91,6 +99,36 @@ def main(tool):
     if tool == "grok":
         return alone(lambda: act(tool, step, behaviour, out, prompt, check))
     return act(tool, step, behaviour, out, prompt, check)
+
+
+def grok_usage(argv):
+    """Grok's agent mode, as far as baton uses it: JSON-RPC lines, in the shapes the real one gave."""
+    step = next_behaviour("grok_usage", argv, "")
+    step = step if isinstance(step, dict) else {"do": step}
+    if step["do"] == "quits":
+        return 1
+    greeted = False
+    for line in sys.stdin:
+        call = json.loads(line)
+        reply = {"jsonrpc": "2.0", "id": call["id"]}
+        if call["method"] == "initialize":
+            greeted = True
+            emit(dict(reply, result={"protocolVersion": 1, "agentCapabilities": {}, "authMethods": []}))
+            emit({"jsonrpc": "2.0", "method": "_x.ai/mcp/servers_updated", "params": {"mcpServers": []}})
+        elif step["do"] == "hangs":
+            time.sleep(60)
+        elif step["do"] == "signed_out":
+            emit(dict(reply, error={"code": -32000, "message": "Authentication required"}))
+        elif call["method"] == "_x.ai/billing" and greeted and "week" in step:
+            used, left = step["week"]
+            end = datetime.fromtimestamp(time.time() + left, timezone.utc).isoformat(timespec="milliseconds")
+            config = {"currentPeriod": {"type": step.get("period", "USAGE_PERIOD_TYPE_WEEKLY"), "end": end}}
+            if used is not None:
+                config["creditUsagePercent"] = used
+            emit(dict(reply, result={"config": config, "subscription_tier": "SuperGrok Lite"}))
+        else:
+            emit(dict(reply, error={"code": -32601, "message": "Method not found"}))
+    return 0
 
 
 def alone(work):

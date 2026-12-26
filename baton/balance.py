@@ -98,7 +98,7 @@ def reading(tool, cfg, project, now, d):
     """This tool's numbers that still apply now, refreshing Claude's first if they're old.
     Saves what was read in d['numbers'] and returns it, or None when baton has no number."""
     if tool == "grok":
-        d["numbers"][tool] = {"why": usage.GROK_UNKNOWN}
+        d["numbers"][tool] = {"why": usage.GROK_UNBALANCED}
         return None
     b = cfg["balance"]
     report = usage.claude_report(runs.all_runs()) if tool == "claude" else usage.codex_report()

@@ -1,10 +1,11 @@
-"""Plan usage left, exactly as each tool last reported it. Nothing here estimates, logs in or uses the network.
+"""Plan usage left, exactly as each tool last reported it. Nothing here estimates or logs in.
 
 Claude Code reports usage in its stream events (`rate_limit_event`, under `unifiedWindows`), so the
 only Claude numbers are the ones its workers printed during baton runs. Codex writes `rate_limits`
 into its own session files (~/.codex/sessions/**/rollout-*.jsonl); baton reads only those lines,
-from the end of the newest few files, and never Codex's login file. Grok can't report its plan usage, so
-baton only knows when a run hit its limit, and that a later Grok run that finished means it has room again.
+from the end of the newest few files, and never Codex's login file. Grok writes its usage
+nowhere, so `refresh_grok` asks the grok program each time `baton usage` or `baton dashboard` runs, and saves the
+answer in ~/.baton/grok-usage.json. That's the only thing here that uses the network, and it asks no model.
 """
 import glob
 import json
@@ -12,12 +13,12 @@ import os
 import time
 from datetime import datetime
 
-from . import runs
+from . import runs, tools
 from .overview import ago, short, status_of
 
 WINDOWS = (("five_hour", "5-hour"), ("seven_day", "weekly"))
 CODEX_WINDOWS = {300: "five_hour", 10080: "seven_day"}  # Codex names windows by their length in minutes
-GROK_UNKNOWN = "Grok can't report its plan usage"
+GROK_UNBALANCED = "balancing doesn't use Grok's number"
 NEWEST_FILES = 5
 TAIL_BYTES = 4 * 1024 * 1024
 
@@ -58,6 +59,54 @@ def codex_report():
         if found and (best is None or (bool(found["windows"]), found["at"]) > (bool(best["windows"]), best["at"])):
             best = found
     return best
+
+
+def refresh_grok(all_runs, cfg):
+    """Ask Grok for its plan usage and save it, if Grok is used here. When it can't say, the last number it gave
+    stays, with why there's no newer one."""
+    if not shows_grok(all_runs, cfg):
+        return
+    answer, why = tools.grok_usage()
+    windows = _grok_windows(answer)
+    if not why and not windows:
+        why = "Grok's answer had no weekly number in it"
+    saved = {"report": {"at": time.time(), "windows": windows} if windows else grok_report()[0], "why": why}
+    path = runs.home() / "grok-usage.json"
+    fresh = path.with_name(f"{path.name}.{os.getpid()}")  # swapped in whole, so another baton never reads half of it
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fresh.write_text(json.dumps(saved))
+        os.replace(fresh, path)
+    except OSError:
+        pass  # ~/.baton can't be written from here (a sandbox): the last saved number shows, with its age
+
+
+def grok_report():
+    """(the last usage Grok gave, or None; why the latest try got none, or None). Only reads what's saved."""
+    try:
+        saved = json.loads((runs.home() / "grok-usage.json").read_text())
+        report = saved["report"]
+        if report:
+            used, resets = report["windows"]["seven_day"]
+            if not (_number(report["at"]) and _number(used) and _number(resets)):
+                raise ValueError("not numbers")
+            report = {"at": report["at"], "where": "Grok's billing data", "windows": {"seven_day": (used, resets)}}
+        return report or None, saved["why"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, "no report yet"
+
+
+def _grok_windows(answer):
+    """The weekly window in Grok's answer, or {}. A missing percent isn't taken for 0, nor another period for a week."""
+    try:
+        config = answer["config"]
+        period = config["currentPeriod"]
+        used = config["creditUsagePercent"]
+        if period["type"] != "USAGE_PERIOD_TYPE_WEEKLY" or not _number(used):
+            return {}
+        return {"seven_day": (used, datetime.fromisoformat(period["end"].replace("Z", "+00:00")).timestamp())}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {}
 
 
 def limit_hit(tool, report, now):
@@ -121,17 +170,27 @@ def _last_rate_limits(path):
 
 
 def lines(all_runs, now=None, cfg=None):
-    """Two lines, one per tool, and one for Grok if it's used. A window whose reset time has passed is unknown: the old number no longer applies."""
+    """A line per tool, with Grok's only if it's used. A window whose reset time has passed is unknown: the old number no longer applies."""
     now = now or time.time()
     out = []
-    for tool, report in (("claude", claude_report(all_runs)), ("codex", codex_report())):
-        hit = limit_hit(tool, report, now)
+    reports = [("claude", claude_report(all_runs)), ("codex", codex_report())]
+    grok_why = None
+    if shows_grok(all_runs, cfg):
+        grok, grok_why = grok_report()
+        reports.append(("grok", grok))
+    for tool, report in reports:
+        hit = grok_limit_hit(all_runs, now) if tool == "grok" else limit_hit(tool, report, now)
         hit = f" · hit its usage limit {_when(hit['at'])}" + (f" (resets {hit['resets']})" if hit["resets"] else "") if hit else ""
+        if tool == "grok" and not report:
+            out.append(f"  {tool:7}unknown: {grok_why} (run /usage inside grok to see it)" + hit)
+            continue
         if not report:
             out.append(f"  {tool:7}unknown: no report yet" + (" (Claude reports it only while baton runs it)" if tool == "claude" else "") + hit)
             continue
         parts = []
         for name, label in WINDOWS:
+            if tool == "grok" and name not in report["windows"]:
+                continue  # Grok has no 5-hour window
             if name not in report["windows"]:
                 parts.append(f"{label}: unknown")
                 continue
@@ -141,11 +200,8 @@ def lines(all_runs, now=None, cfg=None):
             else:
                 parts.append(f"{label}: {max(0, 100 - used):.0f}% left ({used:.0f}% used)"
                              + (", LIMIT HIT" if round(used) >= 100 else "") + f", resets {_when(resets)}")
-        out.append(f"  {tool:7}" + " · ".join(parts) + f" · reported {ago(now - report['at'])} in {report['where']}" + hit)
-    if shows_grok(all_runs, cfg):
-        hit = grok_limit_hit(all_runs, now)
-        out.append(f"  {'grok':7}unknown: {GROK_UNKNOWN} (run /usage inside grok to see it)"
-                   + (f" · hit its usage limit {_when(hit['at'])}" if hit else ""))
+        out.append(f"  {tool:7}" + " · ".join(parts) + f" · reported {ago(now - report['at'])} in {report['where']}"
+                   + (f" · no newer number: {grok_why}" if tool == "grok" and grok_why else "") + hit)
     return out
 
 
@@ -169,9 +225,10 @@ FAILED = ("error", "not_finished", "checks_failed", "out_of_plans", "limit_stopp
 
 
 def view(project, everywhere=False, days=7, now=None, cfg=None):
-    """`baton usage`: plan usage left, the runs in the period, and the last 10 runs. Read-only."""
-    now = now or time.time()
+    """`baton usage`: plan usage left, the runs in the period, and the last 10 runs. Changes no run."""
     every = runs.all_runs()
+    refresh_grok(every, cfg)
+    now = now or time.time()
     scope = [r for r in every if everywhere or r.state["project"] == str(project)]
     where = "all projects" if everywhere else "this project"
     out = ["Plan usage left, as each tool last reported it (baton never estimates):"] + lines(every, now, cfg)

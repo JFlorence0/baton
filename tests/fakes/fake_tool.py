@@ -28,6 +28,10 @@ Baton's usage check (a claude call with stream-json and no tools) takes its step
 list instead, and is logged as tool "check": "ok" answers OK (with "usage" to report plan usage),
 "limit" and "error" fail.
 
+A reply in `baton app`'s chat (its only tools are reader.py's) takes its steps from the "chat" list, whichever tool it
+asks. A step is the reply's text, or {"do": "says", "text": ...}, "limit" or "error", as above, "lost": the saved
+conversation is gone, "hangs" ("reads": [["read_file", {"path": ...}]] looks at files first), or "acts": it runs a command, which baton should never let happen.
+
 Baton asking for Grok's plan usage (`grok agent --no-leader stdio`) takes its steps from the "grok_usage" list,
 and is logged as tool "grok_usage": {"do": "ok", "week": [percent used, seconds until it resets]}, with "period" for
 another kind of period and null for no percent; "signed_out" and "ok" without "week" are refused, "hangs" never
@@ -48,6 +52,8 @@ Behaviours
   needs_decision   stop with NEEDS_DECISION and two options
   permission       finish, but report a command it wasn't allowed to run
   slow             like ok, but takes a second (for parallel runs)
+  hangs            edit a file, write the handoff note, start a helper process, then do nothing for a minute. Their
+                   numbers go in FAKE_DIR/hanging. "stubborn": true ignores a polite request to end
   too_many         (grok) told "too many requests" before it starts on the work
   too_many_midway  (grok) the same, after an edit and a handoff note
   refused          (grok) an edit, then a command it may not run: that cancels the turn, exit code 0
@@ -68,6 +74,8 @@ import hashlib
 import json
 import os
 import re
+import signal
+import subprocess
 import sys
 import time
 import uuid
@@ -91,6 +99,8 @@ def main(tool):
         return grok_usage(argv)
     prompt = sys.stdin.read()
     check = tool == "claude" and "--tools" in argv and value_after(argv, "--output-format") == "stream-json"
+    if any("mcp__project__" in a or "mcp_servers.project" in a for a in argv):
+        return chat(tool, argv, prompt)
     step = next_behaviour("check" if check else tool, argv, prompt)
     step = step if isinstance(step, dict) else {"do": step}
     behaviour = step["do"]
@@ -99,6 +109,30 @@ def main(tool):
     if tool == "grok":
         return alone(lambda: act(tool, step, behaviour, out, prompt, check))
     return act(tool, step, behaviour, out, prompt, check)
+
+
+def chat(tool, argv, prompt):
+    step = next_behaviour("chat", argv, prompt)
+    step = step if isinstance(step, dict) else {"do": step} if step in ("limit", "error", "lost", "hangs", "acts") else {"do": "says", "text": step}
+    out = {"claude": Claude, "codex": Codex}[tool](argv, prompt)
+    out.step = step
+    if step["do"] == "lost" and ("--resume" in argv or "resume" in argv):
+        print("No conversation found with session ID: x" if tool == "claude" else "Error: thread/resume failed: no rollout found for thread id x", file=sys.stderr)
+        return 1
+    out.start()
+    for name, given in step.get("reads", []):  # what it asks reader.py for, in the shapes real calls gave
+        out.reads(name, given)
+        time.sleep(step.get("each", 0))
+    time.sleep(step.get("seconds", 0))
+    if step["do"] == "hangs":
+        Path(os.environ["FAKE_DIR"], "answering").write_text(str(os.getpid()))
+        time.sleep(60)
+    if step["do"] == "acts":
+        out.command("touch ran.txt", 0, "")
+        time.sleep(20)
+    if step["do"] in ("limit", "error"):
+        return out.fail(out.LIMIT if step["do"] == "limit" else "Error: chat crashed")
+    return out.finish(step.get("text", "OK."))
 
 
 def grok_usage(argv):
@@ -188,6 +222,12 @@ def act(tool, step, behaviour, out, prompt, check):
     db = step.get("db")
     if db and not step.get("db_last"):
         database_test(out, db)
+    if behaviour == "hangs":
+        if step.get("stubborn"):
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        helper = subprocess.Popen(["sleep", "60"])
+        Path(os.environ["FAKE_DIR"], "hanging").write_text(f"{os.getpid()} {helper.pid}")
+        time.sleep(60)
     if behaviour == "limit_midway":
         return out.fail(out.LIMIT)
     if behaviour == "too_many_midway":
@@ -337,6 +377,9 @@ class Claude:
               "usage": {"input_tokens": 100, "output_tokens": 0}})
         return 1
 
+    def reads(self, name, given):
+        self._tool("mcp__project__" + name, given, "1\tsoup", False)
+
     def answer(self, text):
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": text,
                           "session_id": self.session}))
@@ -459,6 +502,11 @@ class Codex:
     def command(self, cmd, code, output):
         emit({"type": "item.completed", "item": {"id": "item_2", "type": "command_execution", "command": cmd,
                                                   "aggregated_output": output, "exit_code": code, "status": "completed"}})
+
+    def reads(self, name, given):
+        item = {"id": "item_4", "type": "mcp_tool_call", "server": "project", "tool": name, "arguments": given, "result": None, "error": None}
+        emit({"type": "item.started", "item": dict(item, status="in_progress")})
+        emit({"type": "item.completed", "item": dict(item, status="completed", result={"content": [{"type": "text", "text": "1\tsoup"}]})})
 
     def finish(self, text, denials=()):
         emit({"type": "item.completed", "item": {"id": "item_3", "type": "agent_message", "text": text}})

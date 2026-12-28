@@ -6,6 +6,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -109,6 +110,36 @@ def worker_command(plan, project, run_dir, cfg, session=None):
                 session, "-"]
     return [binary("codex"), "exec", *common, "--sandbox", "workspace-write",
             "--cd", str(project), "--add-dir", str(run_dir), "--color", "never", "-"]
+
+
+# Everything Codex could act with, off for the chat. A name Codex doesn't know stops it, which beats guessing.
+CHAT_OFF = ("shell_tool", "unified_exec", "apps", "plugins", "view_image", "image_generation", "multi_agent", "multi_agent_v2",
+            "browser_use", "browser_use_external", "computer_use", "in_app_browser", "hooks", "goals", "tool_suggest",
+            "sleep_tool", "shell_snapshot", "skill_mcp_dependency_install", "workspace_dependencies", "memories", "remote_plugin")
+READER = Path(__file__).with_name("reader.py")
+READER_TOOLS = ("list_files", "read_file", "search")
+
+
+def chat_command(plan, project, instructions, session=None):
+    """The command for one reply in `baton app`. The message goes in on stdin. It has no tools of its own: only
+    reader.py, which reads files in this one project. Your settings, skills, hooks and connectors stay out."""
+    reads = [sys.executable, "-I", str(READER), str(project)]
+    if plan["tool"] == "claude":
+        server = {"mcpServers": {"project": {"command": reads[0], "args": reads[1:]}}}
+        return [binary("claude"), "-p", "--output-format", "stream-json", "--verbose", "--model", plan["model"], "--effort", plan["effort"],
+                "--tools", "", "--allowedTools", *(f"mcp__project__{t}" for t in READER_TOOLS),
+                "--strict-mcp-config", "--mcp-config", json.dumps(server), "--permission-mode", "dontAsk", "--permission-prompts", "none",
+                "--setting-sources", "", "--disable-slash-commands", "--system-prompt", instructions, *(["--resume", session] if session else [])]
+
+    def toml(value):  # TOML reads JSON's strings and lists, as long as no character is written as a pair of codes
+        return json.dumps(value, ensure_ascii=False)
+    server = f'{{command={toml(reads[0])},args={toml(reads[1:])},default_tools_approval_mode="approve"}}'
+    settings = ['approval_policy="never"', 'sandbox_mode="read-only"', "skills.include_instructions=false", "include_permissions_instructions=false",
+                "include_apps_instructions=false", f"developer_instructions={toml(instructions)}", f"mcp_servers.project={server}"]
+    return [binary("codex"), "exec", *(["resume"] if session else ["--sandbox", "read-only", "--no-subagents", "--color", "never"]),
+            "--json", "--model", plan["model"], "--effort", plan["effort"], "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+            "--web-search", "disabled", *(x for name in CHAT_OFF for x in ("--disable", name)), *(x for s in settings for x in ("-c", s)),
+            *([session] if session else []), "-"]
 
 
 def ask(plan, prompt, cfg, timeout=180):

@@ -24,6 +24,8 @@
   "areas": {},
 
   "sorter": {"first": "gpt-6-luna low", "backup": "haiku low"},
+  "_chat_how": "The models you talk to in `baton app`. When the first hits its limit, the backup carries on from the saved conversation. Claude or Codex only.",
+  "chat": {"first": "sonnet medium", "backup": "gpt-6.2-sol medium"},
   "sensitive_words": ["sync", "auth", "login", "log in", "sign in", "password", "token", "oauth", "payment", "billing", "subscription", "checkout", "stripe", "refund", "invoice"],
   "sensitive_route": "hard",
   "default_route": "small",

@@ -39,7 +39,7 @@ worker's first turn bigger, not smaller: 40,670 tokens against 34,718. A coding 
 use for artifacts, so `claude_denied_tools` blocks those three as well, which brought the same
 run down to 27,379. A project with its own `claude_denied_tools` should list them too.
 
-Python 3 standard library only, about 3,455 lines, plus one HTML page for the dashboard.
+Python 3 standard library only, about 5,200 lines, plus one HTML page for `baton app` and one for the dashboard.
 
 ## What you need
 
@@ -85,6 +85,9 @@ Everything baton saves goes in `~/.baton/`, never in your project:
 - Each run also keeps the plan-usage report Claude Code printed, if any, for `baton usage`.
 - `runs/<id>/answer.md`: a worker's answer, when the run changed no files and the answer is
   longer than the 60 lines the report shows.
+- `chats/<id>.json`: each chat in `baton app`, with its jobs' reports. `app/`: the app's settings, and the last
+  plan usage Claude reported in a chat. Claude Code and Codex also keep the chat's sessions in their own folders,
+  like any other session.
 - `dashboard.html`: the page `baton dashboard` last built. It holds the tasks, answers and proof
   of the last 30 days' runs, so it is private like the rest (600).
 
@@ -128,6 +131,7 @@ work to baton and answers quick questions itself. If a chat dies, open the other
 |---|---|
 | `baton run "<task>" [--route NAME] [--plan FILE] [--area NAME] [--dry-run] [--no-balance] [--background] [--reviewed]` | Route and run a task. `-` as the task reads it from stdin. `--plan` gives the worker a spec or plan to follow. `--area` names the part of the project it's about (see [Areas](#areas)). `--no-balance` starts on the first choice whatever the plans' usage. `--reviewed` runs a task baton refused, for that one run, once you've checked it only mentions the action (see [Refusals](#refusals)). |
 | `baton continue [RUN] ["answer"] [--switch] [--background]` | Resume the latest unfinished run here (or RUN). Give an answer if it is waiting for a decision; `-` reads it from stdin. RUN is a full run id or its first 6 or more characters, from this project; anything else is taken as your answer. `--switch` hands it to the route's other choice, or to the next one when it has three. |
+| `baton stop [RUN]` | Stop a running run and its worker, and save it so `baton continue` picks it up where it left off. Without RUN it stops the one running here. It only ever stops processes baton started. |
 | `baton wait [RUN]` | Wait for a `--background` run (up to 9 minutes per call) and print its report. |
 | `baton status [--all]` | Recent runs in this project. |
 | `baton stats [--all]` | Runs, tokens, limits hit, backups used and moves up, per route and tool, and how much workers look around before their first edit, with and without an area. |
@@ -135,6 +139,7 @@ work to baton and answers quick questions itself. If a chat dies, open the other
 | `baton show RUN` | The evidence for one run: the balancing decision and its numbers, models asked for and reported, searches and files read before the first edit, sessions, files, tests, handoffs. Read-only. |
 | `baton dismiss RUN... [--undo]` | Take runs off the dashboard's "Needs you" box and the "waiting for you" reminder in `baton status`, for one that a later run finished, say. They stay in the history with their real status, and `baton show` and the dashboard say they were dismissed. RUN is a full run id or its first 6 or more characters. A run that is running or finished normally can't be dismissed, and one bad id dismisses none. A plain `baton continue` skips dismissed runs; `baton continue RUN` still works and clears the dismissal. `--undo` brings runs back. |
 | `baton areas` | Your project's map: each area's files, entries that no longer exist, and files earlier runs changed. Read-only. |
+| `baton app` | A page on your own computer to chat, start jobs and watch them live. See [The app](#the-app). |
 | `baton dashboard` | One page with the same numbers as `baton usage` and every run's `baton show`, saved as `~/.baton/dashboard.html` and opened in your browser. Read-only. |
 
 ## Check that it's working
@@ -220,6 +225,44 @@ the same session in Claude Code's `--resume` list or in Codex's session files.
 
 These commands show what ran and what the tools reported. They don't measure money or usage
 saved, and baton makes no claim about either.
+
+## The app
+
+```sh
+baton app
+```
+
+opens a page in your browser where you chat about a project, start jobs and watch them, instead of waiting in an
+editor. Ctrl-C closes it. Jobs carry on without it, and the next `baton app` shows everything as it is by then.
+
+- **Projects.** One at a time, picked at the top and remembered. "Add folder" takes any folder with a `.baton.json`.
+  A small count says when a job in another project needs you.
+- **The chat** runs on your plans, like the workers: `chat` in the config, `sonnet medium` first and `gpt-6.2-sol medium`
+  as backup. When the first hits its limit, the backup carries on from the saved conversation, until the
+  time Claude gave for its reset, or for 5 hours. The chat can read the project's files. It has no tool that
+  changes files, runs commands or goes online, and it doesn't load your skills, hooks or connectors.
+- **While it answers**, you see each file it reads and each search it makes. The answer itself arrives in one piece.
+- **Starting a job.** The chat writes a request, and baton starts it as an ordinary background run, with every refusal,
+  route and limit. The chat can't pick the route. Several jobs start together only if they touch different parts of the project.
+  Otherwise the first one starts, and the next waits for your click. "Send straight to baton" skips the chat model.
+- **Refusals.** Only you can override one, with the button under it. The chat has no way to.
+- **Reports.** When a job finishes, stops or needs you, its report is put in the chat that started it, without asking a
+  model. The chat reads it with your next message.
+- **A job's card** in the chat shows its model, why baton picked its route, and why the model changed, if it did.
+- **A job's page** shows that too, with the plan usage balancing went by, its time, files, commands, tests, handoffs and messages live. You can answer its question,
+  stop it, retry it, or hand it to the route's next model. After 3 minutes without activity it says so; that can be normal.
+- **Jobs started elsewhere**, such as from VS Code, are under "Other jobs" with the same buttons.
+- **Notifications**, if you allow them, while the page is open. Browsers slow down a hidden tab, so one can be
+  up to a minute late.
+
+**Who can use the page.** It listens on 127.0.0.1 only, and every launch makes a new secret that your browser keeps in a
+cookie no script can read. A request without it, from another website, or for another host name gets nothing. Text
+from models, files and commands is only ever shown as text, and the page loads nothing from the internet. It isn't made for
+other devices, and any program running as you could already read `~/.baton`.
+
+**What the chat can read** is the selected project, after links are followed, so none leads outside it. `.git`, `.env` files
+(except `.env.example` and `.env.sample`) and key files are left out. What it reads goes to the model, as in any chat. A file could hold text
+written to mislead it. The worst that can do is a job you didn't ask for, with a worker's usual limits, and you'd see it start.
 
 ## Dashboard
 
@@ -576,6 +619,7 @@ settings you name replace only those ones.
 | `translation_script` | If set, workers add English strings only and tell you to run this. |
 | `codex_cant_run` | Tests Codex's sandbox can't run, such as ones that need a local database. Codex workers skip them, run what they can, and baton lists the skipped ones for you to run. |
 | `expected_claude_models` | What `opus`/`sonnet`/`haiku` should resolve to. Baton warns when the installed Claude Code maps them differently, which usually means it needs updating. |
+| `chat` | The models you talk to in `baton app`: a `first` and a `backup`, Claude or Codex. |
 | `sorter`, `test_command_pattern` | The sorting plans, and how baton spots test commands in a worker's events. |
 
 Usage-limit wording lives in [`baton/limits.json`](baton/limits.json), one place per tool.
@@ -678,6 +722,11 @@ one run that balancing started on Codex (with temporary low thresholds). Not yet
   Codex's session file on one Mac, but nobody has yet compared either line with `/usage` or
   Codex's usage page by eye.
 - **Two runs editing the same files** at once (they will clash).
+- **`baton app` for a whole day's work.** Run for real, with tiny calls: both chat models read a throwaway project, were
+  refused a file outside it, had no way to edit or run a command, resumed their session and wrote a correct job request.
+  One real Claude job was started from the page, stopped partway and picked up in the same session. Not yet proven with
+  real models: the backup taking over a chat after a real limit, long chats, stopping a real Codex or Grok worker, and
+  the browser's notifications. Those are tested with pretend tools, except the notifications, which nobody has checked.
 - **Linux and Windows.**
 
 With Grok, run for real: nine small coding tasks by a separate test script with the same command and settings (all
@@ -713,7 +762,7 @@ test. It makes about 40 small calls per model on your plans, using invented task
 ```sh
 BATON_LIVE_JUDGE=both python3 -m unittest discover -s tests -p test_refusals_live.py   # or first, or backup
 ```
-Two dashboard tests open the page in headless Chrome or Chromium to check what it shows; without
+Two dashboard tests and one of `baton app` open the page in headless Chrome or Chromium to check what it shows; without
 one installed they're skipped (set `BATON_TEST_CHROME` to its path if it isn't found). To look at
 the page with invented data, run `python3 tests/fakes/dashboard_sample.py sample.html`.
 See [HOW-IT-WORKS.md](HOW-IT-WORKS.md) for a walk through the code.

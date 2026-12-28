@@ -144,15 +144,44 @@ status, `updated` time and history stay. The dashboard leaves dismissed runs out
 and `baton continue` with no run id passes over them. Continuing one by id removes the note.
 `--undo` removes it too.
 
+`baton stop` (`jobs.py`) notes in the run folder that you asked, then sends the run's baton a polite request to end.
+That baton stops its worker and everything the worker started, saves, and ends with the status "stopped". If it's stuck
+or already gone, `baton stop` does that work itself. Each process is known by its number and the time it started,
+and both must match before a signal is sent, so another program that later got the same number is safe.
+
 `--background` starts baton detached and returns at once; `baton wait` prints the report. The
 chat skills use this so a long run can't be cut off by a chat's command timeout.
+
+## The app
+
+`baton app` is one small web server (`app.py`) and one page (`app.html`), which asks it for news every 1.5 seconds.
+
+- **Every request** is checked before anything else: its Host must be the server's own `127.0.0.1:port`, a POST must name
+  the page itself as its Origin, and the cookie must hold this launch's secret. The secret is never written to a
+  file. A second `baton app` asks the first to open its page again.
+- **Watching** (`watch.py`) only reads run folders, so a job shows up the same way wherever it was started. It reads a
+  `state.json` again only when it changed.
+- **A chat** (`chats.py`) is one file, `~/.baton/chats/<id>.json`. Your message goes to `claude -p` or `codex exec`
+  with every built-in tool turned off and one small server of baton's own (`reader.py`), which lists, reads and
+  searches files in that one project. `BATON_WORKER=1` is set as for workers. If a tool ever reports that it has
+  or used anything else, baton stops it. That the real programs obey this was checked with real calls to both.
+- **Sessions.** Each model resumes its own session, and gets only what it hasn't seen: reports, refusals, and what the other
+  model said. A lost or broken session, or the backup's first message, gets the conversation so far (the newest 60,000 characters).
+- **A job request** is a fenced block marked `baton-job` holding JSON with `task` and `touches`, and nothing else. A
+  request with any other key is dropped, and the page says so. A route name in front of the task is removed. Baton then compares `touches` with the jobs
+  this project's chats have running; not knowing counts as overlapping. The job is started with
+  `baton run -- <task>` in its own session, so nothing that ends the app ends it.
+- **Reports.** Once a second the app looks at the jobs its chats started. One that ended gets its report posted once, also
+  if it ended while the app was closed. One that never became a run is shown as refused, held back or
+  failed, from baton's exit code and words. `--reviewed` is added only by your button, and only to a task baton refused in that chat.
+- **Answer, retry and hand over** are `baton continue` in the background, and the page waits until it's going or says why not.
 
 ## The files
 
 | File | What's in it |
 |---|---|
 | `bin/baton` | The launcher you symlink onto your PATH. |
-| `baton/cli.py` | Commands and flags; background runs and `wait`. |
+| `baton/cli.py` | Commands and flags, and `wait`. |
 | `baton/config.py` | Finding the project, loading and checking config, reading `"model effort"` plans. |
 | `baton/router.py` | Refusals (every pattern match, then the sorter's "asks or only mentions" check, and `--reviewed`), route prefix, `--route`, the sorting call and the unsure rule. |
 | `baton/finding.py` | How many searches and files a run needed before its first edit, for `baton show` and `baton stats`. |
@@ -161,12 +190,17 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/tools.py` | Finding `claude`, `codex` and `grok`, the clean environment, the exact commands, the sorter's one-shot call, the usage check, asking Grok for its plan usage. |
 | `baton/workers.py` | One attempt: start the worker, read each tool's events into the same few facts, judge how it ended. |
 | `baton/engine.py` | What happens after each attempt: switch, retry, move up, stop. The short report. |
-| `baton/prompts.py` | Everything baton tells workers. |
+| `baton/prompts.py` | Everything baton tells workers, and the app's chat. |
 | `baton/runs.py` | Run folders, `state.json`, `handoff.md`, the limits log, the usage-check log, and Grok's lock and temp-folder note. |
 | `baton/overview.py` | `status` and `stats`, and finding a run by id. |
 | `baton/usage.py` | `baton usage`: plan usage as each tool reported it (Grok's last answer is kept in `~/.baton/grok-usage.json`), runs in the period, the last 10 runs. |
 | `baton/proof.py` | `baton show`: one run's models asked for and reported, sessions, files, tests and handoffs. |
 | `baton/dashboard.py`, `baton/dashboard.html` | `baton dashboard`: the same data as `baton usage` and `baton show` in one page, saved as `~/.baton/dashboard.html` (600). |
+| `baton/app.py`, `baton/app.html` | `baton app`: the local server, who may ask, the project picker, the buttons, and its page. |
+| `baton/chats.py` | The app's chats: asking the model, job requests, the backup, reports. |
+| `baton/reader.py` | The chat's only tool: list, read and search one project's files. |
+| `baton/watch.py` | What the app shows about runs: the list, one job's timeline, what you can do to it. |
+| `baton/jobs.py` | Background jobs: starting one detached, and stopping a run with its worker. |
 | `baton/limits.json`, `limits.py` | The usage-limit wording for each tool, Grok's "too many requests" wording, and the code that matches them. |
 | `skills/` | The Claude Code and Codex skills that make chats hand work to baton. |
 | `tests/` | Tests, and the pretend `claude`, `codex` and `grok` they run against. `test_refusals_live.py` is the one exception: when you set `BATON_LIVE_JUDGE`, it asks the real sorter models about invented tasks. |

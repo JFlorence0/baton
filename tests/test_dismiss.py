@@ -60,7 +60,7 @@ class DismissTest(BatonTest):
 
     def test_one_bad_id_dismisses_none(self):
         failed, finished, live = self.runs_ending("error", "ok", "error")
-        self.rewrite(live, status="running", pid=os.getpid())
+        self.rewrite(live, status="running", pid=os.getpid(), pid_started=None)
         for bad, code_wanted, says in ((finished, 1, "finished normally, so there's nothing to dismiss"),
                                        (live, 1, "is still running"),
                                        ("nosuchrun", 2, "no run 'nosuchrun'"),

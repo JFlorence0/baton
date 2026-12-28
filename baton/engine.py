@@ -19,7 +19,7 @@ import os
 import re
 import time
 
-from . import config, prompts, runs, tools, workers
+from . import config, jobs, prompts, runs, tools, workers
 from .config import describe
 
 WAITS = 3  # how many times one run waits when Grok says it's asked too often
@@ -67,6 +67,8 @@ def resume(cfg, run, answer=None, switch=False):
     s = run.state
     route = cfg["routes"][s["route"]]
     stopped = s["status"]
+    if s["attempts"] and jobs.stop_worker(s["attempts"][-1]):
+        print("baton: its last worker was still running without baton, so it was stopped first.")
     were_out = s["out"]
     s["out"] = []  # plans may have reset since it stopped; a new limit will show up again if not
     s["failed_checks"].pop(s["current"], None)
@@ -85,7 +87,7 @@ def resume(cfg, run, answer=None, switch=False):
         why = f"it stopped before finishing ({stopped}) and the user asked baton to switch"
         return drive(run, cfg, prompts.takeover(run, target, cfg, describe(before), why), resume=False)
     if answer:
-        s.setdefault("answers", []).append({"asked": last_message(s) or s.get("decision") or "", "answer": answer})
+        s.setdefault("answers", []).append({"asked": last_message(s) or s.get("decision") or "", "answer": answer, "at": time.time()})
         return drive(run, cfg, prompts.answer(answer), resume=True)
     if stopped == "needs_decision":
         print(f"baton: run {run.id} is waiting for your decision:\n{last_message(s) or s['decision']}")
@@ -199,15 +201,19 @@ def all_out(s, hit, limit, everything, three):
 
 def drive(run, cfg, prompt, resume):
     """One Grok worker runs at a time, so a run keeps Grok's turn while it's on Grok, waits included."""
-    with runs.GrokTurn() as turn:
-        return drive_on(run, cfg, prompt, resume, turn)
+    try:
+        with runs.GrokTurn() as turn:
+            return drive_on(run, cfg, prompt, resume, turn)
+    except KeyboardInterrupt:  # Ctrl-C or `baton stop`, wherever it was: save it so it can be picked up
+        return finish(run, *jobs.stopped(run))
 
 
 def drive_on(run, cfg, prompt, resume, turn):
     route = cfg["routes"][run.state["route"]]
     s = run.state
-    s["status"], s["pid"] = "running", os.getpid()
+    s["status"], s["pid"], s["pid_started"] = "running", os.getpid(), runs.started_at(os.getpid())
     s.pop("dismissed", None)  # picked up again, so it can need you again
+    (run.dir / "stop").unlink(missing_ok=True)
     while True:
         key = s["current"]
         plan = plan_for(cfg, s["route"], key)
@@ -218,14 +224,11 @@ def drive_on(run, cfg, prompt, resume, turn):
         session = s["sessions"].get(key) if resume else None
         if resume and not session:  # nothing to resume: start fresh from the handoff instead
             prompt = prompts.takeover(run, plan, cfg, "An earlier attempt", "it ended before a session started") + "\n" + prompt
-        try:
-            if plan["tool"] == "grok":
-                turn.take(run)
-            else:
-                turn.release()
-            att = workers.attempt(run, key, plan, prompt, session, cfg, turn)
-        except KeyboardInterrupt:
-            return finish(run, "interrupted", "Stopped with Ctrl-C. `baton continue` picks it up.")
+        if plan["tool"] == "grok":
+            turn.take(run)
+        else:
+            turn.release()
+        att = workers.attempt(run, key, plan, prompt, session, cfg, turn)
         if att.get("warning") and att["warning"] not in s["warnings"]:
             s["warnings"].append(att["warning"])
         outcome = att["outcome"]
@@ -254,10 +257,7 @@ def drive_on(run, cfg, prompt, resume, turn):
             if waits <= WAITS:
                 print(f"baton: Grok said too many requests. That isn't your plan running out: waiting {WAIT_SECONDS:g} seconds, "
                       f"then carrying on ({waits} of {WAITS}).", flush=True)
-                try:
-                    time.sleep(WAIT_SECONDS)
-                except KeyboardInterrupt:
-                    return finish(run, "interrupted", "Stopped with Ctrl-C. `baton continue` picks it up.")
+                time.sleep(WAIT_SECONDS)
                 if att["actions"] or att["messages"] or any(att["tokens"].values()):
                     prompt, resume = prompts.carry_on("Grok was asked too often"), True
                 continue  # if it hadn't started on the work, the same prompt goes in again

@@ -77,7 +77,7 @@ def plan(text, cfg):
 
 def known_models(cfg):
     """The aliases, plus every full model name the config uses: what a typo is compared against."""
-    named = [cfg.get("sorter", {}).get(k) for k in ("first", "backup")] if isinstance(cfg.get("sorter"), dict) else []
+    named = [cfg[who].get(k) for who in ("sorter", "chat") if isinstance(cfg.get(who), dict) for k in ("first", "backup")]
     routes = cfg.get("routes") if isinstance(cfg.get("routes"), dict) else {}
     for r in routes.values():
         if isinstance(r, dict):
@@ -129,18 +129,19 @@ def validate(cfg):
     for key in ("default_route", "sensitive_route"):
         if cfg.get(key) not in routes:
             raise ConfigError(f"{key} '{cfg.get(key)}' is not a route")
-    sorter = cfg.get("sorter")
-    if not isinstance(sorter, dict) or not all(isinstance(sorter.get(k), str) for k in ("first", "backup")):
-        raise ConfigError("'sorter' needs a 'first' and a 'backup' plan, like {\"first\": \"gpt-6-luna low\", \"backup\": \"haiku low\"}")
-    for key in ("first", "backup"):
-        try:
-            p = plan(sorter[key], cfg)
-            if p is None:
-                raise ConfigError("can't be 'stop'")
-            if p["tool"] == "grok":
-                raise ConfigError("Grok can't be the sorter. Use a Claude or Codex model")
-        except ConfigError as e:
-            raise ConfigError(f"sorter {key}: {e}")
+    for who, like in (("sorter", '{"first": "gpt-6-luna low", "backup": "haiku low"}'), ("chat", '{"first": "sonnet medium", "backup": "gpt-6.2-sol medium"}')):
+        pair = cfg.get(who)
+        if not isinstance(pair, dict) or not all(isinstance(pair.get(k), str) for k in ("first", "backup")):
+            raise ConfigError(f"'{who}' needs a 'first' and a 'backup' plan, like {like}")
+        for key in ("first", "backup"):
+            try:
+                p = plan(pair[key], cfg)
+                if p is None:
+                    raise ConfigError("can't be 'stop'")
+                if p["tool"] == "grok":
+                    raise ConfigError(f"Grok can't be the {who}. Use a Claude or Codex model")
+            except ConfigError as e:
+                raise ConfigError(f"{who} {key}: {e}")
     if not isinstance(cfg.get("refuse"), list):
         raise ConfigError("'refuse' should be a list of rules")
     for i, rule in enumerate(cfg["refuse"], 1):

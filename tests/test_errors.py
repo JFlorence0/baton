@@ -60,8 +60,12 @@ class OneClearLine(BatonTest):
 
     def test_ctrl_c_before_a_worker_starts(self):
         self.scenario(codex=["slow"])
+        before = signal.signal(signal.SIGINT, signal.default_int_handler)  # a shell's background job ignores Ctrl-C, and so would baton
+        self.addCleanup(signal.signal, signal.SIGINT, before)
         p = self.baton("run", "make the recipe title bigger", wait=False)
-        time.sleep(0.6)
+        end = time.time() + 20
+        while not self.calls("codex") and time.time() < end:  # until it's choosing a route
+            time.sleep(0.02)
         p.send_signal(signal.SIGINT)
         out = p.communicate(timeout=30)[0]
         self.assertNotIn("Traceback", out)

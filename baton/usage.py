@@ -36,6 +36,12 @@ def claude_report(all_runs):
         seen = check.get("plan_usage")
         if isinstance(seen, dict) and _number(seen.get("at")) and (best is None or seen["at"] > best["at"]):
             best = dict(seen, where=f"a usage check ({check.get('model')})")
+    try:
+        seen = json.loads((runs.home() / "app" / "claude-usage.json").read_text())  # from the chat in `baton app`
+        if _number(seen.get("at")) and (best is None or seen["at"] > best["at"]):
+            best = dict(seen, where="a chat")
+    except (OSError, ValueError, AttributeError):
+        pass  # no chat yet
     if not best:
         return None
     windows = {}

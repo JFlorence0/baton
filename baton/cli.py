@@ -2,12 +2,11 @@
 import argparse
 import os
 import shlex
-import subprocess
 import sys
 import time
 from pathlib import Path
 
-from . import areas, balance, config, dashboard, engine, overview, proof, router, runs, tools, usage
+from . import app, areas, balance, config, dashboard, engine, jobs, overview, proof, router, runs, tools, usage
 from .config import ConfigError, describe, plan
 
 
@@ -24,6 +23,8 @@ def main(argv=None):
         read_stdin(args)
         if args.command == "run" and args.background:
             return background(run_argv(args), runs.new_id())
+        if args.command in ("run", "continue"):
+            jobs.listen_for_stop()
         code = COMMANDS[args.command](args, project, cfg)
     except (ConfigError, tools.ToolMissing) as e:
         print(f"baton: {e}")
@@ -32,7 +33,7 @@ def main(argv=None):
         print("baton: stopped.")
         code = 130
     if os.environ.get("BATON_JOB"):
-        (jobs_dir() / f"{os.environ['BATON_JOB']}.exit").write_text(str(code))
+        (jobs.folder() / f"{os.environ['BATON_JOB']}.exit").write_text(str(code))
     return code
 
 
@@ -80,6 +81,8 @@ def parser():
     cont.add_argument("answer", nargs="?", help="your answer, if the run is waiting for a decision (- reads it from stdin)")
     cont.add_argument("--switch", action="store_true", help="hand the run to the route's next choice instead")
     cont.add_argument("--background", action="store_true", help="start and return at once; `baton wait` shows the result")
+    end = sub.add_parser("stop", help="stop a running run and its worker; `baton continue` picks it up again")
+    end.add_argument("run_id", nargs="?", help="a run id, or the first 6 or more characters of one; not needed when only one is running here")
     wait = sub.add_parser("wait", help="wait for a background run and print its report")
     wait.add_argument("run_id", nargs="?", help="defaults to the latest background run")
     wait.add_argument("--timeout", type=int, default=540, help="seconds to wait before giving up for now (default 540)")
@@ -95,6 +98,7 @@ def parser():
     hide.add_argument("run_ids", nargs="+", metavar="run_id", help="run ids, or the first 6 or more characters of each")
     hide.add_argument("--undo", action="store_true", help="bring dismissed runs back")
     sub.add_parser("areas",help="the project's map: where each area lives, and entries that no longer exist")
+    sub.add_parser("app", help="a page on this computer to chat, start jobs and watch them live")
     sub.add_parser("dashboard", help="one page with plan usage, runs and their proof, saved in ~/.baton and opened in your browser")
     return p
 
@@ -192,6 +196,29 @@ def cmd_continue(args, project, cfg):
     return engine.resume(cfg, run, answer, args.switch)
 
 
+def cmd_stop(args, project, cfg):
+    going = [r for r in runs.all_runs() if r.state["project"] == str(project) and overview.status_of(r) == "running"]
+    if args.run_id:
+        run = overview.find(args.run_id, project)
+        if not run and jobs.who(args.run_id).get("project") == str(project) and jobs.stop_starting(args.run_id):
+            print(f"baton: stopped {args.run_id} before its worker started, so there's nothing to continue.")
+            return 0
+        if not run:
+            print(f"baton: no run '{args.run_id}' in this project. Give a full run id, or its first 6 or more characters.")
+            return 2
+    elif len(going) != 1:
+        print("baton: nothing is running in this project." if not going else
+              "baton: more than one is running here. Say which: baton stop <run-id>")
+        for r in going:
+            print(f"  {r.id}  {' '.join(r.state['task'].split())[:60]}")
+        return 1 if not going else 2
+    else:
+        run = going[0]
+    done, said = jobs.stop(run)
+    print(f"baton: {said}")
+    return 0 if done else 1
+
+
 def cmd_dismiss(args, project, cfg):
     """Hide runs from the dashboard's "Needs you" box, or show them again. Every id is checked first,
     so one bad id changes nothing."""
@@ -243,28 +270,15 @@ def run_argv(args):
     return ["run"] + flags + ["--", args.task]
 
 
-def jobs_dir():
-    folder = runs.home() / "jobs"
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder
-
-
 def background(argv, job):
     """Start this same command detached, so a chat's shell timeout can't cut it off."""
-    folder = jobs_dir()
-    (folder / f"{job}.exit").unlink(missing_ok=True)
-    command = [sys.executable, str(config.BATON_DIR / "bin" / "baton")] + argv
-    env = dict(os.environ, BATON_JOB=job, BATON_RUN_ID=job)
-    with open(folder / f"{job}.log", "w") as log:
-        child = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                 env=env, start_new_session=True)
-    (folder / f"{job}.pid").write_text(str(child.pid))
+    jobs.spawn(argv, job)
     print(f"baton: started {job} in the background. `baton wait {job}` shows the result.")
     return 0
 
 
 def cmd_wait(args, project, cfg):
-    folder = jobs_dir()
+    folder = jobs.folder()
     job = args.run_id
     if not job:
         started = sorted(folder.glob("*.pid"), key=lambda p: p.stat().st_mtime)
@@ -318,6 +332,10 @@ def cmd_dashboard(args, project, cfg):
     return 0
 
 
+def cmd_app(args, project, cfg):
+    return app.serve(project)
+
+
 def cmd_show(args, project, cfg):
     run = overview.find(args.run_id, project) or overview.find(args.run_id)
     if not run:
@@ -352,8 +370,8 @@ def show(cmd):
     return shlex.join(out)
 
 
-COMMANDS = {"run": cmd_run, "continue": cmd_continue, "status": cmd_status, "stats": cmd_stats, "wait": cmd_wait,
-            "usage": cmd_usage, "show": cmd_show, "dismiss": cmd_dismiss,"dashboard": cmd_dashboard, "areas": cmd_areas}
+COMMANDS = {"run": cmd_run, "continue": cmd_continue, "status": cmd_status, "stats": cmd_stats, "wait": cmd_wait, "stop": cmd_stop,
+            "usage": cmd_usage, "show": cmd_show, "dismiss": cmd_dismiss, "dashboard": cmd_dashboard, "app": cmd_app, "areas": cmd_areas}
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -39,17 +39,7 @@ def collect(project, cfg, now=None):
     """Everything the page shows, read the same way `baton usage` and `baton show` read it."""
     now = now or time.time()
     every = runs.all_runs()
-    plans = []
-    reports = [("claude", "Claude", usage.claude_report(every), "no report yet (Claude reports it only while baton runs it)"),
-               ("codex", "Codex", usage.codex_report(), "no report yet")]
-    if usage.shows_grok(every, cfg):
-        reports.append(("grok", "Grok", *usage.grok_report()))
-    for tool, name, report, why in reports:
-        plans.append({"tool": tool, "name": name, "why": why,
-                      "hit": usage.grok_limit_hit(every, now) if tool == "grok" else usage.limit_hit(tool, report, now),
-                      "report": report and {"at": report["at"], "where": report["where"],
-                                            "windows": {k: [used, resets, level(used, cfg)]
-                                                        for k, (used, resets) in report["windows"].items()}}})
+    plans = plan_cards(every, cfg, now)
     configs = {}
     found = []
     for r in every:
@@ -73,11 +63,27 @@ def collect(project, cfg, now=None):
                "tokens": {k: (c.get("tokens") or {}).get(k, 0) for k in ("input", "cached", "output")},
                "got": bool(c.get("plan_usage"))}
               for c in runs.checks() if c["at"] >= now - DAYS * 86400]
-    b = cfg["balance"]
     home = str(runs.home())
     return {"built_at": now, "project": str(project), "home": home.replace(str(Path.home()), "~", 1),
-            "thresholds": {k: b[k] for k in ("five_hour_high", "weekly_ahead_of_pace", "weekly_ignore_first_hours")},
+            "thresholds": thresholds(cfg),
             "plans": plans, "runs": found, "checks": checks}
+
+
+def plan_cards(every, cfg, now):
+    """Each plan's usage as its tool last reported it. Grok's is the last one saved: this asks nobody."""
+    reports = [("claude", "Claude", usage.claude_report(every), "no report yet (Claude reports it only while baton runs it)"),
+               ("codex", "Codex", usage.codex_report(), "no report yet")]
+    if usage.shows_grok(every, cfg):
+        reports.append(("grok", "Grok", *usage.grok_report()))
+    return [{"tool": tool, "name": name, "why": why,
+             "hit": usage.grok_limit_hit(every, now) if tool == "grok" else usage.limit_hit(tool, report, now),
+             "report": report and {"at": report["at"], "where": report["where"],
+                                   "windows": {k: [used, resets, level(used, cfg)] for k, (used, resets) in report["windows"].items()}}}
+            for tool, name, report, why in reports]
+
+
+def thresholds(cfg):
+    return {k: cfg["balance"][k] for k in ("five_hour_high", "weekly_ahead_of_pace", "weekly_ignore_first_hours")}
 
 
 def level(used, cfg):
@@ -102,9 +108,12 @@ def render(data):
     browser never runs; the page's own script is the only one allowed (by its hash) and loads nothing."""
     page = TEMPLATE.read_text()
     script = re.search(r"<script>(.*?)</script>", page, re.S).group(1)
-    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
-    page = page.replace("__SCRIPT_HASH__", "sha256-" + digest, 1)
+    page = page.replace("__SCRIPT_HASH__", script_hash(script), 1)
     return page.replace("__DATA__", embed(data), 1)
+
+
+def script_hash(script):
+    return "sha256-" + base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
 
 
 def embed(data):

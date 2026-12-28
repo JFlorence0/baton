@@ -577,7 +577,8 @@ tr:last-child td { border-bottom: 0; }
     renderRouting(list);
     renderRuns(list);
   }
-  document.getElementById("built").textContent = "Built " + when(D.built_at) + " from " + D.home + ". Read-only: rerun baton dashboard for newer numbers.";
+  document.getElementById("built").textContent = "Built " + when(D.built_at) + " from " + D.home + ". Read-only: " +
+    (window.self !== window.top ? "click the Dashboard tab again" : "rerun baton dashboard") + " for newer numbers.";
   document.getElementById("f-days").addEventListener("click", function (e) { var v = e.target.getAttribute("data-days"); if (v) { state.days = +v; render(); } });
   document.getElementById("f-scope").addEventListener("click", function (e) { var v = e.target.getAttribute("data-all"); if (v) { state.all = v === "1"; render(); } });
   document.getElementById("f-metric").addEventListener("click", function (e) { var v = e.target.getAttribute("data-metric"); if (v) { state.metric = v; render(); } });

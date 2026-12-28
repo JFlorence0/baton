@@ -11,7 +11,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import limits, runs, tools
+from . import jobs, limits, runs, tools
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 GROK_EDITS = {"search_replace", "write"}
@@ -27,7 +27,7 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None):
     project = Path(run.state["project"])
     att = {"n": len(run.state["attempts"]) + 1, "plan": key, "tool": plan["tool"], "model": plan["model"],
            "effort": plan["effort"], "model_id": None, "started": runs.now(), "session": session,
-           "tokens": {"input": 0, "output": 0, "cached": 0}, "files": [], "tests": [], "messages": [],
+           "tokens": {"input": 0, "output": 0, "cached": 0}, "files": [], "tests": [], "messages": [], "said_at": [],
            "errors": [], "blocked": [], "actions": [], "not_run": [], "outcome": None, "detail": ""}
     run.state["attempts"].append(att)
     run.save()
@@ -42,7 +42,7 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None):
     with open(stderr_path, "w") as stderr:
         proc = subprocess.Popen(cmd, cwd=project, env=tools.clean_env(plan["tool"]), stdin=subprocess.PIPE, umask=tools.USER_UMASK,
                                 stdout=subprocess.PIPE, stderr=stderr, text=True)
-        att["pid"] = proc.pid
+        att["pid"], att["pid_started"] = proc.pid, runs.started_at(proc.pid)  # so `baton stop` only ever stops this one
         if turn and grok:
             turn.worker(proc.pid)
         try:
@@ -61,6 +61,7 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None):
                 if not isinstance(event, dict):
                     continue
                 events.feed(event)
+                att["said_at"] += [time.time()] * (len(att["messages"]) - len(att["said_at"]))
                 if events.session:
                     run.state["sessions"][key] = att["session"] = events.session
                 if grok:
@@ -70,14 +71,12 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None):
                 run.save()
             code = proc.wait()
         except KeyboardInterrupt:
-            proc.terminate()
-            if grok:  # really gone before another run gets its turn
-                try:
-                    proc.wait(10)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
+            jobs.stop_worker(att)  # really gone, with what it started, before anything else touches the project
+            if proc.poll() is None:
+                proc.kill()
+            if grok:
                 run.collect_note(done=True)
-            att["outcome"], att["detail"] = "interrupted", "stopped with Ctrl-C"
+            att["outcome"], att["detail"], att["ended"] = "interrupted", "stopped before it finished", runs.now()
             run.save()
             raise
     if plan["tool"] == "codex" and events.session:
@@ -206,9 +205,9 @@ class Events:
         checks_only = SHELL_TEST.sub(" ", visible)  # `test -e file` is a shell check, not a test run
         for path in shell_writes(visible):  # files changed by the shell leave no edit event
             self.touched(path if os.path.isabs(path) else os.path.join(self.project, path))
-        self.att["actions"].append({"t": time.time(), "ran": visible.strip()[:160], "failed": bool(failed)})
         blocked = bool(failed and BLOCKED.search(output or ""))
         is_test = bool(self.test_pattern.search(checks_only))
+        self.att["actions"].append({"t": time.time(), "ran": visible.strip()[:160], "failed": bool(failed), "test": is_test})
         if is_test:
             test = {"command": command[:500], "failed": bool(failed),
                     "before_edits": not self.att["files"], "output_tail": (output or "")[-800:]}

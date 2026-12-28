@@ -8,9 +8,10 @@ from . import finding, runs
 
 def status_of(run):
     s = run.state
-    if s["status"] == "running" and not runs.pid_alive(s.get("pid")):
+    if s["status"] == "running" and not runs.at_work(s):
         return "interrupted"
     return s["status"]
+
 
 
 def unfinished(project):

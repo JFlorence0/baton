@@ -66,6 +66,15 @@ def plain(command):
     return (m.group(2) if m else command).strip()
 
 
+def save_private(path, data):
+    """JSON that only you can read, swapped in whole, so a crash never leaves half a file."""
+    fresh = path.with_name(path.name + ".tmp")
+    fd = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=1)
+    os.replace(fresh, path)
+
+
 def now():
     return datetime.now().isoformat(timespec="seconds")
 
@@ -76,6 +85,13 @@ def pid_alive(pid):
         return True
     except (OSError, TypeError):
         return False
+
+
+def at_work(state):
+    """Whether the baton that saved this is still going. Its start time has to match too, once it's noted, so
+    another program that was given the same number later isn't taken for it."""
+    pid, started = state.get("pid"), state.get("pid_started")
+    return pid_alive(pid) and (not started or started_at(pid) == started)
 
 
 class Run:
@@ -148,7 +164,7 @@ class Run:
 
     def log_event(self, attempt, line):
         with open(self.dir / "events.jsonl", "a") as f:
-            f.write(json.dumps({"attempt": attempt, "event": line.rstrip("\n")}) + "\n")
+            f.write(json.dumps({"attempt": attempt, "t": round(time.time(), 2), "event": line.rstrip("\n")}) + "\n")
 
     def write_state(self):
         """state.json only, leaving `updated` alone: for marks like dismissing, which aren't work on the run."""
@@ -290,7 +306,7 @@ class GrokTurn:
 
     def worker(self, pid):
         """Note which process the worker is, so a later run can tell if a crashed baton left it running."""
-        self.who.update(worker=pid, started=_started(pid))
+        self.who.update(worker=pid, started=started_at(pid))
         self._write()
 
     def release(self):
@@ -320,7 +336,7 @@ class GrokTurn:
         """The lock was free, so the baton that wrote this is gone. If its worker isn't, nobody reads what it
         does any more: stop it. Its start time must match, so another program with the same number is safe."""
         pid, started = who.get("worker"), who.get("started")
-        if not (isinstance(pid, int) and started and _started(pid) == started):
+        if not (isinstance(pid, int) and started and started_at(pid) == started):
             return
         print(f"baton: stopping a Grok worker that a crashed run left behind (run {who.get('run')}, pid {pid}).", flush=True)
         for how in (signal.SIGTERM, signal.SIGKILL):
@@ -329,7 +345,7 @@ class GrokTurn:
             except OSError:
                 return
             for _ in range(50):
-                if _started(pid) != started:
+                if started_at(pid) != started:
                     return
                 time.sleep(0.1)
 
@@ -344,9 +360,10 @@ class GrokTurn:
             pass  # nobody crashed, or that run's folder is gone
 
 
-def _started(pid):
-    """When this process started, in ps's words; '' if it isn't running (or has ended and is only listed)."""
-    p = subprocess.run(["ps", "-o", "stat=", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, env=dict(os.environ, LC_ALL="C"))
+def started_at(pid):
+    """When this process started, in ps's words; '' if it isn't running (or has ended and is only listed). With the
+    number it names one process for good: a later program that gets the same number started at another time."""
+    p = subprocess.run(["ps", "-o", "stat=", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, env=dict(os.environ, LC_ALL="C", TZ="UTC"))
     state, _, when = p.stdout.strip().partition(" ")
     return "" if state.startswith("Z") else when.strip()
 

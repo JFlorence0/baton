@@ -36,12 +36,16 @@ one's events had; "opens": n opens only the first n. A step that does "cant_see"
 "seconds": n makes a call take that long, and "says": "text" is the exact error a "limit" or "too_many" gives.
 The pretend grok writes FAKE_DIR/overlap if two of it ever run at once.
 
+Claude also reports "modelUsage", everything its session used so far, helper agents and compaction too, which its "usage" leaves
+out: "compacts": [tokens read each time] and "helpers": [new input, cached, output] add some. "old": true leaves modelUsage out.
+
 Baton's usage check (a claude call with stream-json and no tools) takes its steps from the "check"
 list instead, and is logged as tool "check": "ok" answers OK (with "usage" to report plan usage),
 "limit" and "error" fail.
 
 A reply in `baton app`'s chat (its only tools are reader.py's) takes its steps from the "chat" list, whichever tool it
-asks. A step is the reply's text, or {"do": "says", "text": ...}, "limit" or "error", as above, "lost": the saved
+asks. {"do": "says", "requests": [[new, cached], ...]} is the input of each request the reply took, reported as the real tools do: Claude
+in every event, Codex in its session file, where the totals are the whole session's. A step is the reply's text, or {"do": "says", "text": ...}, "limit" or "error", as above, "lost": the saved
 conversation is gone, "hangs" ("reads": [["read_file", {"path": ...}]] looks at files first), or "acts": it runs a command, which baton should never let happen.
 
 Baton asking for Grok's plan usage (`grok agent --no-leader stdio`) takes its steps from the "grok_usage" list,
@@ -76,6 +80,7 @@ Behaviours
   not_oauth        (grok) says it uses an API key, then works slowly: baton should stop it first
   sort:ROUTE       answer a sorting call with ROUTE, sure
   sort:ROUTE?OTHER answer a sorting call unsure between ROUTE and OTHER (sort:ROUTE! also says refuse)
+                   (a * at the end, sort:ROUTE?OTHER*, also says it's sensitive, and ~ leaves that out)
                    (sort:ROUTE@a,b also says the task is about areas a and b; sort:ROUTE@ says none)
   judge:asks       answer the refusal check: the task asks for the action (judge:mention: it only
                    mentions it; judge:unsure: can't tell; judge:junk: an answer that isn't the JSON asked for)
@@ -111,7 +116,7 @@ def main(tool):
     if tool == "grok" and argv[:1] == ["agent"]:
         return grok_usage(argv)
     prompt = read_prompt(tool, argv)
-    check = tool == "claude" and "--tools" in argv and value_after(argv, "--output-format") == "stream-json"
+    check = tool == "claude" and value_after(argv, "--tools") == "" and value_after(argv, "--output-format") == "stream-json"
     if any("mcp__project__" in a or "mcp_servers.project" in a for a in argv):
         return chat(tool, argv, prompt)
     step = next_behaviour("check" if check else tool, argv, prompt)
@@ -155,6 +160,7 @@ def chat(tool, argv, prompt):
         print("No conversation found with session ID: x" if tool == "claude" else "Error: thread/resume failed: no rollout found for thread id x", file=sys.stderr)
         return 1
     out.start()
+    out.requests(step.get("requests", []))
     for name, given in step.get("reads", []):  # what it asks reader.py for, in the shapes real calls gave
         out.reads(name, given)
         time.sleep(step.get("each", 0))
@@ -307,7 +313,7 @@ def act(tool, step, behaviour, out, prompt, check):
 def follow(out, script, prompt):
     before = [json.loads(line)["prompt"] for line in Path(os.environ["FAKE_DIR"], "calls.jsonl").read_text().splitlines()]
     named = [m.group(1) for m in (re.search(r"task list for the person in (\S+)\. ", p) for p in before + [prompt]) if m]
-    listed = Path(named[-1])  # a session that is carried on isn't told again
+    listed = Path(named[-1]) if named else None  # a job that only plans has no list; a session that is carried on isn't told again
     for what, *given in script:
         if what == "tasks":
             listed.write_text(given[0].replace("{tasks}", listed.read_text() if listed.exists() else ""))
@@ -367,10 +373,10 @@ def next_behaviour(tool, argv, prompt):
 def sort_answer(spec):
     spec, at, names = spec.partition("@")
     about = {"areas": [n for n in names.split(",") if n]} if at else {}
-    refuse = spec.endswith("!")
-    route, _, other = spec.rstrip("!").partition("?")
+    refuse, sensitive = spec.endswith("!"), {} if spec.endswith("~") else {"sensitive": spec.endswith("*")}
+    route, _, other = spec.rstrip("!*~").partition("?")
     return json.dumps({"route": route, "runner_up": other or route, "sure": not other,
-                       "sensitive": False, "refuse": refuse, "reason": "the fake sorter said so", **about})
+                       **sensitive, "refuse": refuse, "reason": "the fake sorter said so", **about})
 
 
 def judge_answer(verdict):
@@ -440,16 +446,39 @@ class Claude:
     def finish(self, text, denials=()):
         emit({"type": "assistant", "session_id": self.session,
               "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
+        used = getattr(self, "used", None)
         emit({"type": "result", "subtype": "success", "is_error": False, "result": text, "session_id": self.session,
-              "usage": {"input_tokens": 1200, "output_tokens": 300, "cache_read_input_tokens": 5000},
+              **self.usage({k: sum(u[k] for u in used) for k in used[0]} if used else {"input_tokens": 1200, "output_tokens": 300, "cache_read_input_tokens": 5000}),
               "permission_denials": list(denials)})
         return 0
+
+    def usage(self, own):
+        """Its own requests, and the count of everything since the session began."""
+        if self.step.get("old"):
+            return {"usage": own}
+        kept = Path(os.environ["FAKE_DIR"], f"used-{self.session}.json")
+        total = json.loads(kept.read_text()) if kept.exists() else {}
+
+        def add(model, new, made, cached, out):
+            row = total.setdefault(model, {"inputTokens": 0, "cacheCreationInputTokens": 0, "cacheReadInputTokens": 0, "outputTokens": 0})
+            for k, n in zip(row, (new, made, cached, out)):
+                row[k] += n
+        add(self.model, own.get("input_tokens", 0), own.get("cache_creation_input_tokens", 0), own.get("cache_read_input_tokens", 0), own.get("output_tokens", 0))
+        for pre in self.step.get("compacts", []):
+            emit({"type": "system", "subtype": "compact_boundary", "session_id": self.session, "compact_metadata": {"trigger": "auto", "pre_tokens": pre, "post_tokens": 9000}})
+            add(self.model, 100, 0, pre - 100, 700)
+        if "helpers" in self.step:
+            self._tool("Agent", {"description": "look around", "prompt": "look"}, "found it", False)
+            new, cached, out = self.step["helpers"]
+            add("claude-haiku-5-5", new, 0, cached, out)
+        kept.write_text(json.dumps(total))
+        return {"usage": own, "modelUsage": total}
 
     def fail(self, message):
         emit({"type": "assistant", "session_id": self.session, "error": "unknown",
               "message": {"role": "assistant", "content": [{"type": "text", "text": message}]}})
         emit({"type": "result", "subtype": "success", "is_error": True, "result": message, "session_id": self.session,
-              "usage": {"input_tokens": 100, "output_tokens": 0}})
+              **self.usage({"input_tokens": 100, "output_tokens": 0})})
         return 1
 
     def says(self, text):
@@ -458,9 +487,15 @@ class Claude:
     def reads(self, name, given):
         self._tool("mcp__project__" + name, given, "1\tsoup", False)
 
+    def requests(self, each):
+        self.used = [{"input_tokens": 2, "cache_creation_input_tokens": new - 2, "cache_read_input_tokens": cached, "output_tokens": 40} for new, cached in each]
+        for usage in self.used:
+            for _ in range(2):  # a request with two parts is two events with the same numbers
+                emit({"type": "assistant", "session_id": self.session, "message": {"role": "assistant", "usage": usage, "content": [{"type": "thinking", "thinking": ""}]}})
+
     def answer(self, text):
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": text,
-                          "session_id": self.session}))
+                          "session_id": self.session, **self.usage({"input_tokens": 800, "output_tokens": 60, "cache_read_input_tokens": 0})}))
         return 0
 
 
@@ -577,7 +612,22 @@ class Codex:
                           "payload": {"type": "token_count", "info": None,
                                       "rate_limits": {"limit_id": "codex", "primary": windows[0],
                                                       "secondary": windows[1] if len(windows) > 1 else None}}})
-        with open(folder / f"rollout-{stamp[:19].replace(':', '-')}-{self.thread}.jsonl", "a") as f:
+        self.saved = next(folder.glob(f"rollout-*{self.thread}.jsonl"), folder / f"rollout-{stamp[:19].replace(':', '-')}-{self.thread}.jsonl")
+        with open(self.saved, "a") as f:
+            f.write("".join(json.dumps(line) + "\n" for line in lines))
+
+    def requests(self, each):
+        if not each or not hasattr(self, "saved"):
+            return
+        said = [json.loads(line)["payload"] for line in self.saved.read_text().splitlines()]
+        total = next((p["info"]["total_token_usage"] for p in reversed(said) if p.get("info")), {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0})
+        lines = [{"type": "event_msg", "payload": {"type": "task_started"}}]
+        for new, cached in each:
+            last = {"input_tokens": new + cached, "cached_input_tokens": cached, "output_tokens": 40}
+            total = {k: total[k] + last[k] for k in total}
+            lines += [{"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": total, "last_token_usage": last}}}] * 2
+        self.total = total
+        with open(self.saved, "a") as f:
             f.write("".join(json.dumps(line) + "\n" for line in lines))
 
     def edit(self, name, text=None):
@@ -600,8 +650,15 @@ class Codex:
 
     def finish(self, text, denials=()):
         emit({"type": "item.completed", "item": {"id": "item_3", "type": "agent_message", "text": text}})
-        emit({"type": "turn.completed", "usage": {"input_tokens": 5500, "cached_input_tokens": 4000, "output_tokens": 400}})
+        emit({"type": "turn.completed", "usage": getattr(self, "total", None) or self.session_total()})
         return 0
+
+    def session_total(self):
+        """Like the real one: a resumed session's total has its earlier turns in it."""
+        kept = Path(os.environ["FAKE_DIR"], f"thread-{self.thread}.json")
+        turns = 1 + (json.loads(kept.read_text()) if kept.exists() else 0)
+        kept.write_text(json.dumps(turns))
+        return {"input_tokens": 5500 * turns, "cached_input_tokens": 4000 * turns, "output_tokens": 400 * turns}
 
     def fail(self, message):
         emit({"type": "error", "message": message})
@@ -612,5 +669,9 @@ class Codex:
         out_file = value_after(self.argv, "-o")
         if out_file:
             Path(out_file).write_text(text)
-        print(text)
+        if "--json" in self.argv:  # events then, and the answer only among them and in the file
+            self.says(text)
+            emit({"type": "turn.completed", "usage": {"input_tokens": 900, "cached_input_tokens": 200, "output_tokens": 50}})
+        else:
+            print(text)
         return 0

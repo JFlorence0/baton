@@ -4,6 +4,7 @@
   handoff.md     the same, as a note a backup model can read (written by baton, never by the worker)
   pictures/      the pictures that came with the task or an answer, if any
   note.md        the worker's own short note: goal, done, decisions, next step, tests to run
+  plan.md        the whole plan, for a job that only planned
   tasks.md       the worker's title and task list for you; what it said last is in state.json too
   start/, changes.json, changes.diff.json  how the project was when the job started, and what the job changed since (changes.py)
   events.jsonl   every raw event from every attempt
@@ -26,6 +27,7 @@ from pathlib import Path
 
 from . import pictures, tools
 
+COUNTED = 2  # 2: compaction, helper agents and sorter calls too. Runs without it were made before that
 REQUIRED = ("id", "project", "task", "route", "status", "attempts", "updated")
 TASK = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*\[(.)\]\s*(.*\S)\s*$")
 TASKS_MOST, TASKS_BYTES = 12, 20000  # it's asked for 7 at most
@@ -34,6 +36,16 @@ SHELL_WRAP = re.compile(r"""^\s*(?:/\S*/)?(?:ba|z)?sh\s+-l?c\s+(['"])(.*)\1\s*$"
 
 def new_id():
     return datetime.now().strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+
+
+_next = None
+
+
+def this_id():
+    """The id of the run this baton is about to make. Known before there is one, so the sorter's calls can be noted with it."""
+    global _next
+    _next = os.environ.get("BATON_RUN_ID") or _next or new_id()  # set when started with --background
+    return _next
 
 
 def home():
@@ -108,7 +120,8 @@ class Run:
 
     @classmethod
     def create(cls, project, task, route, reason, plan_text=""):
-        run_id = os.environ.get("BATON_RUN_ID") or new_id()  # set when started with --background
+        global _next
+        run_id, _next = this_id(), None
         folder = home() / "runs" / run_id
         folder.mkdir(parents=True)
         state = {
@@ -121,6 +134,7 @@ class Run:
             "failed_checks": {},         # plan -> failed attempts in a row
             "attempts": [], "limits": [], "warnings": [],
             "decision": None, "message": "",
+            "counted": COUNTED,          # what its token numbers cover; see counting.py
         }
         (folder / "state.json").write_text(json.dumps(state, indent=1))
         return cls(folder)
@@ -132,6 +146,11 @@ class Run:
     @property
     def note_path(self):
         return self.dir / "note.md"
+
+    @property
+    def plan_path(self):
+        """The plan a job that only plans ended with."""
+        return self.dir / "plan.md"
 
     @property
     def tasks_path(self):
@@ -457,8 +476,12 @@ def log_check(entry):
 
 
 def checks():
+    return _rows("checks.jsonl")
+
+
+def _rows(name):
     try:
-        rows = (home() / "checks.jsonl").read_text().splitlines()
+        rows = (home() / name).read_text().splitlines()
     except OSError:
         return []
     found = []
@@ -470,6 +493,22 @@ def checks():
         if isinstance(entry, dict) and isinstance(entry.get("at"), (int, float)):
             found.append(entry)
     return found
+
+
+def log_sorter(cfg, plan, what, tokens, problem):
+    """Every call to the sorter, answered or not, with what it used. tokens is None when the tool didn't say."""
+    entry = {"at": time.time(), "project": cfg.get("project"), "run": this_id(), "what": what, "tool": plan["tool"], "model": plan["model"],
+             "effort": plan["effort"], "tokens": tokens, "outcome": "ok" if not problem else "usage limit" if "limit" in problem else "error"}
+    try:
+        home().mkdir(parents=True, exist_ok=True)
+        with open(home() / "sorter.jsonl", "a") as f:
+            f.write(json.dumps(entry) + "\n")
+    except OSError:
+        pass  # counting must never stop a job
+
+
+def sorter_calls():
+    return _rows("sorter.jsonl")
 
 
 def last_limit(tool):

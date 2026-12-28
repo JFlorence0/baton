@@ -29,8 +29,12 @@ A plain walk through one run, then where each part lives.
    baton asks a cheap model (`gpt-6-luna`, with `haiku` as backup) to pick one. It runs in an
    empty temporary folder: Claude with its tools turned off, Codex in its read-only sandbox (it
    still has a shell that can read files, and is told not to use it). It answers in JSON: a route, a runner-up, whether it's
-   sure, and a short reason. If it isn't sure, the route's `cost` settles it: the stronger route
-   for sync, auth or payments, the cheaper one otherwise. Baton prints the choice and the reason
+   sure, and a short reason. If it isn't sure, the route's `cost` settles it, and the cheaper
+   one wins. Between `sensitive_route` and another, the other one wins, unless the work is on sign-in, payments, privacy, sync or
+   stored data. That's so when the sorter's `sensitive` is true or missing, or when the `sensitive_words` or `PROTECTED_WORDS`
+   (`router.py`) are in the task; "don't apply migrations" isn't counted. What it hesitated between is saved as `unsure` in `state.json`, and
+   each sorter call with its tokens in `~/.baton/sorter.jsonl`. With `unsure_hard_lower` off, the stronger route wins for sync, auth or payments
+   and the cheaper one otherwise. Baton prints the choice and the reason
    in one line.
 
    **Area** (`areas.py`), if the project has a map: the sorter's answer also names the area, or
@@ -65,8 +69,11 @@ A plain walk through one run, then where each part lives.
    chose it) says which tool, model and effort.
    - Claude: `claude -p --output-format stream-json --model … --effort … --permission-mode acceptEdits`,
      plus your allow and deny lists, and `--strict-mcp-config` with no servers unless
-     `claude_strict_mcp` is false. Anything not allowed is denied, never asked.
+     `claude_strict_mcp` is false. With `claude_core_tools`, `--tools Read,Edit,Write,Glob,Grep,Bash` and `--disable-slash-commands` leave out
+     every other built-in tool, skills and helper agents; CLAUDE.md still loads. Anything not allowed is denied, never asked.
    - Codex: `codex exec --json --model … --effort … --sandbox workspace-write`.
+   - A run with `--plan-only` gets a prompt of its own (`PLANNER`), and can only read: Claude with `--tools Read,Glob,Grep`, Codex with
+     `--sandbox read-only`, never Grok.
    - Grok, on routes that name it: `grok -p - --output-format streaming-messages-json -m … --effort … --permission-mode
      dontAsk --sandbox workspace`, with an `--allow` rule for each allowed command and a `--deny` rule for each denied
      one (twice, because Grok's `Bash(x *)` doesn't cover a plain `x`). A deny beats an allow from anywhere, including
@@ -78,12 +85,13 @@ A plain walk through one run, then where each part lives.
      can't start baton itself. The prompt goes in on stdin. It holds the task, the rules (no
      deploys or publishing, only the tests that cover the change, `NEEDS_DECISION` instead of
      questions), where to keep the handoff note, and the closing lines to end with
-     (`CHECKS:`, `ALREADY_FAILING:`, `RUN_YOURSELF:`, `NOT_RUN:`). Each tool reads its own project rules file
+     (`CHECKS:`, `ALREADY_FAILING:`, `RUN_YOURSELF:`, `NOT_RUN:`, `MISSING:`). Each tool reads its own project rules file
      (Claude reads CLAUDE.md, Codex reads AGENTS.md); baton hands it the other one, and hands Grok both.
 
 7. **Watching.** Baton reads the worker's events as they arrive and saves after every one: the
    session ID, the files it edits, the commands it runs and whether they failed, its messages and
-   its token counts. `handoff.md` is rewritten each time from what baton saw. Baton writes it,
+   its token counts. Claude's count for a try leaves out compaction and helper agents. They're the difference with `modelUsage`, its count for the whole
+   session, and are kept as the try's `extra` (`counting.py` adds everything up). `handoff.md` is rewritten each time from what baton saw. Baton writes it,
    because a model that has run out of usage can't write anything.
 
 8. **The worker's own note.** The worker keeps `note.md` (goal, approach, decisions, next step,
@@ -103,7 +111,7 @@ A plain walk through one run, then where each part lives.
    - **Too many requests** (Grok only, and checked before the usage limit): wait 60 seconds and carry on, up to three
      times, keeping Grok's turn. After that it goes where a usage limit would send it, but nothing is recorded as used up.
    - **A refused command** (Grok only): Grok's turn ends as `cancelled`, with exit code 0. Baton resumes the
-     session once and says what was refused. The second time, the run is not finished. A command stopped by a `--deny`
+     session once and says what was refused. The second time, it stops as for something missing. A command stopped by a `--deny`
      rule is an error result inside a turn that goes on: it's listed as blocked, never as a command or test that ran.
    - **A Grok turn without a successful result** is never done, whatever its exit code. A command inside it is
      judged by the `exit_code` in its result, because Grok calls a failing test run a success.
@@ -113,6 +121,9 @@ A plain walk through one run, then where each part lives.
    - **Not finished:** the worker says so on its `RESULT:` line. Baton moves the work up once, with the
      handoff: to the route's `escalate` plan, or else to a stronger route's first choice. A route whose
      backup is `stop` and has no `escalate` stops instead, and `baton continue` can pick it up.
+   - **Something isn't there:** the worker names a tool, browser, database or permission on a `MISSING:` line, or its reason for not
+     finishing clearly says so (`isnt_there` in `workers.py`). The run ends as not finished, with `missing` in `state.json`. No retry and no
+     stronger model. `baton continue` carries on in the same session and tells the worker to look again.
    - **"Finished", but it isn't:** if a test that baton saw fail wasn't seen to pass since, or the worker marked a task as failed,
      the run ends as not finished, with exit code 1. Baton doesn't retry it by itself. Failures seen before the first edit don't count
      (`testruns.py` decides which commands are tests, and which later run covers which earlier one). If every task is done and the
@@ -198,6 +209,12 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
   finish, no diff is shown.
 - **Sessions.** Each model resumes its own session, and gets only what it hasn't seen: reports, refusals, and what the other
   model said. A lost or broken session, or the backup's first message, gets the conversation so far (the newest 60,000 characters).
+- **Size, and a new chat** (`chatsize.py`, `carry.py`). Claude's events give the usage of every request, and Codex's session file does
+  (`last_token_usage`); the last one of a reply is the chat's size. Codex's own totals are the whole session's, so the part before the reply is taken off. The size
+  and whether the tip has shown are kept with the session, and each reply's numbers under `replies` in the chat. The server decides on the tip, and
+  the page only shows it. The note is made from the chat, its checklist and its jobs' cards, and shortened until it fits: the chat's
+  answers first, then the person's words, then the rest. It's saved with
+  the new chat's first message, so each model session gets it once.
 - **Pictures** (`pictures.py`). The page shrinks them and uploads each to `/api/picture`, the one route with a limit of its own
   (2.5 MB; everything else keeps 1 MB) and the same checks as the rest. The server reads the bytes to see what they are, names the file, and gives
   the page a ticket that only works for that chat or job. Claude gets image blocks with `--input-format stream-json`, Codex gets
@@ -208,10 +225,14 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 - **Talking** is all in `app.html`, on the browser's own `SpeechRecognition`, so the server has no part in it. It's set to `processLocally`
   unless you allowed online and this computer can't do it. Each time the browser ends a session the page starts another, and takes
   words only from the current one. Words that may still change are in the box itself, and are replaced where they stand.
-- **A job request** is a fenced block marked `baton-job` holding JSON with `task`, `touches` and maybe `pictures`, by name, and nothing else. A
+- **A job request** is a fenced block marked `baton-job` holding JSON with `task`, `touches` and maybe `pictures`, `part` or `plan_first`, and nothing else. A
   request with any other key is dropped, and the page says so. A route name in front of the task is removed. Baton then compares `touches` with the jobs
   this project's chats have running; not knowing counts as overlapping. The job is started with
   `baton run -- <task>` in its own session, so nothing that ends the app ends it.
+- **A plan first** (`planning.py`). With `plan_big_chat_work` on, a request may have `"plan_first": true`. Baton starts that as
+  `baton run --route <sensitive_route> --plan-only`, alone. When it's done, the whole plan is posted as a message. Until then, and until you've written
+  after it, no other job of that chat starts, whatever the model asks. Parts written on the checklist after that remember the plan's run, and
+  their jobs start with `--plan <run>/plan.md --part`, also when you start a held or refused one yourself.
 - **Reports.** Once a second the app looks at the jobs its chats started. One that ended gets its report posted once, also
   if it ended while the app was closed. One that never became a run is shown as refused, held back or
   failed, from baton's exit code and words. `--reviewed` is added only by your button, and only to a task baton refused in that chat.
@@ -236,7 +257,8 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/workers.py` | One attempt: start the worker, read each tool's events into the same few facts, judge how it ended. |
 | `baton/engine.py` | What happens after each attempt: switch, retry, move up, stop. The short report. |
 | `baton/prompts.py` | Everything baton tells workers, and the app's chat. |
-| `baton/runs.py` | Run folders, `state.json`, `handoff.md`, the limits log, the usage-check log, and Grok's lock and temp-folder note. |
+| `baton/runs.py` | Run folders, `state.json`, `handoff.md`, the limits log, the usage-check log, the log of sorter calls, and Grok's lock and temp-folder note. |
+| `baton/counting.py` | Every token used, with compaction, helper agents, sorter calls and chat replies apart, and which runs are undercounted. |
 | `baton/overview.py` | `status` and `stats`, and finding a run by id. |
 | `baton/usage.py` | `baton usage`: plan usage as each tool reported it (Grok's last answer is kept in `~/.baton/grok-usage.json`), runs in the period, the last 10 runs. |
 | `baton/proof.py` | `baton show`: one run's models asked for and reported, sessions, files, tests and handoffs. |
@@ -246,7 +268,10 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/changes.py` | The lines a run changed, compared with how the project was when it started. |
 | `baton/testruns.py` | Which commands ran tests, what came of them, and which failures are still open. |
 | `baton/checklist.py` | The checklist of bigger work on top of a chat. |
+| `baton/planning.py` | A plan first for big work in a chat: when jobs may start, and which parts carry which plan. |
 | `baton/chats.py` | The app's chats: asking the model, job requests, the backup, reports. |
+| `baton/chatsize.py` | How much a chat re-reads, when to suggest a new one and why, and the averages in `baton stats`. |
+| `baton/carry.py` | The "Carried over" note a new chat starts with. |
 | `baton/pictures.py` | Pictures: what counts as one, their names, and uploads waiting for their message. |
 | `baton/reader.py` | The chat's only tool: list, read and search one project's files, and look at its git. |
 | `baton/launch.py`, `baton/signin.py` | Only one app at a time and opening its page; the key, the cookie and the codes. |
@@ -267,6 +292,7 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
   handoff.md             what a backup model is given
   note.md                the worker's own note
   tasks.md               the worker's task list, for the job's card
+  plan.md                the whole plan, if it only planned
   start/                 the commit it started from, and copies of files that already had changes
   changes.json           the files it changed, with line counts (the lines are in changes.diff.json)
   pictures/              the pictures that came with the task or an answer, if any

@@ -3,10 +3,13 @@
 The chat model writes its parts and says which part a job is for. It can add parts and rename them, and that's all: what
 became of a part is read from its jobs, by baton, and only the person can tick, untick or remove one. It's saved in the chat:
 {"n": which list this is, "title", "last": the last number given out, "removed": [names],
- "parts": [{"id": "p1", "name", "jobs": [{"id", "at"}], "set": what the person made of it, "done" or "open", or None}]}
+ "parts": [{"id": "p1", "name", "jobs": [{"id", "at"}], "set": what the person made of it, "done" or "open", or None,
+            "plan": the run whose plan its jobs carry, if there is one}]}
 """
 import json
 import re
+
+from . import planning
 
 BLOCK = re.compile(r"^[ \t]*```[ \t]*baton-parts[ \t]*\n(.*?)^[ \t]*```[ \t]*$\n?", re.M | re.S)
 MOST, NAME, TITLE = 20, 120, 80
@@ -45,21 +48,22 @@ def change(chat, ask, seen):
     if plan and fresh and ask["title"] and ask["title"] != plan["title"] and all(p["state"] == "done" for p in shown(chat, seen)["parts"]):
         plan, known = None, set()  # that work is over, and this is about something else
     if not plan:
-        if len(ask["parts"]) < 2:
+        if len(ask["parts"]) < 2 and not planning.unused(chat):
             return ""  # one job needs no checklist
         chat["parts"] = plan = {"n": chat.get("lists", 0) + 1, "title": ask["title"] or "This work", "last": 0, "removed": [], "parts": []}
         chat["lists"] = plan["n"]
     plan["title"] = ask["title"] or plan["title"]
-    full = False
+    full, written_by = False, planning.for_list(chat, plan["n"])
     for p in ask["parts"]:
         old = next((x for x in plan["parts"] if x["id"] == p["id"]), None) or next((x for x in plan["parts"] if same(x["name"], p["name"])), None)
         if old:
             old["name"] = p["name"]
+            old.update({"plan": written_by} if written_by else {})
         elif len(plan["parts"]) >= MOST:
             full = True
         elif not p["id"] or fresh:  # an id that is gone was a part the person removed
             plan["last"] += 1
-            plan["parts"].append({"id": f"p{plan['last']}", "name": p["name"], "jobs": [], "set": None})
+            plan["parts"].append({"id": f"p{plan['last']}", "name": p["name"], "jobs": [], "set": None, **({"plan": written_by} if written_by else {})})
     return f"a checklist can have at most {MOST} parts" if full else ""
 
 

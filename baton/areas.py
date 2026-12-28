@@ -56,9 +56,10 @@ def look_up(names, cfg, project):
     for name in names:
         area = cfg["areas"][name]
         there = [f for f in area["files"] if exists(project, f)]
+        others = [f for other, a in cfg["areas"].items() if other != name for f in a["files"]]
         found.append({"name": name, "about": area.get("about", ""), "files": there, "tests": area.get("tests", []),
                       "note": area.get("note", ""), "missing": [f for f in area["files"] if f not in there],
-                      "remembered": remembered(name, project, there)})
+                      "remembered": remembered(name, project, there, others)})
     return found
 
 
@@ -68,9 +69,9 @@ def exists(project, entry):
     return (Path(project) / entry).exists()
 
 
-def remembered(name, project, mapped):
+def remembered(name, project, mapped, others):
     """Files that finished runs in only this area changed, most often first, then newest. Files the
-    map already covers, and files that are gone, are left out."""
+    map already covers, files only another area's map covers (others), and files that are gone, are left out."""
     count, order = {}, {}
     for i, run in enumerate(runs.all_runs()):
         s = run.state
@@ -78,7 +79,7 @@ def remembered(name, project, mapped):
             continue
         for f in run.files_touched():
             count[f], order[f] = count.get(f, 0) + 1, i
-    keep = [f for f in count if not f.startswith("..") and (Path(project) / f).is_file() and not covered(f, mapped, project)]
+    keep = [f for f in count if not f.startswith("..") and (Path(project) / f).is_file() and not covered(f, mapped + others, project)]
     return sorted(keep, key=lambda f: (-count[f], -order[f]))[:REMEMBERED]
 
 

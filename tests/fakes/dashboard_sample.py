@@ -56,6 +56,10 @@ def sample(now=None):
         atts = [{"plan": p, "tool": t, "model": m,
                  "tokens": {"input": rnd.randint(8, 60) * 1000, "cached": rnd.randint(80, 900) * 1000, "output": rnd.randint(2, 18) * 1000}}
                 for p, t, m in attempts]
+        for a in atts:
+            long = a["tool"] == "claude" and rnd.random() < 0.3
+            none = {"input": 0, "cached": 0, "output": 0}
+            a["extra"] = {"compaction": {"input": 2000, "cached": 160000, "output": 3000} if long else none, "helpers": none} if a["tool"] == "claude" else {}
         names = {"claude-sonnet-5-6": "sonnet", "claude-haiku-5-5": "haiku"}
         line = (f"balance: {first[0].title()} 5-hour is {rnd.randint(76, 92)}% used, {backup[0].title()} {rnd.randint(10, 40)}%, "
                 f"so starting on {names.get(backup[1], backup[1])} medium ({backup[0]})") if shifted else ""
@@ -63,7 +67,7 @@ def sample(now=None):
                   "checks_failed": "The new test still fails on fractions like 1/3 cup.",
                   "needs_decision": "Should a shared recipe include the cook's private notes?"}[status]
         runs.append({"id": rid, "project": project, "created": created, "task": task, "route": route, "status": status,
-                     "dismissed": False, "attempts": atts, "handoffs": handoffs, "moves_up": moves, "shifted": shifted, "balance_line": line,
+                     "dismissed": False, "low": created < now - 20 * DAY, "attempts": atts, "handoffs": handoffs, "moves_up": moves, "shifted": shifted, "balance_line": line,
                      "tests": tests, "answer": answer, "proof": proof(rid, route, status, task, atts, project, tests, line, answer)})
     runs.sort(key=lambda r: r["created"])
     checks = [{"at": now - d * DAY, "project": PROJECT, "model": "haiku", "effort": "low",
@@ -80,6 +84,9 @@ def sample(now=None):
                         "windows": {"five_hour": window(12, now - 40 * 60), "seven_day": window(22, now + 5 * DAY + 2 * HOUR)}}},
         ],
         "runs": runs, "checks": checks,
+        "calls": [{"kind": kind, "at": now - d * DAY / 2, "project": PROJECT, "extra": {},
+                   "tokens": {"input": 900, "cached": 6000, "output": 60} if kind == "sorter" else {"input": 6000, "cached": 70000, "output": 700}}
+                  for d in range(1, 30) for kind in ("sorter", "chat")],
     }
 
 

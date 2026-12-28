@@ -3,6 +3,7 @@
 Outcomes: done, not_finished, checks_failed, needs_decision, limit, error, interrupted, and for Grok also
 too_many_requests (asked too often, which passes; never a used-up plan) and refused_command (which ends its turn).
 With pictures there is one more: cant_see, when the worker couldn't look at them all.
+And missing: it couldn't finish because a tool, browser, database or permission isn't there.
 """
 import glob
 import json
@@ -12,7 +13,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import jobs, limits, runs, testruns, tools
+from . import chatsize, jobs, limits, runs, testruns, tools
 
 CANT_SEE = re.compile(r"^[\s*_`]*CANT_SEE_PICTURES\b[\s*_`:]*(.*)$", re.M)
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -28,17 +29,23 @@ BLOCKED = re.compile(r"operation not permitted|sandbox|read-only file system|per
 def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None):
     """shown is the names of the run's pictures to give it now. live counts what changed meanwhile (changes.Live)."""
     project = Path(run.state["project"])
-    att = {"n": len(run.state["attempts"]) + 1, "plan": key, "tool": plan["tool"], "model": plan["model"],
+    s = run.state
+    att = {"n": len(s["attempts"]) + 1, "plan": key, "tool": plan["tool"], "model": plan["model"],
            "effort": plan["effort"], "model_id": None, "started": runs.now(), "session": session,
            "tokens": {"input": 0, "output": 0, "cached": 0}, "files": [], "tests": [], "messages": [], "said_at": [],
            "errors": [], "blocked": [], "actions": [], "not_run": [], "outcome": None, "detail": ""}
     if shown:
         att["pictures"] = list(shown)
+    att["savings"] = dict(cfg["savings"])  # which were on, so jobs with and without one can be compared
     run.state["attempts"].append(att)
     run.save()
     grok = plan["tool"] == "grok"
     run.keep_tasks()
     events = {"claude": ClaudeEvents, "codex": CodexEvents, "grok": GrokEvents}[plan["tool"]](att, project, run.dir, cfg)
+    if plan["tool"] == "codex":
+        events.earlier = run.state["attempts"][:-1]
+    if plan["tool"] == "claude":
+        events.before = used_before(run.state["attempts"][:-1], session)
     if grok:
         run.lend_note()
         events.note_dir = os.path.realpath(run.note_for("grok").parent)
@@ -46,7 +53,7 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
     (run.dir / f"attempt-{att['n']}.prompt.txt").write_text(prompt)
     stderr_path = run.dir / f"attempt-{att['n']}.stderr"
     files = [run.picture(name) for name in shown]
-    cmd, given = tools.worker_command(plan, project, run.dir, cfg, session, files), tools.stdin_for(plan, prompt, files)
+    cmd, given = tools.worker_command(plan, project, run.dir, cfg, session, files, bool(s.get("plan_only"))), tools.stdin_for(plan, prompt, files)
     with open(stderr_path, "w") as stderr:
         proc = subprocess.Popen(cmd, cwd=project, env=tools.clean_env(plan["tool"]), stdin=subprocess.PIPE, umask=tools.USER_UMASK,
                                 stdout=subprocess.PIPE, stderr=stderr, text=True)
@@ -92,6 +99,9 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
             raise
     if plan["tool"] == "codex" and events.session:
         att["model_id"], att["confirmed_effort"] = codex_session_model(events.session)
+        if not events.totals:  # it was cut off before it gave its totals, but its session file has them
+            events.use(chatsize.codex_total(events.session))
+    att["counted"] = events.totals or not (att["actions"] or att["messages"])
     if grok:
         run.collect_note(done=True)
     judge(att, code, stderr_path.read_text(), cfg)
@@ -100,6 +110,13 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
     att["ended"] = runs.now()
     run.save()
     return att
+
+
+def used_before(earlier, session):
+    """What a Claude session had used when this attempt began: {model: tokens}. Claude's own count goes on over the
+    whole session. None when an attempt in it didn't leave one, so what this one adds can't be told."""
+    same = [a for a in earlier if session and a.get("session") == session]
+    return same[-1].get("session_usage") if same else {}
 
 
 def judge(att, exit_code, stderr, cfg):
@@ -131,13 +148,34 @@ def judge(att, exit_code, stderr, cfg):
     gave_up = re.findall(r"^[\s*_`]*RESULT:[\s*_`]*(finished|not[ _]finished)\b[\s*_`]*[:.,-]?[ \t]*(.*)$", final, re.M | re.I)
     if att["outcome"] == "done" and gave_up and gave_up[-1][0].lower() != "finished":
         att["outcome"], att["detail"] = "not_finished", gave_up[-1][1].strip()[:300] or "it didn't say why"
+    if att["outcome"] != "done" or not gave_up:  # one that says it finished, with nothing failing, did
+        said = [x for x in re.findall(r"^[ \t*_`]*MISSING:[ \t*_]*(\S.*?)[ \t*_]*$", final, re.M) if not re.match(r"(none|nothing|n/a|no|-)?[\s.]*(\(|$)", x, re.I)]
+        if not said and att["outcome"] == "not_finished" and isnt_there(att["detail"]):
+            said = [att["detail"]]  # it said so in its own words
+        if said:
+            att["outcome"], att["detail"], att["missing"] = "missing", "; ".join(said)[:300], [x[:300] for x in said]
+
+
+THING = (r"(?:browsers?|chrome|chromium|playwright|puppeteer|simulators?|emulators?|xcode|postgres(?:ql)?|mysql|redis|sqlite|databases?|docker|"
+         r"containers?|pytest|node|npm|cargo|nginx|network|internet|localhost|credentials?|passwords?|log ?in|api keys?|sandbox|permissions?|tools?|commands?|scripts?)")
+LACK = (r"(?:is(?:n['’]t| not) (?:there|here|installed|available|running|allowed|permitted|reachable)|(?:not|never) (?:installed|available|running|allowed|permitted|reachable)|"
+        r"(?:is|was|were|are|being)? ?(?:missing|unavailable|denied|blocked)|(?:launch )?failure|(?:couldn['’]t|could not|can['’]t|cannot) (?:start|launch|be (?:started|launched|reached)))")
+NOT_THERE = re.compile(rf"\b(?:no|without(?: a| an)?|missing(?: a| an)?|(?:needs?|requires?)(?: to run with)?(?: a| an)?(?: (?:local|running|real))+) (?:\w+ )?{THING}\b"
+                       rf"|\b{THING}\b[^.;,]{{0,30}}?\b{LACK}|\b(?:blocked|prevented|stopped|denied) by (?:the |a )?(?:\w+ )?{THING}\b"
+                       r"|\b(?:couldn['\u2019]?t|could not|can['\u2019]?t|cannot) (?:be )?(?:run|done) here\b", re.I)
+
+
+def isnt_there(why):
+    """Whether a worker's reason for not finishing is that something isn't there. Careful on purpose: anything else, like
+    work that was too hard, still goes to a stronger model."""
+    return bool(NOT_THERE.search(why)) and not re.search(r"\bstronger (?:model|worker)", why, re.I)
 
 
 def look_at_sight(att, unseen):
     """A worker that didn't see the pictures hasn't done, asked or failed anything that counts."""
     if "blind" in att:  # baton stopped it
         att["outcome"], att["detail"] = "cant_see", att["blind"]
-    elif att["outcome"] in ("done", "needs_decision", "not_finished", "checks_failed"):
+    elif att["outcome"] in ("done", "needs_decision", "not_finished", "missing", "checks_failed"):
         said = CANT_SEE.search(att["messages"][-1] if att["messages"] else "")
         if said or unseen:
             att["outcome"] = "cant_see"
@@ -197,7 +235,7 @@ def checks(att, final):
 
 
 SUMMARY = re.compile(r"^[ \t*_`]*SUMMARY:[ \t*_]*(\S.*?)[ \t*_]*$", re.M)
-BOOKKEEPING = re.compile(r"^[ \t]*(RESULT|CHECKS|ALREADY_FAILING|RUN_YOURSELF|NOT_RUN):.*$\n?|^[ \t*_`]*SUMMARY:.*$\n?", re.M)
+BOOKKEEPING = re.compile(r"^[ \t]*(RESULT|CHECKS|ALREADY_FAILING|RUN_YOURSELF|NOT_RUN|MISSING):.*$\n?|^[ \t*_`]*SUMMARY:.*$\n?", re.M)
 
 
 def answer_text(text):
@@ -214,6 +252,7 @@ def closing_lines(text, label):
 class Events:
     """Turns one tool's events into the same few facts: session, files, tests, messages, tokens, errors."""
     sandboxed = False  # Codex runs commands in a sandbox; Claude's commands are gated by permissions instead
+    totals = False  # whether the tool gave its token totals. Without them, some of what it used isn't known
     unseen = {}  # pictures Grok still has to open: file -> name. Claude and Codex are handed theirs
 
     def __init__(self, att, project, run_dir, cfg):
@@ -267,13 +306,19 @@ class Events:
 
 
 class ClaudeEvents(Events):
+    before = {}  # what its session had used already, per model; None when that isn't known
+
     def __init__(self, *a):
         super().__init__(*a)
         self.pending = {}
+        self.helped, self.squeezed = False, 0  # whether helper agents ran, and the tokens each compaction read
 
     def feed(self, e):
         kind = e.get("type")
-        if kind == "system" and e.get("subtype") == "init":
+        self.helped = self.helped or bool(e.get("parent_tool_use_id"))
+        if kind == "system" and e.get("subtype") == "compact_boundary":
+            self.squeezed += (e.get("compact_metadata") or {}).get("pre_tokens") or 0
+        elif kind == "system" and e.get("subtype") == "init":
             self.session = e.get("session_id")
             self.att["model_id"] = e.get("model")
             want = self.expected.get(self.att["model"])
@@ -289,6 +334,7 @@ class ClaudeEvents(Events):
                     (self.att["errors"] if e.get("error") else self.att["messages"]).append(part["text"])
                 elif part.get("type") == "tool_use":
                     self.pending[part.get("id")] = (part.get("name"), part.get("input") or {})
+                    self.helped = self.helped or part.get("name") in ("Agent", "Task")
                     self.doing(*self.pending[part.get("id")])
         elif kind == "user":
             self.att["now"] = ""
@@ -306,10 +352,9 @@ class ClaudeEvents(Events):
                         continue  # never ran; listed from permission_denials instead
                     self.ran(args.get("command", ""), failed, output)
         elif kind == "result":
-            usage = e.get("usage") or {}
-            self.att["tokens"]["input"] += usage.get("input_tokens", 0) + usage.get("cache_creation_input_tokens", 0)
-            self.att["tokens"]["cached"] += usage.get("cache_read_input_tokens", 0)
-            self.att["tokens"]["output"] += usage.get("output_tokens", 0)
+            for k, n in (tools.claude_tokens(e.get("usage")) or {}).items():
+                self.att["tokens"][k] += n
+            self.beyond(tools.per_model(e.get("modelUsage")))
             text = e.get("result") or ""
             if e.get("is_error") or e.get("subtype") != "success":
                 self.att["errors"].append(text or e.get("subtype", "error"))
@@ -319,6 +364,40 @@ class ClaudeEvents(Events):
                 args = d.get("tool_input") or {}
                 what = args.get("command") or args.get("file_path") or ""
                 self.att["blocked"].append(f"permission denied: {d.get('tool_name')}({what[:150]})")
+
+
+    def beyond(self, session):
+        """What Claude used and left out of its `usage`: compaction and helper agents. session is its own count of
+        everything, per model, since the session began. Helpers include the small calls it makes by itself."""
+        if not session:
+            self.totals = not any(self.att["tokens"].values())  # it says nothing, which is right when it used nothing
+            if self.totals:
+                self.att["extra"] = {"compaction": dict(NOTHING), "helpers": dict(NOTHING)}
+                self.att["session_usage"] = self.before
+            return
+        self.att["session_usage"] = session
+        if self.before is None:
+            return
+        self.totals = True
+        main = (self.att.get("model_id") or "?").split("[")[0]
+        own, others = dict(NOTHING), dict(NOTHING)
+        for model, now in session.items():
+            was = self.before.get(model) or NOTHING
+            was = was if all(now[k] >= was[k] for k in now) else NOTHING  # its count began again
+            for k in now:
+                (own if model.split("[")[0] == main else others)[k] += now[k] - was[k]
+        own = {k: max(0, own[k] - self.att["tokens"][k]) for k in own}
+        if not self.squeezed:
+            compaction = dict(NOTHING)
+        elif not self.helped:
+            compaction = own
+        else:  # both are in the same number, and each compaction said how much it read
+            cached = min(own["cached"], self.squeezed)
+            compaction = {"input": min(own["input"], self.squeezed - cached), "cached": cached, "output": 0}
+        self.att["extra"] = {"compaction": compaction, "helpers": {k: others[k] + own[k] - compaction[k] for k in own}}
+
+
+NOTHING = {"input": 0, "cached": 0, "output": 0}
 
 
 class GrokEvents(ClaudeEvents):
@@ -348,6 +427,7 @@ class GrokEvents(ClaudeEvents):
             for ours, theirs in (("input", "input_tokens"), ("input", "cache_creation_input_tokens"),
                                  ("cached", "cache_read_input_tokens"), ("output", "output_tokens")):
                 self.att["tokens"][ours] += usage.get(theirs) or 0
+            self.totals = bool(usage)
             self.att["stop_reason"] = e.get("stop_reason")
             if e.get("subtype") == "success" and not e.get("is_error"):
                 self.att["finished"] = time.time()
@@ -398,6 +478,7 @@ class GrokEvents(ClaudeEvents):
 
 class CodexEvents(Events):
     sandboxed = True
+    earlier = ()  # the run's attempts before this one
 
     def feed(self, e):
         kind = e.get("type")
@@ -425,15 +506,21 @@ class CodexEvents(Events):
             elif sort == "error":
                 self.att["errors"].append(item.get("message", ""))
         elif kind == "turn.completed":
-            usage = e.get("usage") or {}
-            cached = usage.get("cached_input_tokens", 0)
-            self.att["tokens"]["input"] += usage.get("input_tokens", 0) - cached
-            self.att["tokens"]["cached"] += cached
-            self.att["tokens"]["output"] += usage.get("output_tokens", 0)
+            self.use(e.get("usage"))
         elif kind == "turn.failed":
             self.att["errors"].append((e.get("error") or {}).get("message", "turn failed"))
         elif kind == "error":
             self.att["errors"].append(e.get("message", ""))
+
+    def use(self, usage):
+        if usage:
+            self.totals = True
+            cached = usage.get("cached_input_tokens", 0)
+            total = {"input": usage.get("input_tokens", 0) - cached, "cached": cached, "output": usage.get("output_tokens", 0)}
+            # Codex gives the whole session's total, so what earlier attempts in the same session counted is taken off.
+            before = {k: sum(a["tokens"][k] for a in self.earlier if self.session and a.get("session") == self.session) for k in total}
+            own = all(total[k] >= before[k] for k in total)
+            self.att["tokens"].update({k: total[k] - before[k] for k in total} if own else total)
 
 
 WRITES = [re.compile(p) for p in (

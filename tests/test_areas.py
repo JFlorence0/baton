@@ -117,6 +117,23 @@ class Areas(BatonTest):
         run = self.runs()[-1].name
         self.assertIn("area: shopping-list, starting in src/shoppingList/, src/aisles.ts", self.baton("show", run)[1])
 
+    def test_does_not_remember_files_that_only_another_area_lists(self):
+        wrote = {"src/aisles.ts": "a", "src/sharing/link.ts": "b", "src/both.ts": "c"}
+        (self.project / "src/sharing").mkdir()
+        self.scenario(claude=[{"do": "ok", "write": wrote}, "ok"])
+        self.baton("run", "feature: share the shopping list")
+        self.assertIn("(+3 from earlier runs)", self.baton("run", "feature: sort the shopping list", "--dry-run")[1])
+        # the area is split: sharing gets its own, and one file belongs to both
+        lists = {**AREAS["shopping-list"], "files": ["src/shoppingList/", "src/both.ts"]}
+        self.set_config(areas={**AREAS, "shopping-list": lists, "sharing": {"files": ["src/sharing/", "src/both.ts"]}})
+        code, out = self.baton("run", "feature: sort the shopping list")
+        self.assertEqual(code, 0, out)
+        self.assertIn("area: shopping-list (+1 from earlier runs)", out)
+        told = self.prompt("claude")
+        self.assertIn("also changed by earlier tasks here: src/aisles.ts\n", told)
+        self.assertIn("- src/both.ts\n", told)
+        self.assertNotIn("src/sharing", told)
+
     def test_does_not_learn_from_failed_or_mixed_runs(self):
         self.scenario(claude=[{"do": "error", "write": {"src/bad.ts": "a"}},
                               {"do": "ok", "write": {"src/mixed.ts": "b"}}, "ok"])

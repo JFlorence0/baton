@@ -49,6 +49,7 @@ class App:
     def __init__(self, started_in, behind=False):
         self.lock = threading.RLock()
         self.behind = behind  # whether launchd runs it in the background
+        self.address = ""  # the page's own, once it has one
         self.code = update.Code()
         self.gate, self.doing, self.closing = threading.Lock(), 0, False
         self.asked, self.passed, self.failed = False, None, (None, "")  # a restart: wanted, the code that passed its trial, and the code that didn't with why
@@ -174,7 +175,11 @@ class App:
     def send(self, body):
         chat = text_of(body, "chat") if body.get("chat") else None
         added = body.get("pictures") or []
-        return {"chat": self.chats.send(self.project, chat, "" if added and not body.get("text") else text_of(body, "text"), body.get("direct") is True, added)}
+        carried = {"from": text_of(body, "from"), **{k: text_of(body, name) if body.get(name) else "" for k, name in (("text", "note"), ("more", "more"))}} if body.get("from") else None
+        return {"chat": self.chats.send(self.project, chat, "" if added and not body.get("text") else text_of(body, "text"), body.get("direct") is True, added, carried)}
+
+    def carry(self, query):
+        return self.chats.carry(self.project, query.get("id"), self.address)
 
     # Pictures
     def upload(self, query, data):
@@ -389,7 +394,7 @@ class App:
             while time.time() < until and self.project == project:
                 time.sleep(0.5)
 
-    READS = {"api/state": state, "api/job": job, "api/job/changes": changes, "api/chat": chat}
+    READS = {"api/state": state, "api/job": job, "api/job/changes": changes, "api/chat": chat, "api/chat/carry": carry}
     ACTS = {"api/project": choose, "api/project/add": add, "api/background": set_login, "api/restart": restart, "api/sounds": set_sounds, "api/sounds/hear": hear, "api/chat/send": send, "api/chat/stop": quiet, "api/chat/part": part,
             "api/chat/override": override, "api/chat/start": start,
             "api/job/stop": stop, "api/job/answer": answer, "api/job/retry": retry, "api/job/handover": hand_over, "api/job/stronger": stronger, "api/job/dismiss": dismiss}
@@ -658,6 +663,7 @@ def serve(project, behind=False):
         return 0 if told["end"] else 1
     signin.key(make=True)
     app = server.app = App(project, behind)
+    app.address = f"http://{server.host}/"
     if behind and background.is_on():
         background.put_starter()
     tell(port=server.port, waiting=None)

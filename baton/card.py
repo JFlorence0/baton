@@ -23,7 +23,7 @@ def of(run, status, cfg):
         state = "check" if engine.to_check(run, tests) else "unfinished"
     tasks = s.get("tasks") or {}
     known = files(run)
-    return {"id": run.id, "state": state, "title": bare(tasks.get("title", "")), "task": s["task"][:300], "summary": bare(summary(s, last, status, state)),
+    return {"id": run.id, "state": state, "title": bare(tasks.get("title", "")) or ("Plan: " + " ".join(s["task"].split())[:80] if s.get("plan_only") else ""), "task": s["task"][:300], "summary": bare(summary(s, last, status, state)),
             "tasks": listed(tasks.get("list", []), state, status), "doing": last.get("now", "") if state == "working" else "",
             "files": known["files"][:FILES], "totals": known["totals"], "changes": known["changes"],
             "tests": {k: tests[k] for k in ("state", "count", "names", "old", "commands", "claimed")} | {"not_run": len(run.not_run())},
@@ -40,6 +40,8 @@ def summary(s, last, status, state):
     """The worker's sentence about how it ended, unless baton knows better."""
     if state in ("working", "stopped", "waiting"):
         return ""
+    if s.get("missing"):
+        return f"It can't finish without this, which isn't here: {'; '.join(s['missing'])}. Baton didn't try again."
     if last.get("outcome") == "done" and state == "unfinished":  # it said it was finished
         return s.get("message") or "The worker said it finished, but a test still failed when baton last saw it run."
     if last.get("summary"):

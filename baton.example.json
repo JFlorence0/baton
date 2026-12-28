@@ -1,5 +1,5 @@
 {
-  "_about": "Generic baton config. A project's own .baton.json is laid on top of this: its top-level keys replace these, except 'refuse', where the project's rules come first and these still apply, and 'balance', where the project's settings replace only the ones it names.",
+  "_about": "Generic baton config. A project's own .baton.json is laid on top of this: its top-level keys replace these, except 'refuse', where the project's rules come first and these still apply, and 'balance', 'chat_size' and 'savings', where the project's settings replace only the ones it names.",
 
   "routes": {
     "hard":    {"use_for": "sync, auth, payments, hard bugs, large features across several parts of the system", "first": "opus high",     "backup": "gpt-6.3-astra high", "cost": 5, "balance": "no"},
@@ -26,9 +26,14 @@
   "sorter": {"first": "gpt-6-luna low", "backup": "haiku low"},
   "_chat_how": "The models you talk to in `baton app`. When the first hits its limit, the backup carries on from the saved conversation. Claude or Codex only.",
   "chat": {"first": "sonnet medium", "backup": "gpt-6.2-sol medium"},
+  "_chat_size_how": "When `baton app` suggests a new chat, in tokens the model re-reads with each message. From tip_from: when the work is finished, or the last message was more than away_minutes ago. Over warn_over: always, as a warning. Over firm_over: in firmer words.",
+  "chat_size": {"tip_from": 50000, "warn_over": 120000, "firm_over": 200000, "away_minutes": 60},
   "sensitive_words": ["sync", "auth", "login", "log in", "sign in", "password", "token", "oauth", "payment", "billing", "subscription", "checkout", "stripe", "refund", "invoice"],
   "sensitive_route": "hard",
   "default_route": "small",
+
+  "_savings_how": "Ways to use less of your plans. Set one to false to turn it off; which were on is saved with every job. claude_core_tools: Claude workers start with only the tools they need, and without skills or helper agents. read_parts: Claude workers are asked to search first and read only the part they need of files over about 400 lines. unsure_hard_lower: when the sorter is unsure about the sensitive_route, start on its other choice, but never for sign-in, payments, privacy, sync or data changes. plan_big_chat_work: in the app's chat, hard work likely to change more than about 15 files gets a planning job first, and you see the plan before any part starts.",
+  "savings": {"claude_core_tools": true, "read_parts": true, "unsure_hard_lower": true, "plan_big_chat_work": true},
 
   "failed_checks_before_escalate": 2,
   "translation_script": null,

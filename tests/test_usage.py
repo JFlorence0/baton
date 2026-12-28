@@ -2,6 +2,7 @@
 import builtins
 import json
 import os
+import re
 import sys
 import time
 
@@ -148,6 +149,9 @@ class PlanUsage(UsageTest):
             if source.name == "app.py":  # it answers this computer's browser; nothing in it can call out
                 for line in serves:
                     text = text.replace(line, "")
+            if source.name == "update.py":  # it asks its own trial page on this computer, and nothing else
+                self.assertEqual(set(re.findall(r"http\.client\.\w+(?:\([^,)]*)?", text)), {'http.client.HTTPConnection("127.0.0.1"', "http.client.HTTPException"})
+                text = text.replace("import http.client\n", "")
             self.assertNotRegex(text, r"\b(import (socket|urllib|http|requests|ssl)|from (urllib|http))\b", source.name)
 
 

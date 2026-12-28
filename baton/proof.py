@@ -1,8 +1,8 @@
 """`baton show <run>`: the evidence for one run, from what the tools themselves reported. Read-only."""
-from . import finding
+from . import counting, finding
 from .balance import numbers_lines
 from .config import describe
-from .overview import status_of
+from .overview import short, status_of
 from .runs import plain
 from .workers import answer_text
 
@@ -29,11 +29,14 @@ def show(run, cfg):
              f"project: {s['project']}",
              "task: " + s["task"].replace("\n", "\n      "),
              f"route: {s['route']}, because {s['reason']}"] + [
+             "only planned: it wrote a plan and could change nothing" for _ in range(bool(s.get("plan_only")))] + [
+             f"one part of the plan from {s['part_of_plan']}" for _ in range(bool(s.get("part_of_plan")))] + [
              f"picture: {run.picture(name)}" for name in s.get("pictures", [])] + [
              "refusal check: " + n.removeprefix("baton → ") for n in s.get("refusal_check", [])] + area_lines(s) + balance_lines(s) + [
              f"started {s['started']}, last update {s['updated']}",
              "attempts:"] + (body or ["  none"])
 
+    lines += savings_lines(s) + counting.of_run(run, short)
     lines.append(finding.line(run))
     files = run.files_touched()
     lines += ["files touched (from the workers' own events):"] + ([f"  {f}" for f in files] or ["  none"])
@@ -43,7 +46,7 @@ def show(run, cfg):
         lines.append(f"  {result:8}{plain(t['command']).splitlines()[0][:150]}" + ("  (before any edit)" if t["before_edits"] else ""))
     if not run.tests():
         lines.append("  none")
-    for label, items in (("not run here, for you to run", run.not_run()),
+    for label, items in (("MISSING here, so it couldn't finish", s.get("missing")), ("not run here, for you to run", run.not_run()),
                          ("already failing before the run (not counted)", _all(atts, "already_failing")),
                          ("blocked", _all(atts, "blocked")),
                          ("run yourself", _all(atts, "run_yourself"))):
@@ -84,6 +87,13 @@ def reported_model(a, cfg):
     if effort and effort != a["effort"]:
         wrong.append(f"asked for effort {a['effort']}, but Codex reported {effort}")
     return f"Codex reported {got}" + (f", effort {effort}" if effort else ", effort not reported"), wrong
+
+
+def savings_lines(s):
+    if "savings" not in s:
+        return ["savings settings: not recorded (this run started before baton had them)"]
+    on, off = ([k for k, v in s["savings"].items() if v is is_on] for is_on in (True, False))
+    return [f"savings settings: on: {', '.join(on) or 'none'}" + (f"; off: {', '.join(off)}" if off else "")]
 
 
 def area_lines(s):

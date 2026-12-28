@@ -1,10 +1,11 @@
 """The checklist on top of a chat: the chat model writes its parts, baton says how each one stands, and only you can tick or remove one."""
 import json
+import time
 import unittest
 
 from app_helpers import wait_for
 from test_card_page import PageTest
-from test_cards import DONE, ENDS, FAIL, PASS, CardTest
+from test_cards import DONE, ENDS, FAIL, LIST, PASS, CardTest
 from test_dashboard import CHROME
 
 
@@ -173,6 +174,68 @@ class OnThePage(PageTest, ListTest):
         self.page.wait("document.querySelectorAll('#parts .part').length === 2")
         self.page.do("Emulation.setDeviceMetricsOverride", width=390, height=800, deviceScaleFactor=1, mobile=False)
         self.page.wait("document.querySelector('#scroll').scrollWidth <= innerWidth && document.querySelector('#parts .jc').scrollWidth <= document.querySelector('#parts .jc').clientWidth")
+
+    PULSES = "[...document.querySelectorAll('#scroll .jc .dot, #scroll .jc-bar .now')]"
+    WATCH = """window.seen = []; (function frame() {
+      var at = document.timeline.currentTime % 2000 / 2000;
+      """ + PULSES + """.forEach(function (e) {
+        var a = e.getAnimations().find(function (a) { return a.animationName === 'live'; }), off = a ? Math.abs(a.effect.getComputedTiming().progress - at) : 1, clear = 1;
+        for (var up = e; up; up = up.parentElement) clear *= getComputedStyle(up).opacity;
+        seen.push([Math.min(off, 1 - off), clear]);
+      });
+      window.going = requestAnimationFrame(frame);
+    })(); 1"""
+
+    def test_only_the_active_step_pulses_and_a_refresh_leaves_it_in_time(self):
+        steps = [["tasks", LIST.format("x", " ", " ")], ["edit", "b.txt", "1\n"], ["until", "edit"], ["edit", "old.txt", "one\n"], ["until", "tick"], ["tasks", LIST.format("x", "x", " ")], ["edit", "b.txt", "1\n2\n"], ["until", "never"]]
+        self.scenario(chat=[block("Refactor", "a", "b") + job("one", ["old.txt", "b.txt"], "p1")], claude=[dict(OK, script=steps)])
+        self.says("go")
+        self.look("chat/" + self.chat)
+        active = "[...document.querySelectorAll('.jc-task')].filter(t => t.querySelector('.dot.live')).map(t => t.querySelector('b').textContent).join()"
+        self.page.wait(active + " === 'Hide secret files'")
+        self.assertEqual(self.page.js(self.PULSES + ".length"), 5)  # a dot and a piece of the bar, in the checklist and in the card, and the card's heading
+        self.assertEqual(self.page.js("[document.querySelector('.jc-task [role=img]').ariaLabel, document.querySelector('.tick.live').ariaLabel, document.querySelectorAll('.jc-task')[1].textContent.includes('▶')]"), ["In progress", "Part 1: a, in progress", False])
+        middles = self.page.js("""[...document.querySelectorAll('.tick, .mark')].map(function (e) { var r = document.createRange(); r.selectNodeContents(e); r = (e.querySelector('.dot') || r).getBoundingClientRect(); return r.left + r.width / 2; })""")
+        self.assertLess(max(middles) - min(middles), 1)
+        time.sleep(0.5)  # past the fade of what just appeared
+        self.page.js("document.querySelectorAll('#scroll .jc').forEach(function (c) { c.old = true; }); 1")
+        self.page.js(self.WATCH)
+        (self.fake / "edit").write_text("")  # both are drawn anew, on the same step
+        self.page.wait("[...document.querySelectorAll('#scroll .jc')].every(c => !c.old)")
+        time.sleep(0.5)
+        seen = self.page.js("cancelAnimationFrame(going); seen")
+        self.assertGreater(len(seen), 40)
+        self.assertLess(max(off for off, _ in seen), 0.05)
+        self.assertEqual({clear for _, clear in seen}, {1})
+        (self.fake / "tick").write_text("")
+        self.page.wait(active + " === 'Update the README'")
+        time.sleep(0.5)  # the same
+        colors = "[...new Set(" + self.PULSES + ".map(e => getComputedStyle(e).backgroundColor))]"
+        for theme, accent in (("light", "rgb(79, 109, 138)"), ("dark", "rgb(110, 140, 168)")):
+            self.page.do("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": theme}, {"name": "prefers-reduced-motion", "value": "reduce"}])
+            self.assertEqual(self.page.js(colors), [accent])
+            self.assertEqual(self.page.js(self.PULSES + ".flatMap(e => e.getAnimations()).length"), 0)
+
+    def test_it_stops_pulsing_however_the_job_ends(self):
+        def then(name, **more):
+            return dict({"do": "ok", "script": [["tasks", LIST.format("x", " ", " ")], ["edit", f"{name}.txt", "1\n"], ["until", name]], "answer": ENDS}, **more)
+        ends = {"job one": then("one", answer="NEEDS_DECISION: Which colour?\n- A: blue"), "job two": then("two", answer="No.\nRESULT: not finished: it broke"), "job three": then("three"), "job four": then("four")}
+        self.scenario(chat=[block("Work", "a", "b", "c", "d") + "".join(job(k[4:], [f"{k[4:]}.txt"], f"p{n}") for n, k in enumerate(ends, 1))], claude=[{"by": ends}])
+        self.says("go")
+        self.until(*["working"] * 4)
+        ids = wait_for(lambda: (lambda got: all(got) and got)([p["job"] for p in self.shown()["parts"]["parts"]]), what="the jobs to start")
+        for n, (how, state) in enumerate((("one", "waiting"), ("two", "failed"), ("three", "done"), ("stop", "failed"))):
+            self.look("job/" + ids[n])
+            card = "[...document.querySelectorAll('#job .jc .dot.live, #job .jc-bar .now')].length"
+            self.page.wait(card + " === 3")
+            if how == "stop":
+                self.post("job/stop", job=ids[n])
+            else:
+                (self.fake / how).write_text("")
+            self.page.wait(card + " === 0", 20)
+            wait_for(lambda: self.parts()[n][2] == state, what=f"{state}, not {self.parts()}")
+            self.look("chat/" + self.chat)
+            self.page.wait(f"document.querySelectorAll('#parts .tick .dot.live').length === {3 - n} && document.querySelectorAll('#parts .jc-bar .now').length === {3 - n}")
 
 
 del PageTest, CardTest

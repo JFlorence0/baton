@@ -3,7 +3,7 @@ import time
 from collections import defaultdict
 from datetime import datetime
 
-from . import finding, runs
+from . import chatsize, counting, finding, runs
 
 
 def status_of(run):
@@ -54,10 +54,11 @@ def status(project, everywhere=False):
     return "\n".join(lines[:9])
 
 
-def stats(project, everywhere=False):
+def stats(project, everywhere=False, away_minutes=60):
+    chats = chatsize.stats(project, everywhere, away_minutes)
     chosen = [r for r in runs.all_runs() if everywhere or r.state["project"] == str(project)]
     if not chosen:
-        return "baton: no runs yet."
+        return "\n".join(["baton: no runs yet."] + counting.lines([], project, everywhere, short) + chats)
     by_route = defaultdict(lambda: defaultdict(int))
     by_tool = defaultdict(lambda: defaultdict(int))
     for r in chosen:
@@ -84,7 +85,7 @@ def stats(project, everywhere=False):
     lines.append(f"{'tool':12}{'tries':>5}{'limits':>14}{'input':>8}{'cached':>10}{'output':>10}")
     for name, t in sorted(by_tool.items()):
         lines.append(f"{name:12}{t['attempts']:>5}{t['limits']:>14}{short(t['input']):>8}{short(t['cached']):>10}{short(t['output']):>10}")
-    return "\n".join(lines + finding.compare(chosen))
+    return "\n".join(lines + counting.lines(chosen, project, everywhere, short) + finding.compare(chosen) + chats)
 
 
 def short(n):

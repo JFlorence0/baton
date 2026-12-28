@@ -10,9 +10,11 @@ After each attempt:
                      and show reset times
   not_finished    -> the worker says it gave up: move up once, to the route's 'escalate' plan or else the
                      next stronger route's first choice; stop if it was already moved up
+  missing         -> a tool, browser, database or permission isn't there: stop and name it (the run is
+                     not_finished). No retry and no stronger model, because neither would find it there either
   too_many_requests -> Grok only: wait a minute and carry on, up to three times, then switch like a limit,
                      but never recorded as one
-  refused_command -> Grok only: tell it what was refused and carry on, once; the second time is not_finished
+  refused_command -> Grok only: tell it what was refused and carry on, once; the second time it stops, like missing
   cant_see        -> the worker couldn't look at the job's pictures: that model is left out of this run, and
                      the route's next choice that can see them takes over; stop if there is none
   checks_failed   -> retry in the same session; after failed_checks_before_escalate failures (2),
@@ -29,9 +31,10 @@ WAITS = 3  # how many times one run waits when Grok says it's asked too often
 WAIT_SECONDS = float(os.environ.get("BATON_GROK_WAIT") or 60)  # tests set it shorter
 
 
-def start(cfg, project, choice, plan_text="", balanced=None, loaded=()):
-    """loaded is the task's pictures, from pictures.load."""
-    want = {"pictures": [name for name, _ in loaded]}
+def start(cfg, project, choice, plan_text="", balanced=None, loaded=(), plan_only=False, plan_from=None):
+    """loaded is the task's pictures, from pictures.load. plan_only is a job that writes a plan and changes nothing.
+    plan_from is the run whose plan this is one part of: its id, or "a file"."""
+    want = {"pictures": [name for name, _ in loaded], "plan_only": plan_only}
     key = startable(cfg, choice["route"], want)
     if balanced and balanced["start"] == "backup" and key == "first":
         why = blind(config.plan(cfg["routes"][choice["route"]]["backup"], cfg), want)
@@ -45,6 +48,13 @@ def start(cfg, project, choice, plan_text="", balanced=None, loaded=()):
     run = runs.Run.create(project, choice["task"], choice["route"], choice["reason"], plan_text)
     run.state["current"] = key
     run.state["areas"] = choice.get("areas", [])  # kept with the run, so a backup gets the same map
+    run.state["savings"] = dict(cfg["savings"])  # which were on when it started
+    if choice.get("unsure"):
+        run.state["unsure"] = choice["unsure"]  # what the sorter hesitated between, and what kept it on the stronger one
+    if plan_only:
+        run.state["plan_only"] = True
+    if plan_from:
+        run.state["part_of_plan"] = plan_from
     if choice.get("notes"):
         run.state["refusal_check"] = choice["notes"]  # why a refuse match was let through, for `baton show`
     if balanced:
@@ -61,6 +71,8 @@ def start(cfg, project, choice, plan_text="", balanced=None, loaded=()):
 def blind(plan, s):
     """Why this plan can't take a run with these pictures, or None. s is the run's state: a model that turned out
     not to see them is noted there, for this run only."""
+    if plan and s.get("plan_only") and plan["tool"] == "grok":
+        return "Grok can't do a job that only plans"  # nothing here can promise that it wouldn't change a file
     if not plan or not s.get("pictures"):
         return None
     if f"{plan['tool']} {plan['model']}" in s.get("blind", []):
@@ -115,7 +127,7 @@ def startable(cfg, name, s=None):
                 print(f"baton: {why}, so using {describe(p)} instead.")
                 return key
         reasons = "; ".join(dict.fromkeys(unfit(p, s) for p in (first, backup, third) if p))
-        raise tools.ToolMissing(f"no model on the {name} route can take this job with its pictures: {reasons}. Send it without them, or change the route.")
+        raise tools.ToolMissing(f"no model on the {name} route can take this job{'' if s.get('plan_only') else ' with its pictures'}: {reasons}. {'Change' if s.get('plan_only') else 'Send it without them, or change'} the route.")
     if backup and not tools.missing(backup["tool"]):
         print(f"baton: {first['tool']} isn't available, so using {describe(backup)} instead" + ("." if third else " (no backup for this run)."))
         return "backup"
@@ -146,6 +158,7 @@ def resume(cfg, run, answer=None, switch=False, loaded=(), stronger=False):
     s["failed_checks"].pop(s["current"], None)
     for spent in ("waits", "refused", "too_busy"):
         s.pop(spent, None)
+    lacked = s.pop("missing", None)
     if switch or stronger:
         other = "escalate" if stronger else switch_to(cfg, route, s["current"], were_out, s)
         before = plan_for(cfg, s["route"], s["current"]) if s["current"] in ("escalate", *route) else s["attempts"][-1]
@@ -180,7 +193,8 @@ def resume(cfg, run, answer=None, switch=False, loaded=(), stronger=False):
         print(f'Answer with: baton continue {run.id} "your answer"')
         return 10
     print(f"baton: continuing run {run.id} ({stopped}) with {describe(plan_for(cfg, s['route'], s['current']))}.")
-    return drive(run, cfg, prompts.carry_on(f"it stopped: {stopped}"), resume=True)
+    why = f"this was missing: {'; '.join(lacked)}. The person wants you to carry on, so first check whether it's there now" if lacked else f"it stopped: {stopped}"
+    return drive(run, cfg, prompts.carry_on(why), resume=True)
 
 
 def stronger_plan(cfg, s):
@@ -284,6 +298,7 @@ def next_choice(cfg, s, key, limit):
 def state_of(key, p, s):
     why = ("is out of usage" if p["tool"] in s["out"] else "kept saying too many requests" if p["tool"] in s.get("too_busy", [])
            else "can't run here" if tools.missing(p["tool"])
+           else "can't do a job that only plans" if blind(p, s) and s.get("plan_only") and p["tool"] == "grok"
            else "can't see this job's pictures" if blind(p, s)
            else "was already tried" if key in [a["plan"] for a in s["attempts"]]
            else "wasn't used, because the first choice still has room")
@@ -405,8 +420,15 @@ def drive_on(run, cfg, prompt, resume, turn):
                 print(f"baton: Grok's turn ended because a command isn't allowed ({short(att['detail'])}); telling it and carrying on.", flush=True)
                 prompt, resume = prompts.refused(att["detail"]), True
                 continue
-            outcome = att["outcome"] = "not_finished"
+            outcome = att["outcome"] = "missing"
+            att["missing"] = [f"permission for a command ({short(att['detail'])})"]
             att["detail"] = f"a command that isn't allowed ended its turn a second time ({short(att['detail'])})"
+
+        if outcome == "missing":
+            s["missing"] = att["missing"]
+            return finish(run, "not_finished", f"{describe(plan)} stopped, because something it needs isn't here: {att['detail'].rstrip('.')}. "
+                                               "Baton didn't try again or move it to a stronger model, because that wouldn't help. "
+                                               "Once it's there, `baton continue` carries on from here.")
 
         if outcome == "not_finished":
             up = plan_for(cfg, s["route"], "escalate") if key != "escalate" else None
@@ -448,7 +470,7 @@ def unfinished(run, cfg):
     if tests["state"] == "failed" and not to_check(run, tests):
         n = tests["count"]
         return f"The worker said it finished, but {'tests' if n is None else '1 test' if n == 1 else f'{n} tests'} still failed when baton last saw them run."
-    failed = [t["text"] for t in (run.state.get("tasks") or {}).get("list", []) if t["is"] == "failed"]
+    failed = [t["text"] + (f" ({t['why']})" if t.get("why") else "") for t in (run.state.get("tasks") or {}).get("list", []) if t["is"] == "failed"]
     return f"The worker said it finished, but marked this as failed: {'; '.join(failed)}." if failed else ""
 
 
@@ -463,9 +485,16 @@ def finish(run, status, message):
     if getattr(run, "live", None):
         run.live.close()
     run.state["status"], run.state["message"] = status, message
+    if status == "done" and run.state.get("plan_only"):
+        run.plan_path.write_text(plan_of(run) + "\n")
     run.save()
     print(report(run))
     return {"done": 0, "needs_decision": 10}.get(status, 1)
+
+
+def plan_of(run):
+    """The whole plan that a job that only plans ended with."""
+    return last_message(run.state)
 
 
 def reset_times(state):
@@ -525,6 +554,8 @@ def report(run):
         lines.append(s["message"][:400])
     lines = "\n".join(lines).splitlines()[:9]
     answer = workers.answer_text(last["messages"][-1]) if last.get("messages") else ""
+    if s.get("plan_only") and s["status"] == "done":  # what it was for, so never cut off
+        return "\n".join(lines + ["plan (nothing was changed):", answer, f"to follow it: baton run --plan {run.plan_path} \"...\"", f"log: {run.dir}"])
     if answer and not files and s["status"] != "needs_decision":  # the answer is the result: show all of it
         return "\n".join(lines + ["answer:"] + answer_block(run, answer) + [f"log: {run.dir}"])
     summary, cut = summary_lines(answer, 9 - len(lines)) if answer and not s["message"] else ([], False)

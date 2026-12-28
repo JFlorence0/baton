@@ -9,7 +9,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-from . import config, proof, runs, usage
+from . import config, counting, proof, runs, usage
 from .config import ConfigError
 from .overview import status_of
 from .workers import answer_text
@@ -54,7 +54,8 @@ def collect(project, cfg, now=None):
             "status": status_of(r), "dismissed": bool(s.get("dismissed")), "handoffs": handoffs, "moves_up": moves_up,
             "shifted": bool(balance.get("shifted")), "balance_line": (balance.get("line") or "").replace("balance: ", "", 1),
             "attempts": [{"tool": a["tool"], "model": usage.ran_as(a), "plan": a["plan"],
-                          "tokens": {k: a["tokens"][k] for k in ("input", "cached", "output")}} for a in atts],
+                          "tokens": {k: a["tokens"][k] for k in ("input", "cached", "output")}, "extra": a.get("extra") or {}} for a in atts],
+            "low": bool(counting.undercounted(r)),
             "tests": usage.tests_result(r),
             "answer": answer_text(atts[-1]["messages"][-1]) if atts and atts[-1]["messages"] else "",
             "proof": proof.show(r, _config_for(s["project"], cfg, configs)),
@@ -63,10 +64,12 @@ def collect(project, cfg, now=None):
                "tokens": {k: (c.get("tokens") or {}).get(k, 0) for k in ("input", "cached", "output")},
                "got": bool(c.get("plan_usage"))}
               for c in runs.checks() if c["at"] >= now - DAYS * 86400]
+    calls = [{k: e[k] for k in ("kind", "at", "project", "tokens", "extra")}
+             for kind in ("sorter", "chat") for e in counting.entries(kind, project, True, now - DAYS * 86400)]
     home = str(runs.home())
     return {"built_at": now, "project": str(project), "home": home.replace(str(Path.home()), "~", 1),
             "thresholds": thresholds(cfg),
-            "plans": plans, "runs": found, "checks": checks}
+            "plans": plans, "runs": found, "checks": checks, "calls": calls}
 
 
 def plan_cards(every, cfg, now):

@@ -13,7 +13,7 @@ import os
 import time
 from datetime import datetime
 
-from . import runs, tools
+from . import counting, runs, tools
 from .overview import ago, short, status_of
 
 WINDOWS = (("five_hour", "5-hour"), ("seven_day", "weekly"))
@@ -272,6 +272,7 @@ def view(project, everywhere=False, days=7, now=None, cfg=None):
         got = sum(1 for c in made if c.get("plan_usage"))
         out.append(f"  usage checks (tiny Claude calls to refresh its numbers before balancing): {len(made)} ({models}), "
                    f"{got} got a report · input {short(tokens['input'])} · cached {short(tokens['cached'])} · output {short(tokens['output'])}")
+    out += ["  " + line for line in counting.lines(period, project, everywhere, short, now - days * 86400)]
 
     last = scope[-10:]
     out += ["", f"Last {len(last)} run{'s' if len(last) != 1 else ''} ({where}; `baton show <id>` for the evidence):"

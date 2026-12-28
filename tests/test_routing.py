@@ -44,7 +44,7 @@ class Routing(BatonTest):
         self.scenario(codex=["sort:small?hard"])
         code, out = self.baton("run", "shopping list sync skips some items", "--dry-run")
         self.assertIn("baton → hard:", out)
-        self.assertIn("took the stronger (sync/auth/payments) one", out)
+        self.assertIn("took hard since it touches sign-in, payments, privacy, sync or stored data", out)
 
     def test_sorter_limit_falls_back_to_haiku(self):
         self.scenario(codex=["limit"], claude=["sort:bulk"])

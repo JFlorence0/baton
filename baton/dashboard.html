@@ -170,6 +170,7 @@ button, .row td { transition: background-color .15s, color .15s; }
         <button type="button" data-metric="runs">Runs</button><button type="button" data-metric="tokens">Tokens</button><button type="button" data-metric="cached">Re-read context</button>
       </div></div>
     <div class="card" id="work"></div>
+    <div class="card" id="everything" style="margin-top: 14px"></div>
   </section>
 
   <section aria-labelledby="routing-title">
@@ -397,6 +398,31 @@ button, .row td { transition: background-color .15s, color .15s; }
     table.appendChild(body);
     box.appendChild(h("div", { class: "wrap", style: { marginTop: "14px" } }, table));
   }
+  // What the workers' own numbers leave out, on lines of its own, and everything together
+  function renderAll(list) {
+    var box = clear(document.getElementById("everything")), from = since(), low = 0;
+    var kinds = [["workers", "workers, as listed above"], ["compaction", "+ compaction (Claude)"], ["helpers", "+ helper agents (Claude)"], ["sorter", "+ sorter calls"], ["chat", "+ chat replies"], ["checks", "+ usage checks"]];
+    var rows = {}, all = { input: 0, cached: 0, output: 0 };
+    kinds.forEach(function (k) { rows[k[0]] = { n: 0, input: 0, cached: 0, output: 0 }; });
+    function add(kind, t) {
+      rows[kind].n++;
+      ["input", "cached", "output"].forEach(function (k) { rows[kind][k] += (t && t[k]) || 0; all[k] += (t && t[k]) || 0; });
+    }
+    function extra(x) { Object.keys(x || {}).forEach(function (k) { if (x[k].input + x[k].cached + x[k].output) add(k, x[k]); }); }
+    list.forEach(function (r) { low += r.low ? 1 : 0; r.attempts.forEach(function (a) { add("workers", a.tokens); extra(a.extra); }); });
+    (D.calls || []).concat(D.checks.map(function (c) { return { kind: "checks", at: c.at, project: c.project, tokens: c.tokens }; })).forEach(function (c) {
+      if (c.at >= from && (state.all || c.project === D.project)) { add(c.kind, c.tokens); extra(c.extra); }
+    });
+    box.hidden = !all.input && !all.cached && !all.output;
+    if (box.hidden) return;
+    function row(name, r, n) {
+      return h("tr", {}, h("td", { text: name }), h("td", { class: "num", text: n }), h("td", { class: "num", text: short(r.input) }), h("td", { class: "num", text: short(r.cached) }), h("td", { class: "num", text: short(r.output) }));
+    }
+    var body = h("tbody", {}, kinds.map(function (k) { return row(k[1], rows[k[0]], rows[k[0]].n); }));
+    body.appendChild(row("= together", all, ""));
+    box.appendChild(h("div", { class: "wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["all tokens", "times", "input", "cached (re-read)", "output"].map(function (c, i) { return h("th", { class: i ? "num" : "", text: c }); }))), body)));
+    if (low) box.appendChild(h("div", { class: "note", text: "Undercounted: " + low + " of " + plural(list.length, "run") + ", so the real total is higher. They're from before baton counted all this, or were cut off before their tool gave its totals." }));
+  }
   function axis(v, whole) {
     // A step of 1, 2 or 5 times a power of ten, with at most 5 steps; whole numbers for run counts.
     var raw = Math.max(v, 1) / 4, p = Math.pow(10, Math.floor(Math.log10(raw))), m = raw / p;
@@ -601,6 +627,7 @@ button, .row td { transition: background-color .15s, color .15s; }
     renderAttention(list);
     renderPlans();
     renderWork(list);
+    renderAll(list);
     renderRouting(list);
     renderRuns(list);
   }

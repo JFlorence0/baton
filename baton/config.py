@@ -14,6 +14,8 @@ MODEL_CHARS = re.compile(r"[a-z0-9][a-z0-9.\-]*", re.I)
 BALANCE = ("yes", "no", "ask")  # a route's 'balance' setting; a route without one is 'no'
 BALANCE_NUMBERS = ("five_hour_high", "weekly_ahead_of_pace", "weekly_ignore_first_hours", "more_room",
                    "ignore_five_hour_reset_within_minutes", "claude_check_after_minutes")
+SAVINGS = ("claude_core_tools", "read_parts", "unsure_hard_lower", "plan_big_chat_work")  # each true or false
+CHAT_SIZES = ("tip_from", "warn_over", "firm_over")  # tokens, each no more than the next
 
 
 class ConfigError(Exception):
@@ -42,11 +44,20 @@ def load(project):
         balance = own.pop("balance", {})
         if not isinstance(balance, dict):
             raise ConfigError(f"{own_file}: 'balance' should be an object, like {{\"on\": false}}")
+        chat_size = own.pop("chat_size", {})
+        if not isinstance(chat_size, dict):
+            raise ConfigError(f"{own_file}: 'chat_size' should be an object, like {{\"tip_from\": 50000}}")
+        savings = own.pop("savings", {})
+        if not isinstance(savings, dict):
+            raise ConfigError(f"{own_file}: 'savings' should be an object, like {{\"read_parts\": false}}")
         cfg.update(own)
+        cfg["savings"] = dict(cfg.get("savings") or {}, **savings)
         cfg["balance"] = dict(cfg.get("balance") or {}, **balance)
+        cfg["chat_size"] = dict(cfg.get("chat_size") or {}, **chat_size)
         cfg["refuse"] = refuse + cfg["refuse"]
         cfg["source"] = str(own_file)
     validate(cfg)
+    cfg["project"] = str(project)  # so what is logged says where it was for
     return cfg
 
 
@@ -158,6 +169,8 @@ def validate(cfg):
     if not isinstance(cfg.get("expected_claude_models", {}), dict):
         raise ConfigError("'expected_claude_models' should be an object")
     validate_balance(cfg.get("balance"), cfg)
+    validate_chat_size(cfg.get("chat_size"))
+    validate_savings(cfg.get("savings"))
     orange, red = cfg.get("dashboard_orange_from"), cfg.get("dashboard_red_from")
     for key, n in (("dashboard_orange_from", orange), ("dashboard_red_from", red)):
         if isinstance(n, bool) or not isinstance(n, (int, float)) or not 0 <= n <= 100:
@@ -186,6 +199,29 @@ def validate_balance(b, cfg):
         raise ConfigError(f"balance claude_check: {e}")
     if not check or check["tool"] != "claude":
         raise ConfigError("balance 'claude_check' should be a Claude model and an effort, like 'haiku low'")
+
+
+def validate_chat_size(c):
+    if not isinstance(c, dict):
+        raise ConfigError("'chat_size' should be an object")
+    for key in (*CHAT_SIZES, "away_minutes"):
+        n = c.get(key)
+        if isinstance(n, bool) or not isinstance(n, (int, float)) or n <= 0:
+            raise ConfigError(f"chat_size '{key}' should be a number above 0")
+    for low, high in zip(CHAT_SIZES, CHAT_SIZES[1:]):
+        if c[low] > c[high]:
+            raise ConfigError(f"chat_size '{low}' should be no more than '{high}'")
+
+
+def validate_savings(s):
+    if not isinstance(s, dict):
+        raise ConfigError("'savings' should be an object")
+    for key in s:
+        if key not in SAVINGS:
+            raise ConfigError(f"savings '{key}' isn't a setting. Use {', '.join(SAVINGS)}")
+    for key in SAVINGS:
+        if not isinstance(s.get(key), bool):
+            raise ConfigError(f"savings '{key}' should be true or false")
 
 
 def validate_areas(areas):

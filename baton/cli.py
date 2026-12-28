@@ -70,6 +70,8 @@ def parser():
     run.add_argument("task", help="the task, or - to read it from stdin")
     run.add_argument("--route", help="use this route instead of sorting")
     run.add_argument("--plan", help="a file with a detailed plan or spec for the worker to follow")
+    run.add_argument("--plan-only", action="store_true", help="write a plan and change nothing; `--plan` then gives that plan to other runs")
+    run.add_argument("--part", action="store_true", help="the task is one part of the --plan file: sort it by itself, and do only that part")
     run.add_argument("--area", action="append", help="the area of the project it's about, instead of baton finding it (repeatable)")
     run.add_argument("--picture", action="append", help="a PNG, JPEG, WebP or GIF file for the worker to look at (repeatable)")
     run.add_argument("--dry-run", action="store_true", help="show the route and commands, start nothing")
@@ -117,9 +119,11 @@ def cmd_run(args, project, cfg):
             plan_text = Path(args.plan).read_text()
         except (OSError, UnicodeDecodeError) as e:
             raise ConfigError(f"can't read the plan file '{args.plan}': {getattr(e, 'strerror', None) or e}")
+    if args.part and not plan_text.strip():
+        raise ConfigError("--part needs the plan it's a part of, with --plan")
     areas.named(args.area or [], cfg)  # a typo stops here, before any model is asked
     loaded = pictures.load(args.picture or [])  # so does one that isn't a picture
-    choice = router.choose(args.task, cfg, args.route, context=plan_text[:2000], reviewed=args.reviewed, plan=plan_text, pictures=len(loaded))
+    choice = router.choose(args.task, cfg, args.route, context=PART if args.part else plan_text[:2000], reviewed=args.reviewed, plan=plan_text, pictures=len(loaded), part=args.part)
     if choice["refuse"]:
         print(refusal_text(choice))
         return 3
@@ -148,16 +152,26 @@ def cmd_run(args, project, cfg):
         print(f"dry run: {asked}. Project {project}, config {Path(cfg['source']).name}")
         run_dir = runs.home() / "runs" / "<run-id>"
         for label, p in (("first", first), ("backup", backup), ("third", third)):
-            if p and tools.missing(p["tool"]):
-                print(f"{label + ':':8}{describe(p)}: not available ({tools.missing(p['tool'])})")
+            why = p and (tools.missing(p["tool"]) or engine.blind(p, {"plan_only": args.plan_only}))
+            if why:
+                print(f"{label + ':':8}{describe(p)}: not available ({why})")
             elif p:
-                print(f"{label + ':':8}{show(tools.worker_command(p, project, run_dir, cfg))}")
+                print(f"{label + ':':8}{show(tools.worker_command(p, project, run_dir, cfg, plan_only=args.plan_only))}")
         if choice["areas"]:
             print("the worker is told:" + areas.prompt(choice["areas"]).rstrip())
         if "escalate" in route:
             print(f"after {cfg['failed_checks_before_escalate']} failed checks: {describe(plan(route['escalate'], cfg))}")
         return 0
-    return engine.start(cfg, project, choice, plan_text, balanced, loaded)
+    return engine.start(cfg, project, choice, plan_text, balanced, loaded, args.plan_only, planned_by(args.plan) if args.part else None)
+
+
+PART = "(This is one part of a bigger piece of work that has a plan. Sort only this part, by itself.)"
+
+
+def planned_by(path):
+    """The run that wrote this plan file, or "a file"."""
+    path = Path(path).resolve()
+    return path.parent.name if path.parent.parent == (runs.home() / "runs").resolve() else "a file"
 
 
 def refusal_text(choice):
@@ -277,6 +291,7 @@ def run_argv(args):
     flags = (["--route", args.route] if args.route else []) + (["--plan", str(Path(args.plan).resolve())] if args.plan else [])
     flags += (["--dry-run"] if args.dry_run else []) + (["--no-balance"] if args.no_balance else [])
     flags += [x for name in args.area or [] for x in ("--area", name)]
+    flags += (["--plan-only"] if args.plan_only else []) + (["--part"] if args.part else [])
     flags += (["--reviewed"] if args.reviewed else []) + picture_flags(args)
     return ["run"] + flags + ["--", args.task]
 
@@ -324,7 +339,7 @@ def cmd_status(args, project, cfg):
 
 
 def cmd_stats(args, project, cfg):
-    print(overview.stats(project, args.all))
+    print(overview.stats(project, args.all, cfg["chat_size"]["away_minutes"]))
     return 0
 
 

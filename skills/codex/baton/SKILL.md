@@ -83,7 +83,8 @@ stops, and their answer carries on in the same session.
   running high. Show the user baton's `balance:` line. Only if they say to go ahead anyway, send the
   same task again with `--no-balance`.
 - **not_finished**: the worker gave up, and baton already tried a stronger model if it had one. Show the
-  report and ask the user. Don't send the task again yourself.
+  report and ask the user. Don't send the task again yourself. When it says something it needs isn't here (a
+  tool, browser, database or permission), tell the user exactly what. `baton continue` carries on once it's there.
 - **Out of plans / stopped at a limit**: tell the user the reset times. `baton continue` later.
 - **"Too many requests"** (Grok only): baton waits and carries on by itself. That is not a used-up plan, so never
   tell the user it is. Another line may say it's waiting for another Grok worker: that's normal too.

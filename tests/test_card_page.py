@@ -161,7 +161,7 @@ class Pressed(PageTest):
         chat, job = self.direct(ended=False)
         self.look("chat/" + chat)
         self.page.wait("document.querySelector('.jc').innerText.includes('Tasks · 1 of 3') && document.querySelector('.jc').innerText.includes('−2')")
-        self.assertRegex(self.text(), r"▶ Working[\s\S]*Sonnet medium · \d+ s so far · active \d+ s ago[\s\S]*Files changed so far")
+        self.assertRegex(self.text(), r"^Working[\s\S]*Sonnet medium · \d+ s so far · active \d+ s ago[\s\S]*Files changed so far")
         self.assertNotIn("Full report", self.text())
         self.click("Stop")
         self.page.wait("document.querySelector('.jc').innerText.includes('■ Stopped')", 20)

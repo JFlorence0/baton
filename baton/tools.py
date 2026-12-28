@@ -113,12 +113,31 @@ def stdin_for(plan, prompt, shown):
     return json.dumps({"type": "user", "message": {"role": "user", "content": parts + [{"type": "text", "text": prompt}]}}) + "\n"
 
 
-def worker_command(plan, project, run_dir, cfg, session=None, shown=()):
-    """The command for one worker step. The prompt goes in on stdin. shown is the picture files to give it now."""
+# All a Claude worker needs. Every other built-in tool costs tokens on each request, just by being described.
+CORE_TOOLS = ("Read", "Edit", "Write", "Glob", "Grep", "Bash")
+PLAN_TOOLS = ("Read", "Glob", "Grep")  # for a job that only plans. No Bash: with it, a command could change something
+
+
+def core_tools(cfg):
+    """CORE_TOOLS, and any other built-in tool you allowed yourself. MCP tools aren't named with --tools."""
+    yours = [re.sub(r"\(.*", "", t, flags=re.S).strip() for t in cfg["claude_allowed_tools"]]
+    return list(dict.fromkeys([*CORE_TOOLS, *(t for t in yours if t and t != "TodoWrite" and not t.startswith("mcp__"))]))
+
+
+def worker_command(plan, project, run_dir, cfg, session=None, shown=(), plan_only=False):
+    """The command for one worker step. The prompt goes in on stdin. shown is the picture files to give it now.
+    plan_only is a job that writes a plan and can't change anything."""
     model, effort = plan["model"], plan["effort"]
+    if plan["tool"] == "claude" and plan_only:
+        return [binary("claude"), "-p", *CLAUDE_PICTURES[:2 * bool(shown)], "--output-format", "stream-json", "--verbose",
+                "--model", model, "--effort", effort, "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+                "--tools", ",".join(PLAN_TOOLS), "--allowedTools", *PLAN_TOOLS, "--disable-slash-commands",
+                "--permission-mode", "dontAsk", "--permission-prompts", "none", *(["--resume", session] if session else [])]
     if plan["tool"] == "claude":
+        # CLAUDE.md still loads by itself: only --setting-sources and --bare would leave it out.
+        lean = ["--tools", ",".join(core_tools(cfg)), "--disable-slash-commands"] if cfg["savings"]["claude_core_tools"] else []
         cmd = [binary("claude"), "-p", *CLAUDE_PICTURES[:2 * bool(shown)], "--output-format", "stream-json", "--verbose",
-               "--model", model, "--effort", effort, *no_connectors(cfg),
+               "--model", model, "--effort", effort, *no_connectors(cfg), *lean,
                "--permission-mode", "acceptEdits", "--permission-prompts", "none",
                "--add-dir", str(run_dir),
                "--allowedTools", *cfg["claude_allowed_tools"],
@@ -126,6 +145,8 @@ def worker_command(plan, project, run_dir, cfg, session=None, shown=()):
         if session:
             cmd += ["--resume", session]
         return cmd
+    if plan["tool"] == "grok" and plan_only:
+        raise ToolMissing("Grok can't do a job that only plans")  # engine.blind keeps these away from it
     if plan["tool"] == "grok":  # it works only in the folder it starts in, so there is no --add-dir for run_dir
         cmd = [binary("grok"), "-p", "-", "--output-format", "streaming-messages-json", "-m", model, "--effort", effort,
                "--permission-mode", "dontAsk", "--sandbox", "workspace", "--no-auto-update", "--disable-web-search",
@@ -141,11 +162,12 @@ def worker_command(plan, project, run_dir, cfg, session=None, shown=()):
     common = [*with_images(shown), "--json", "--model", model, "--effort", effort, "--skip-git-repo-check"]
     if session:  # resume has no --sandbox/--add-dir flags, so set the same things as config
         return [binary("codex"), "exec", "resume", *common,
-                "-c", 'sandbox_mode="workspace-write"',
-                "-c", f"sandbox_workspace_write.writable_roots={json.dumps([str(run_dir)])}",
+                *(["-c", 'sandbox_mode="read-only"'] if plan_only else
+                  ["-c", 'sandbox_mode="workspace-write"',
+                   "-c", f"sandbox_workspace_write.writable_roots={json.dumps([str(run_dir)])}"]),
                 session, "-"]
-    return [binary("codex"), "exec", *common, "--sandbox", "workspace-write",
-            "--cd", str(project), "--add-dir", str(run_dir), "--color", "never", "-"]
+    return [binary("codex"), "exec", *common, "--sandbox", "read-only" if plan_only else "workspace-write",
+            "--cd", str(project), *([] if plan_only else ["--add-dir", str(run_dir)]), "--color", "never", "-"]
 
 
 # Everything Codex could act with, off for the chat. A name Codex doesn't know stops it, which beats guessing.
@@ -181,14 +203,15 @@ def chat_command(plan, project, instructions, session=None, shown=()):
 def ask(plan, prompt, cfg, timeout=180):
     """A one-shot question with no tools and no project access (used by the sorter).
 
-    Returns (answer_text, problem). problem is None, or {'limit': {...}} or {'error': '...'}.
+    Returns (answer_text, problem, tokens). problem is None, or {'limit': {...}} or {'error': '...'}. tokens is what the
+    tool says it used, {'input', 'cached', 'output'}, or None when it didn't say.
     """
     with tempfile.TemporaryDirectory(prefix="baton-ask-") as tmp:
         answer_file = Path(tmp, "answer.txt")
         if plan["tool"] == "codex":
             cmd = [binary("codex"), "exec", "--model", plan["model"], "--effort", plan["effort"],
                    "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral",
-                   "--color", "never", "-o", str(answer_file), "-"]
+                   "--color", "never", "--json", "-o", str(answer_file), "-"]
         else:
             cmd = [binary("claude"), "-p", "--model", plan["model"], "--effort", plan["effort"],
                    "--output-format", "json", "--tools", "", "--no-session-persistence", *no_connectors(cfg)]
@@ -196,26 +219,60 @@ def ask(plan, prompt, cfg, timeout=180):
             p = subprocess.run(cmd, input=prompt, cwd=tmp, env=clean_env(), umask=USER_UMASK,
                                capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
-            return "", {"error": f"no answer within {timeout}s"}
-        text, error_text = "", p.stderr
+            return "", {"error": f"no answer within {timeout}s"}, None
+        text, error_text, tokens = "", p.stderr, None
         if plan["tool"] == "codex":
             text = answer_file.read_text() if answer_file.exists() else ""
-            error_text += "\n" + p.stdout
+            for line in p.stdout.splitlines():
+                try:
+                    e = json.loads(line)
+                except json.JSONDecodeError:
+                    error_text += "\n" + line
+                    continue
+                if not isinstance(e, dict):
+                    continue
+                if e.get("type") == "turn.completed":
+                    used = e.get("usage") or {}
+                    cached = used.get("cached_input_tokens", 0)
+                    tokens = {"input": used.get("input_tokens", 0) - cached, "cached": cached, "output": used.get("output_tokens", 0)}
+                elif e.get("type") in ("error", "turn.failed"):  # only these: the model's own words are never read as an error
+                    error_text += "\n" + str(e.get("message") or (e.get("error") or {}).get("message") or "")
         else:
             try:
                 result = json.loads(p.stdout)
                 text = result.get("result", "")
+                tokens = all_models(result.get("modelUsage")) or claude_tokens(result.get("usage"))
                 if result.get("is_error"):
                     error_text += "\n" + text
                     text = ""
             except json.JSONDecodeError:
                 error_text += "\n" + p.stdout
         if p.returncode == 0 and text.strip():
-            return text, None
+            return text, None, tokens
         hit = limits.detect(plan["tool"], error_text)
         if hit:
-            return "", {"limit": hit}
-        return "", {"error": (error_text.strip().splitlines() or [f"exit {p.returncode}"])[-1][:300]}
+            return "", {"limit": hit}, tokens
+        return "", {"error": (error_text.strip().splitlines() or [f"exit {p.returncode}"])[-1][:300]}, tokens
+
+
+def claude_tokens(usage):
+    """Claude's `usage` in baton's three numbers, or None. It leaves out compaction and helper agents."""
+    if not usage:
+        return None
+    return {"input": (usage.get("input_tokens") or 0) + (usage.get("cache_creation_input_tokens") or 0),
+            "cached": usage.get("cache_read_input_tokens") or 0, "output": usage.get("output_tokens") or 0}
+
+
+def per_model(usage):
+    """Claude's `modelUsage`, everything its session used so far: {model: {'input', 'cached', 'output'}}. {} when it's not there."""
+    return {model: {"input": (u.get("inputTokens") or 0) + (u.get("cacheCreationInputTokens") or 0),
+                    "cached": u.get("cacheReadInputTokens") or 0, "output": u.get("outputTokens") or 0}
+            for model, u in (usage or {}).items() if isinstance(u, dict)}
+
+
+def all_models(usage):
+    found = per_model(usage).values()
+    return {k: sum(u[k] for u in found) for k in ("input", "cached", "output")} if found else None
 
 
 def grok_usage(timeout=15):

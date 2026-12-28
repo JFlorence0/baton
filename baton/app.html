@@ -3,18 +3,26 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src '__SCRIPT_HASH__'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src '__SCRIPT_HASH__'; img-src 'self' blob:; manifest-src 'self'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>baton</title>
+<link rel="icon" type="image/svg+xml" href="/logo/baton-logo-light-slate.svg" media="(prefers-color-scheme: light)">
+<link rel="icon" type="image/svg+xml" href="/logo/baton-logo-dark-slate.svg" media="(prefers-color-scheme: dark)">
+<link rel="apple-touch-icon" href="/logo/baton-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)">
 <style>
-/* The colors, type and cards are the dashboard's (dashboard.html). */
+/* The colors, type and cards are the dashboard's (dashboard.html). Slate (--accent) marks what's selected, links and what's live;
+   green, orange and red only ever say how something is going. */
 :root {
   color-scheme: light;
   --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
   --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
   --track: #efefef; --hatch: rgba(11,11,11,0.16);
   --good-text: #006c10; --warning: #fbb315; --warning-text: #8a5a00; --critical: #dc3c3d; --critical-text: #b42324;
-  --used-green: #4cd06a; --used-orange: #e26a0a; --used-red: #9f1d1d; --s1: #257de0;
+  --used-green: #4cd06a; --used-orange: #e26a0a; --used-red: #9f1d1d;
+  --accent: #4F6D8A; --accent-faint: #c3cfda; --chosen: #e6ecf1; --warning-faint: #fde9bd;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -23,7 +31,8 @@
     --axis: #474747; --border: rgba(255,255,255,0.10);
     --track: #262626; --hatch: rgba(255,255,255,0.16);
     --good-text: #53c556; --warning: #fbb315; --warning-text: #fbb315; --critical: #dc3c3d; --critical-text: #f07070;
-    --used-green: #32b57d; --used-orange: #e16c10; --used-red: #a43144; --s1: #338ced;
+    --used-green: #32b57d; --used-orange: #e16c10; --used-red: #a43144;
+    --accent: #6E8CA8; --accent-faint: #2f3e4c; --chosen: #26313b; --warning-faint: #5e450f;
   }
 }
 * { box-sizing: border-box; }
@@ -33,7 +42,7 @@ body { margin: 0; background: var(--page); color: var(--ink); display: flex; fle
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
 button, textarea, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
-:focus-visible { outline: 2px solid var(--s1); outline-offset: 1px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 h1 { font-size: 18px; line-height: 1.35; margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 h2 { font-size: 15px; font-weight: 600; margin: 0; }
 h3 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
@@ -43,7 +52,19 @@ h3 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
 .attention { border-left: 3px solid var(--warning); }
 .attention.bad-edge { border-left-color: var(--critical); }
 .ok { color: var(--good-text); } .bad { color: var(--critical-text); } .wait { color: var(--warning-text); } .dim { color: var(--ink-2); }
-.go { color: var(--s1); }
+
+/* Motion. Anything that appears, moves or changes does it over a fifth of a second or so; see "Motion" in the script. */
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; flex: none; animation: 2s ease-in-out infinite; }
+.dot.live { background: var(--accent); animation-name: live; } .dot.asks { background: var(--warning); animation-name: asks; }
+@keyframes live { 50% { background: var(--accent-faint); } }
+@keyframes asks { 50% { background: var(--warning-faint); } }
+@keyframes appear { from { opacity: 0; } }
+.btn, .seg button, .item, .pick-row, .caret, .link { transition: background-color .15s, color .15s, opacity .15s, border-color .15s; }
+.fades { transition: opacity .22s ease-out, transform .22s ease-out, background-color .15s; }
+.fades.away { opacity: 0; transform: translateY(6px); pointer-events: none; transition-duration: .12s; }
+#body, #dash-box { animation: appear .22s ease-out; }
+details[open] > :not(summary) { animation: appear .25s ease-out; }
+#list, #notify, #chat-head, #messages, #job, .feed, #project-rows, #usage, #pick-dots { position: relative; }  /* what leaves fades out in place */
 .btn { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 5px 12px; font-size: 13px; white-space: nowrap; }
 .btn:hover { background: var(--track); }
 .btn.main { background: var(--ink); color: var(--surface); border-color: var(--ink); font-weight: 600; }
@@ -52,20 +73,26 @@ h3 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
 .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface); }
 .seg button { font-size: 13px; color: var(--ink-2); background: none; border: 0; padding: 5px 12px; white-space: nowrap; }
 .seg button + button { border-left: 1px solid var(--border); }
-.seg button[aria-pressed="true"] { color: var(--ink); font-weight: 600; background: var(--track); }
+.seg button[aria-pressed="true"] { color: var(--ink); font-weight: 600; background: var(--chosen); box-shadow: inset 0 -2px var(--accent); }
 .seg button:focus-visible { outline-offset: -2px; }
 
 /* Top */
 #top { display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--border); position: relative; z-index: 5; }
-#top .name { font-size: 15px; font-weight: 600; }
+#top .name { display: flex; align-items: center; gap: 7px; font-size: 15px; font-weight: 600; }
+#top .name img { display: block; height: 24px; }
 .gap { flex: 1; }
 .menu-box { position: relative; }
 #pick { display: flex; align-items: center; gap: 8px; font-weight: 600; max-width: 240px; }
 #pick .label { overflow: hidden; text-overflow: ellipsis; }
-.elsewhere { font-size: 12.5px; color: var(--warning-text); background: none; border: 0; padding: 4px 0; white-space: nowrap; }
+#pick .caret-down { transition: transform .2s; } #pick[aria-expanded="true"] .caret-down { transform: rotate(180deg); }
+.elsewhere { font-size: 12.5px; background: none; border: 0; padding: 4px 0; white-space: nowrap; overflow: hidden; max-width: 0; margin-right: -12px; opacity: 0;
+  visibility: hidden; transition: max-width .3s ease-out, margin .3s ease-out, opacity .25s, visibility 0s .3s; }
+.elsewhere.on { max-width: 280px; margin-right: 0; opacity: 1; visibility: visible; transition-delay: 0s; }
 .elsewhere:hover { text-decoration: underline; }
 .panel { position: absolute; top: calc(100% + 6px); left: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-  box-shadow: 0 6px 24px rgba(0,0,0,.14); padding: 6px; z-index: 10; }
+  box-shadow: 0 6px 24px rgba(0,0,0,.14); padding: 6px; z-index: 10; transform-origin: top; opacity: 0; transform: translateY(-6px) scale(.985);
+  visibility: hidden; transition: opacity .18s ease-out, transform .18s ease-out, visibility 0s .18s; }
+.panel.open { opacity: 1; transform: none; visibility: visible; transition-delay: 0s; }
 #projects { width: 340px; }
 .pick-row { display: grid; grid-template-columns: 18px 1fr auto; gap: 0 6px; width: 100%; text-align: left; background: none; border: 0; border-radius: 6px; padding: 7px 8px; }
 .pick-row:hover { background: var(--track); }
@@ -99,11 +126,20 @@ h3 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
 #side .new .btn { width: 100%; padding: 7px 12px; }
 #list { flex: 1; overflow-y: auto; padding: 4px 8px 16px; }
 #side .bottom { border-top: 1px solid var(--border); padding: 8px 12px; }
+#sounds .line, #voice .line, #app .line { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.fold { display: grid; grid-template-rows: 0fr; opacity: 0; margin: 0 -4px; transition: grid-template-rows .22s ease, opacity .22s ease; }
+.fold.open { grid-template-rows: 1fr; opacity: 1; }
+.fold > div { min-height: 0; overflow: hidden; }
+#sound-set, #voice-set, #app-set { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 8px 4px 4px; }
+#sound-set .line > :first-child, #voice-set .line > label:not(.switch) { flex: 0 0 62px; }
+#sound-set select, #sound-set input, #voice-set select { flex: 1; min-width: 0; font-size: 12.5px; accent-color: var(--accent); }
+#sound-set select, #voice-set select { background: var(--page); color: var(--ink); border: 1px solid var(--axis); border-radius: 6px; padding: 2px 4px; }
+#sound-set .btn { padding: 2px 8px; font-size: 12.5px; }
 .group { font-size: 12px; font-weight: 600; color: var(--ink-2); padding: 14px 8px 4px; }
 .group.needs { color: var(--ink); font-size: 13px; }
 .item { display: flex; align-items: flex-start; border-radius: 8px; }
 .item:hover { background: var(--track); }
-.item.here { background: var(--track); }
+.item.here { background: var(--chosen); box-shadow: inset 3px 0 var(--accent); }
 .item.here .title { font-weight: 600; }
 .item.job { margin-left: 24px; }
 .item .open { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 6px 8px; border-radius: 8px; }
@@ -111,13 +147,14 @@ h3 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
 .item .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item.job .title, .item.flat .title { font-size: 13px; }
 .item .state { font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.caret span { display: inline-block; transition: transform .2s ease-out; } .caret[aria-expanded="true"] span { transform: rotate(90deg); }
 .caret { width: 24px; background: none; border: 0; padding: 4px 0 0; color: var(--ink-2); font-size: 17px; line-height: 1.4; flex: none; border-radius: 6px; }
 .caret.none { visibility: hidden; }
 
 /* Middle */
 #main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 #scroll { flex: 1; overflow-y: auto; }
-.col { max-width: 800px; margin: 0 auto; padding: 20px 24px 28px; }
+.col { max-width: 860px; margin: 0 auto; padding: 20px 24px 28px; }
 #chat-head { margin-bottom: 18px; }
 #messages > * { margin: 0 0 16px; }
 .you { margin-left: auto !important; width: fit-content; max-width: 84%; background: var(--track); border-radius: 10px; padding: 9px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -127,47 +164,122 @@ h3 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
 .said code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--track); border-radius: 4px; padding: 1px 4px; }
 .said pre { margin: 0 0 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; overflow-x: auto; }
 .said pre code { background: none; padding: 0; }
+.code-block { margin: 0 0 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+.code-tools { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 6px 8px 0; }
+.code-tools .btn { padding: 2px 8px; font-size: 12px; }
+.said .code-block pre { margin: 0; border: 0; background: none; }
 .by { color: var(--ink-2); font-size: 12px; margin-bottom: 3px; }
 .note-line { text-align: center; color: var(--ink-2); font-size: 12.5px; }
-.job-card { display: flex; gap: 12px; align-items: center; width: 100%; text-align: left; padding: 10px 14px; }
-.job-card .why { margin-top: 2px; overflow-wrap: anywhere; } .job-card .why b { font-weight: 600; }
 .looking { font-size: 13px; padding: 2px 0 0 12px; overflow-wrap: anywhere; } .looking.now { color: var(--ink); }
-button.job-card:hover { background: var(--track); }
-.job-card .what { flex: 1; min-width: 0; }
-.job-card .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A job's card, the same in its chat and on top of its page. Its columns go under each other when it is narrow itself. */
+.jc-box { container-type: inline-size; }
+.jc { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 20px 22px; display: flex; flex-direction: column; gap: 16px; overflow-wrap: anywhere; }
+.jc.unfinished { border-color: color-mix(in srgb, var(--critical-text) 45%, transparent); }
+.jc-top { display: flex; flex-direction: column; gap: 4px; } .jc-top.barred { gap: 10px; }
+.jc-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+.jc-head h1 { min-width: 0; } .jc-head h1 > span { margin-right: 9px; white-space: nowrap; }
+.jc-head .sub { white-space: nowrap; }
+.jc p { margin: 0; color: color-mix(in srgb, var(--ink) 61%, var(--ink-2)); }
+.jc .live { color: var(--accent); } .jc .later { color: color-mix(in srgb, var(--ink) 30%, var(--ink-2)); }
+.jc-bar { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; }
+.jc-bar span { height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--ink) 12%, var(--surface)); }
+.jc-bar .done { background: var(--good-text); } .jc-bar .failed { background: var(--critical-text); } .jc-bar .now { background: var(--accent); } .jc-bar .asks { background: var(--warning); }
+.jc-totals { display: flex; flex-wrap: wrap; gap: 6px 28px; padding: 12px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); color: var(--ink-2); }
+.jc-totals b { font-size: 16px; color: var(--ink); } .jc-totals b.ok { color: var(--good-text); } .jc-totals b.bad { color: var(--critical-text); } .jc-totals b.wait { color: var(--warning-text); }
+.jc-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; }
+.jc-cols > div { display: flex; flex-direction: column; gap: 9px; }
+.jc h2 { font-size: 13px; color: var(--ink-2); }
+.jc-task { display: flex; gap: 10px; } .jc-task > :first-child { flex: none; } .jc-task small { display: block; font-size: 12.5px; font-weight: 400; }
+.jc-task b { font-weight: 600; }
+.jc-file { display: flex; gap: 10px; font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.jc-file > :first-child { flex: 1; min-width: 0; } .jc-file .ok { min-width: 44px; text-align: right; } .jc-file .bad { min-width: 36px; text-align: right; }
+.jc-file .dim { white-space: nowrap; }
+.jc-more { align-self: flex-start; font-size: 13px; }
+.jc-tests { display: flex; flex-direction: column; gap: 4px; font-size: 13px; } .jc-tests b { font-weight: 600; }
+.jc-tests span { font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color: color-mix(in srgb, var(--ink) 61%, var(--ink-2)); }
+.jc-you { background: var(--chosen); border-radius: 8px; padding: 11px 14px; white-space: pre-wrap; } .jc-you b { font-weight: 600; }
+.jc-you ul { margin: 4px 0 0; padding-left: 20px; }
+.jc-links { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; font-size: 13px; }
+.jc-links.pressed { gap: 10px; } .jc-links.pressed .link { margin-left: 10px; }
+.jc-links .btn { border-color: color-mix(in srgb, var(--ink) 22%, transparent); padding: 6px 14px; } .jc-links .btn.main { padding: 7px 14px; border: 0; }
+.jc-ask:empty { display: none; }
+/* The checklist of bigger work stays on top of its chat. */
+#parts { position: sticky; top: 0; z-index: 3; background: var(--page); } #parts:not(:empty) { padding: 0 0 12px; margin-bottom: 6px; }
+.parts-rows { display: flex; flex-direction: column; max-height: 45vh; overflow-y: auto; margin: 0 -22px; padding: 0 22px; }
+.part { display: flex; gap: 12px; align-items: baseline; padding: 9px 0; position: relative; } .part + .part { border-top: 1px solid color-mix(in srgb, var(--ink) 9%, transparent); }
+.part .tick { width: 14px; flex: none; padding: 0; border: 0; background: none; text-align: left; color: inherit; border-radius: 3px; }
+.part .tick.ok { color: var(--good-text); } .part .tick.bad { color: var(--critical-text); } .part .tick.live { color: var(--accent); } .part .tick.wait { color: var(--warning-text); }
+.part .name { flex: 1; min-width: 0; } .part .name b { font-weight: 600; }
+.part .sub, .part .link { white-space: nowrap; } .part .link { font-size: 13px; }
+.part .drop { position: absolute; right: -19px; top: 8px; border: 0; background: none; padding: 0 3px; color: var(--ink-2); opacity: 0; transition: opacity .15s; }
+.part:hover .drop, .part .drop:focus-visible { opacity: 1; } @media (hover: none) { .part .drop { opacity: 1; } }
+.parts-fold { border: 0; background: none; padding: 0 2px; font-size: 15px; line-height: 1; color: inherit; }
+@container (max-width: 560px) {
+  .jc { padding: 16px; } .jc-head { flex-direction: column; gap: 2px; } .jc-head .sub { white-space: normal; }
+  .parts-rows { margin: 0 -16px; padding: 0 16px; } .part { flex-wrap: wrap; gap: 0 10px; } .part .name { flex-basis: calc(100% - 24px); } .part .sub { margin-left: 24px; flex: 1; } .part .drop { right: -14px; }
+  .jc-cols { grid-template-columns: minmax(0, 1fr); gap: 16px; } .jc-totals { gap: 6px 20px; }
+}
+.before { font-size: 12.5px; color: var(--ink-2); overflow-wrap: anywhere; } .before summary { font-weight: 400; } .before .words { margin-top: 8px; color: var(--ink); font-size: 14px; }
+.diff { margin-top: 14px; } .diff h3 { margin: 0; font: 600 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.diff pre { margin: 6px 0 0; padding: 8px 0; border: 1px solid var(--border); border-radius: 8px; max-height: 480px; overflow: auto; white-space: pre; overflow-wrap: normal; }
+.diff pre span { display: block; width: fit-content; min-width: 100%; padding: 0 12px; }
+.diff pre .add { background: color-mix(in srgb, var(--good-text) 14%, transparent); } .diff pre .del { background: color-mix(in srgb, var(--critical-text) 14%, transparent); } .diff pre .at { color: var(--ink-2); }
+.full-part { margin-top: 16px; } .full-part h3 { margin-bottom: 4px; }
 .report-head { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; margin-bottom: 8px; }
 .report-head b { font-weight: 600; }
-.link { background: none; border: 0; padding: 0; text-decoration: underline; text-underline-offset: 2px; text-align: left; }
+.link { color: var(--accent); background: none; border: 0; padding: 0; text-decoration: underline; text-underline-offset: 2px; text-align: left; }
 .words { white-space: pre-wrap; overflow-wrap: anywhere; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
 .empty { color: var(--ink-2); padding: 48px 0; text-align: center; }
 .empty h1 { color: var(--ink); margin-bottom: 6px; }
 
-#composer { max-width: 800px; width: 100%; margin: 0 auto; padding: 0 24px 18px; }
+#composer { max-width: 860px; width: 100%; margin: 0 auto; padding: 0 24px 18px; }
 #composer .box { background: var(--surface); border: 1px solid var(--axis); border-radius: 10px; padding: 10px 12px; }
-#composer .box:focus-within { border-color: var(--s1); }
+#composer .box:focus-within { border-color: var(--accent); }
 textarea { display: block; width: 100%; resize: none; border: 0; background: none; padding: 0; outline: 0; line-height: 1.45; }
-#text { min-height: 42px; max-height: 220px; }
+/* Talking: the words that may still change are drawn lighter by a copy behind the box, since a textarea has one color. */
+.words-box { position: relative; }
+.ghost { position: absolute; top: 0; left: 0; bottom: 0; overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word; line-height: 1.45; pointer-events: none; }
+.ghost span { color: var(--ink-2); }
+textarea.unsettled { position: relative; color: transparent; caret-color: var(--ink); }
+.voice-say { overflow-wrap: anywhere; } .voice-say:not(:empty) { margin-top: 8px; animation: appear .22s ease-out; } .voice-say b { color: var(--ink); }
+.voice-say .actions { margin-top: 8px; }
+.mic { display: inline-flex; align-items: center; gap: 6px; } .mic svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
+.mic.on { border-color: var(--accent); background: var(--chosen); font-weight: 600; } .mic.on svg { fill: currentColor; }
+#text { min-height: 42px; max-height: 220px; transition: height .15s ease-out; }
+.pics { display: flex; flex-wrap: wrap; gap: 8px; position: relative; }
+.pics:not(:empty) { margin-bottom: 10px; }
+.pic { position: relative; height: 64px; }
+.pic .see { height: 64px; padding: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--track); display: block; }
+.pic img { display: block; height: 62px; min-width: 40px; max-width: 160px; object-fit: cover; }
+.pic .drop { position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; line-height: 1; padding: 0 0 1px; border-radius: 50%; border: 1px solid var(--surface); background: var(--ink); color: var(--surface); font-size: 13px; }
+.pics-say { font-size: 12.5px; margin: 0 0 8px; overflow-wrap: anywhere; } .pics-say:empty { display: none; }
+.shots { display: flex; flex-wrap: wrap; gap: 8px; } .words + .shots { margin-top: 8px; }
+.shots .see { padding: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--track); min-width: 60px; height: 160px; max-width: 100%; }
+.shots img { display: block; margin: 0 auto; height: 158px; max-width: 100%; object-fit: contain; }
+.pic .see, .shots .see { cursor: zoom-in; }
+#full { border: 0; padding: 0; background: none; max-width: 100vw; max-height: 100vh; margin: auto; overflow: auto; }
+#full::backdrop { background: rgba(0,0,0,.75); }
+#full img { display: block; max-width: 96vw; max-height: 94vh; background: #fff; cursor: zoom-in; } #full img.real { max-width: none; max-height: none; cursor: zoom-out; }
+#main { position: relative; }
+#drop-here { position: absolute; inset: 10px; z-index: 6; display: grid; place-items: center; border: 2px dashed var(--accent); border-radius: 12px; background: var(--chosen); opacity: .94; font-weight: 600; pointer-events: none; }
 #composer .row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .switch { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
 .switch input { appearance: none; width: 30px; height: 18px; border-radius: 9px; background: var(--axis); position: relative; margin: 0; cursor: pointer; flex: none; }
 .switch input::after { content: ""; position: absolute; width: 14px; height: 14px; border-radius: 50%; background: #fff; left: 2px; top: 2px; transition: left .12s; }
-.switch input:checked { background: var(--s1); }
+.switch input:checked { background: var(--accent); }
 .switch input:checked::after { left: 14px; }
 #composer .row .sub { flex: 1; }
 
 /* A job */
-.crumb { margin-bottom: 8px; font-size: 13px; color: var(--ink-2); }
-.job-top { display: flex; flex-wrap: wrap; gap: 10px 20px; justify-content: space-between; align-items: flex-start; margin-bottom: 16px; }
-.job-top > div:first-child { flex: 1 1 340px; min-width: 0; }
-.job-top .actions { margin: 0; }
-#job > section, #job > div { margin-bottom: 16px; }
+.crumb { display: flex; justify-content: space-between; gap: 16px; font-size: 13px; color: var(--ink-2); }
+#job > * { margin-bottom: 16px; }
 .facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 20px; margin: 0; }
 .facts dt { color: var(--ink-2); font-size: 12px; }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
 .facts dd.v { font-weight: 600; font-variant-numeric: tabular-nums; }
 .quiet { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
-.answer-box { margin-top: 12px; border: 1px solid var(--axis); border-radius: 8px; padding: 8px 10px; background: var(--page); }
+.answer-box { margin-top: 12px; overflow-wrap: normal; border: 1px solid var(--axis); border-radius: 8px; padding: 8px 10px; background: var(--page); }
 .answer-box textarea { min-height: 42px; max-height: 200px; }
 .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 .feed { padding: 4px 16px; }
@@ -179,10 +291,13 @@ textarea { display: block; width: 100%; resize: none; border: 0; background: non
 .ev .r { font-size: 12.5px; white-space: nowrap; }
 details summary { cursor: pointer; font-weight: 600; }
 details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 10px 0 0; }
-#dash { flex: 1; border: 0; width: 100%; min-height: 0; }
-#trouble { background: var(--surface); border-bottom: 1px solid var(--border); border-left: 3px solid var(--critical); padding: 8px 16px; display: flex; gap: 12px; align-items: center; }
-#trouble span { flex: 1; }
-#problem { padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--border); border-left: 3px solid var(--warning); }
+#dash-box { flex: 1; min-height: 0; position: relative; }
+#dash { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; opacity: 0; transition: opacity .25s ease-out; } #dash.ready { opacity: 1; }
+.banner { display: grid; grid-template-rows: 0fr; opacity: 0; visibility: hidden; transition: grid-template-rows .22s ease-out, opacity .22s, visibility 0s .22s; }
+.banner.on { grid-template-rows: 1fr; opacity: 1; visibility: visible; transition-delay: 0s; }
+.banner > div { overflow: hidden; min-height: 0; }
+.banner .inner { background: var(--surface); border-bottom: 1px solid var(--border); border-left: 3px solid var(--warning); padding: 8px 16px; display: flex; gap: 12px; align-items: center; }
+#trouble .inner, #blocked .inner { border-left-color: var(--critical); } #update .inner { border-left-color: var(--accent); } .banner span { flex: 1; }
 #show-list { display: none; }
 
 @media (max-width: 1080px) { .mini { grid-template-columns: auto auto; } .mini .meter { display: none; } }
@@ -194,21 +309,21 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   #show-list { display: inline-block; }
   #body { grid-template-columns: minmax(0, 1fr); position: relative; }
   #side { display: none; }
-  #body.list #side { display: flex; position: absolute; inset: 0; z-index: 4; border-right: 0; }
+  #body.list #side { animation: appear .2s ease-out; display: flex; position: absolute; inset: 0; z-index: 4; border-right: 0; }
   .col { padding: 16px 12px 24px; } #composer { padding: 0 12px 12px; }
   .facts { grid-template-columns: 1fr 1fr; }
   .ev { grid-template-columns: 58px minmax(0, 1fr) auto; } .ev .c { grid-column: 1 / -1; grid-row: 2; }
 }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
-<body>
+<body data-code="__CODE__">
 <header id="top">
   <button type="button" class="btn" id="show-list" aria-expanded="false">List</button>
-  <span class="name">baton</span>
+  <span class="name"><picture><source srcset="/logo/baton-logo-dark-slate.svg" media="(prefers-color-scheme: dark)"><img src="/logo/baton-logo-light-slate.svg" alt=""></picture>baton</span>
   <div class="menu-box">
-    <button type="button" class="btn" id="pick" aria-expanded="false" aria-controls="projects"><span class="label" id="pick-name"></span><span class="dim" aria-hidden="true">▾</span></button>
-    <div class="panel" id="projects" hidden>
+    <button type="button" class="btn fades away" id="pick" aria-expanded="false" aria-controls="projects"><span id="pick-dots"></span><span class="label" id="pick-name"></span><span class="dim caret-down" aria-hidden="true">▾</span></button>
+    <div class="panel" id="projects" inert>
       <div id="project-rows"></div>
       <form class="add-folder" id="add-folder">
         <label for="folder">Add folder</label>
@@ -218,42 +333,78 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       </form>
     </div>
   </div>
-  <button type="button" class="elsewhere" id="elsewhere" hidden></button>
+  <button type="button" class="elsewhere wait" id="else-asks"><span class="dot asks" aria-hidden="true"></span><span></span></button>
+  <button type="button" class="elsewhere dim" id="else-live"><span class="dot live" aria-hidden="true"></span><span></span></button>
   <div class="seg" id="tabs" role="group" aria-label="View">
     <button type="button" data-tab="work">Chats</button><button type="button" data-tab="dashboard">Dashboard</button>
   </div>
   <span class="gap"></span>
   <div class="menu-box">
-    <button type="button" id="usage" aria-expanded="false" aria-controls="usage-more" title="How much of each plan is used"></button>
-    <div class="panel" id="usage-more" hidden></div>
+    <button type="button" class="fades away" id="usage" aria-expanded="false" aria-controls="usage-more" title="How much of each plan is used"></button>
+    <div class="panel" id="usage-more" inert></div>
   </div>
 </header>
-<div id="trouble" role="alert" hidden><span id="trouble-says"></span><button type="button" class="btn" id="trouble-close">Close</button></div>
-<div id="problem" role="alert" hidden></div>
+<div class="banner" id="trouble" role="alert"><div><div class="inner"><span id="trouble-says"></span><button type="button" class="btn" id="trouble-close">Close</button></div></div></div>
+<div class="banner" id="blocked" role="alert"><div><div class="inner"><span id="blocked-says"></span></div></div></div>
+<div class="banner" id="update" role="status"><div><div class="inner"><span id="update-says"></span><button type="button" class="btn main" id="restart">Restart</button></div></div></div>
+<div class="banner" id="problem" role="alert"><div><div class="inner"><span id="problem-says"></span></div></div></div>
 <div id="body">
   <nav id="side" aria-label="Chats and jobs">
     <div class="new"><button type="button" class="btn" id="new-chat">New chat</button></div>
-    <div id="list"></div>
+    <div id="list" class="fades away"></div>
     <div class="bottom sub" id="notify"></div>
+    <div class="bottom sub" id="sounds">
+      <div class="line"><label class="switch"><input type="checkbox" role="switch" id="sound-on">Sounds</label>
+        <button type="button" class="link" id="sound-more" aria-expanded="false" aria-controls="sound-set">Settings</button></div>
+      <div class="fold" id="sound-fold" inert><div><div id="sound-set">
+        <div class="line"><label for="sound-volume">Volume</label><input type="range" id="sound-volume" min="0" max="100" step="5"></div>
+        <div class="line"><label for="sound-done">Finished</label><select id="sound-done"></select><button type="button" class="btn" id="hear-done" aria-label="Hear the finished sound">Hear it</button></div>
+        <div class="line"><label for="sound-needs">Needs me</label><select id="sound-needs"></select><button type="button" class="btn" id="hear-needs" aria-label="Hear the needs me sound">Hear it</button></div>
+        <div id="sound-page">Baton has no player here, so this page plays a simple tone while it's open.</div>
+      </div></div></div>
+    </div>
+    <div class="bottom sub" id="voice">
+      <div class="line"><span>Voice</span><button type="button" class="link" id="voice-more" aria-expanded="false" aria-controls="voice-set" aria-label="Voice settings">Settings</button></div>
+      <div class="fold" id="voice-fold" inert><div><div id="voice-set">
+        <div class="line"><label for="voice-lang">Language</label><select id="voice-lang"></select></div>
+        <div class="line"><label class="switch"><input type="checkbox" role="switch" id="voice-online" aria-describedby="voice-online-says">Listen online if needed</label></div>
+        <div id="voice-online-says"></div>
+      </div></div></div>
+    </div>
+    <div class="bottom sub" id="app">
+      <div class="line"><span>App</span><button type="button" class="btn" id="install" hidden>Install app</button><button type="button" class="link" id="app-more" aria-expanded="false" aria-controls="app-set" aria-label="App settings">Settings</button></div>
+      <div class="fold" id="app-fold" inert><div><div id="app-set">
+        <div id="install-how"></div>
+        <div class="line" id="login"><label class="switch"><input type="checkbox" role="switch" id="at-login" aria-describedby="login-says">Start when I log in</label></div>
+        <div id="login-says"></div>
+      </div></div></div>
+    </div>
   </nav>
   <main id="main">
-    <div id="scroll"><div class="col">
-      <div id="chat"><div id="chat-head"></div><div id="messages" aria-live="polite"></div></div>
+    <div id="scroll" class="fades away"><div class="col">
+      <div id="chat"><div id="chat-head"></div><div id="parts"></div><div id="messages" aria-live="polite"></div></div>
       <div id="job" hidden></div>
     </div></div>
-    <form id="composer">
+    <form id="composer" class="fades away">
       <div class="box">
+        <div class="pics" id="pics"></div>
+        <div class="pics-say bad" id="pics-say" role="alert"></div>
         <textarea id="text" rows="2" aria-label="Message"></textarea>
         <div class="row">
+          <button type="button" class="btn" id="add-pics" title="PNG, JPEG, WebP or GIF. You can also drop them here, or paste with Cmd+V.">Add pictures</button>
           <label class="switch"><input type="checkbox" role="switch" id="direct">Send straight to baton</label>
           <span class="sub" id="direct-says"></span>
           <button class="btn main" id="send">Send</button>
         </div>
       </div>
     </form>
+    <input type="file" id="pick-pics" multiple hidden accept="image/png,image/jpeg,image/webp,image/gif">
+    <div id="drop-here" hidden>Drop pictures here</div>
   </main>
 </div>
-<iframe id="dash" title="baton dashboard" hidden></iframe>
+<template id="mic-icons"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a2.25 2.25 0 0 0-2.25 2.25v4a2.25 2.25 0 0 0 4.5 0v-4A2.25 2.25 0 0 0 8 1.5zM3.75 7.5a4.25 4.25 0 0 0 8.5 0M8 11.75v2.75M5.75 14.5h4.5"/></svg><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4h8v8H4z"/></svg></template>
+<dialog id="full" aria-label="Picture, full size"></dialog>
+<div id="dash-box" hidden><div class="empty">Reading your runs…</div><iframe id="dash" title="baton dashboard"></iframe></div>
 <script>
 "use strict";
 (function () {
@@ -267,7 +418,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   var S = null;                      // what the server last said about this project
   var view = { tab: "work", chat: null, job: null };
   var chat = null, job = null;       // the open one, in full
-  var opened = {}, filter = "all", drafts = {}, seen = null, sending = false;
+  var opened = {}, filter = "all", drafts = {}, heard = null, chimed = null, sending = false;
 
   function $(id) { return document.getElementById(id); }
   function h(tag, attrs) {
@@ -289,20 +440,120 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   // Keeps the nodes whose data hasn't changed, so an update never moves your scroll, focus or selection.
   function sync(box, items) {
     var have = {}, at, n;
+    boxes.add(box);
     for (n = box.firstChild; n; n = n.nextSibling) if (n._key) have[n._key] = n;
-    at = box.firstChild;
+    at = after(null);
+    function after(n) { n = n ? n.nextSibling : box.firstChild; while (n && !n._key) n = n.nextSibling; return n; }  // past what's fading out
     items.forEach(function (it) {
       if (!it) return;
       var sig = JSON.stringify(it.sig === undefined ? null : it.sig), old = have[it.key], node = old;
       if (!old || old._sig !== sig) {
         node = it.make(); node._key = it.key; node._sig = sig;
-        if (old) { if (at === old) at = old.nextSibling; box.removeChild(old); }
+        if (old) { if (at === old) at = after(old); box.removeChild(old); changed.push([old, node]); }
       }
       delete have[it.key];
-      if (node === at) at = at.nextSibling; else box.insertBefore(node, at);
+      if (node === at) at = after(at); else box.insertBefore(node, at);
+      if (it.mark) it.mark(node);  // what may change without making it again, so CSS can ease it
     });
-    for (var k in have) box.removeChild(have[k]);
+    for (var k in have) leave(box, have[k]);
   }
+
+  // Motion. sync() puts everything in its new place at once. settle() then starts each thing from where it was, so it
+  // glides there; what's new fades in, what's gone fades out where it stood, and in between only the changed words fade.
+  var boxes = new Set(), changed = [], was = null, calm = true;  // calm: draw without motion, for a part that is itself faded out
+  var less = window.matchMedia("(prefers-reduced-motion: reduce)");
+  function play(el, frames, ms) { return el.animate(frames, { duration: ms, easing: "cubic-bezier(.2,.7,.2,1)" }); }
+  function fade(el) { play(el, [{ opacity: 0 }, { opacity: 1 }], 260); }
+  function say(el, text) { if (el.textContent !== text) { el.textContent = text; if (was) fade(el); } }
+  function onScreen(r) { return r.width > 0 && r.bottom > 0 && r.top < window.innerHeight; }
+  function places() {
+    if (calm || less.matches || document.hidden) return null;
+    var all = new Map();
+    boxes.forEach(function (box) {
+      if (!box.isConnected) { boxes.delete(box); return; }
+      var rows = {};
+      for (var n = box.firstChild; n; n = n.nextSibling) if (n._key) rows[n._key] = n.getBoundingClientRect();
+      all.set(box, { at: box.getBoundingClientRect(), rows: rows });
+    });
+    return all;
+  }
+  function leave(box, node) {
+    var old = was && was.get(box), r = old && old.rows[node._key];
+    node._key = null;
+    if (!r || !onScreen(r)) { box.removeChild(node); return; }
+    if (node._move) node._move.cancel();
+    node.inert = true;
+    [node].concat(Array.prototype.slice.call(node.querySelectorAll("[data-k]"))).forEach(function (e) { e.removeAttribute("data-k"); });
+    Object.assign(node.style, { position: "absolute", margin: "0", width: r.width + "px", height: r.height + "px", opacity: "0",
+      left: r.left - old.at.left - box.clientLeft + box.scrollLeft + "px", top: r.top - old.at.top - box.clientTop + box.scrollTop + "px" });
+    play(node, [{ opacity: 1 }, { opacity: 0 }], 160);
+    setTimeout(function () { node.remove(); }, 170);
+  }
+  function settle() {
+    var pairs = changed, todo = [];
+    changed = [];
+    if (!was) return;
+    boxes.forEach(function (box) { for (var n = box.firstChild; n; n = n.nextSibling) if (n._move) { n._move.cancel(); n._move = null; } });
+    boxes.forEach(function (box) {
+      var old = was.get(box), host = box, n;
+      while (host && !host._key) host = host.parentNode;
+      var carried = host ? host._shift || 0 : 0;  // it already glides along with the thing it's in
+      for (n = box.firstChild; n; n = n.nextSibling) {
+        if (!n._key) continue;
+        var r = n.getBoundingClientRect(), o = old && old.rows[n._key];
+        n._shift = o ? o.top - r.top : 0;
+        if (!old) continue;
+        if (!o) { if (onScreen(r)) todo.push([n, n.classList.contains("you") ? 28 : 8, true]); }
+        else if (Math.abs(n._shift - carried) >= 1 && (onScreen(r) || onScreen(o))) todo.push([n, n._shift - carried, false]);
+        else if (Math.abs(n._shift - carried) >= 1) n._shift = carried;
+        if (o) n._grew = r.height - o.height;
+      }
+    });
+    todo.forEach(function (t) {
+      t[0]._move = play(t[0], [{ transform: "translateY(" + t[1] + "px)" }, { transform: "none" }], 280);
+      if (t[2]) fade(t[0]);
+    });
+    pairs.forEach(function (p) {
+      var a = p[0], b = p[1];
+      if (a.tagName !== b.tagName || a.className !== b.className) fade(b); else soften(a, b);
+      if (b._grew > 2) play(b, [{ clipPath: "inset(0 0 " + b._grew + "px 0)" }, { clipPath: "inset(0)" }], 280);
+    });
+  }
+  // Fades only what differs between a thing and the one made to replace it.
+  function soften(a, b) {
+    var x = a.firstChild, words = false;
+    for (var y = b.firstChild; y; y = y.nextSibling, x = x && x.nextSibling) {
+      if (y.nodeType !== 1) words = words || !x || x.nodeType === 1 || x.data !== y.data;
+      else if (!x || x.nodeType !== 1 || x.tagName !== y.tagName || x.className !== y.className) fade(y);
+      else if (y.classList.contains("fill")) { if (x.style.width !== y.style.width) play(y, [{ width: x.style.width }, { width: y.style.width }], 600); }
+      else if (!y.hasAttribute("data-live")) soften(x, y);
+    }
+    if (words) fade(b);
+  }
+  function dot(kind) { return h("span", { class: "dot " + kind, "aria-hidden": "true", style: { animationDelay: -(performance.now() % 2000) + "ms" } }); }
+  // A dot that was hidden starts over when it's shown again, so each one is put back in step with the page's clock.
+  document.addEventListener("animationstart", function (e) {
+    if (e.target.classList.contains("dot")) e.target.getAnimations().forEach(function (a) { if (a.animationName) a.startTime = -a.effect.getTiming().delay; });
+  });
+
+  // A bigger change, like another chat or project: those parts fade out while it loads, are drawn anew, and fade in.
+  var held = [], turns = 0;
+  function turn(ids, load) {
+    var mine = ++turns;
+    held = held.concat(ids.filter(function (id) { return held.indexOf(id) < 0; }));
+    held.forEach(function (id) { $(id).classList.add("away"); });
+    var out = new Promise(function (done) { setTimeout(done, less.matches || document.hidden ? 0 : 130); });
+    return Promise.all([load(), out]).then(function () {
+      if (mine !== turns) return;  // you've clicked on since
+      var back = held;
+      held = []; calm = true; render(); calm = false;
+      if (back.indexOf("scroll") >= 0) $("scroll").scrollTop = view.chat ? $("scroll").scrollHeight : 0;
+      grow($("text"));
+      back.forEach(function (id) { $(id).classList.remove("away"); });
+      aimed();
+    });
+  }
+  function shown(id) { return held.indexOf(id) < 0; }
 
   // Time, in the dashboard's words.
   var DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -323,15 +574,24 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     var sec = now() - t;
     return sec < 60 ? Math.max(0, Math.floor(sec)) + "s ago" : sec < 3600 ? Math.floor(sec / 60) + "m ago" : sec < DAY ? Math.floor(sec / 3600) + "h ago" : Math.floor(sec / DAY) + "d ago";
   }
-  function live(how, t) { return h("span", { "data-live": how, "data-t": t, text: how === "for" ? length(now() - t) : ago(t) }); }
+  function took(sec) {  // in the cards' words
+    sec = Math.max(0, Math.floor(sec));
+    if (sec < 60) return sec + " s";
+    if (sec < 3600) return Math.floor(sec / 60) + " min";
+    if (sec < DAY) return Math.floor(sec / 3600) + " h" + (sec % 3600 >= 60 ? " " + Math.floor(sec % 3600 / 60) + " min" : "");
+    return Math.floor(sec / DAY) + " d" + (sec % DAY >= 3600 ? " " + Math.floor(sec % DAY / 3600) + " h" : "");
+  }
+  var CLOCKS = { "for": function (t) { return length(now() - t); }, ago: ago, took: function (t) { return took(now() - t); },
+    active: function (t) { return (now() - t >= QUIET ? "no activity for " : "active ") + took(now() - t) + (now() - t >= QUIET ? "" : " ago"); } };
+  function live(how, t) { return h("span", { "data-live": how, "data-t": t, text: CLOCKS[how](t) }); }
   function tick() {
-    Array.prototype.forEach.call(document.querySelectorAll("[data-live]"), function (el) {
-      var t = +el.getAttribute("data-t"); el.textContent = el.getAttribute("data-live") === "for" ? length(now() - t) : ago(t);
-    });
+    Array.prototype.forEach.call(document.querySelectorAll("[data-live]"), function (el) { el.textContent = CLOCKS[el.getAttribute("data-live")](+el.getAttribute("data-t")); });
   }
   function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
   function oneLine(s) { return (s || "").replace(/\s+/g, " ").trim(); }
   function round(x) { return Math.abs(x % 1) === 0.5 ? 2 * Math.round(x / 2) : Math.round(x); }
+
+  function capital(model) { return model.replace(/^(opus|sonnet|haiku|fable)\b/, upper); }
 
   // A small, safe part of Markdown: paragraphs, lists, headings, code and bold. Anything else, links and
   // images included, stays as the characters that were written.
@@ -341,7 +601,25 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       return part[0] === "`" ? h("code", { text: part.slice(1, -1) }) : h("b", { text: part.slice(2, -2) });
     });
   }
-  function markdown(text) {
+  function codeBlock(text, copyable) {
+    var pre = h("pre", {}, h("code", { text: text }));
+    if (!copyable) return pre;
+    var status = h("span", { class: "sub", role: "status" }), reset;
+    var copy = h("button", { type: "button", class: "btn", text: "Copy", click: async function () {
+      var feedback;
+      try {
+        await navigator.clipboard.writeText(text);
+        feedback = "Copied";
+      } catch (e) {
+        feedback = "Copy failed";
+      }
+      clearTimeout(reset);
+      status.textContent = feedback;
+      reset = setTimeout(function () { status.textContent = ""; }, 2000);
+    } });
+    return h("div", { class: "code-block" }, h("div", { class: "code-tools" }, status, copy), pre);
+  }
+  function markdown(text, copyable) {
     var out = [], lines = (text || "").split("\n"), i = 0, m, list;
     function starts(l) { return /^\s*(```|[-*] |\d+[.)] |#{1,6} )/.test(l); }
     while (i < lines.length) {
@@ -351,7 +629,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
         var code = [];
         for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
         i++;
-        out.push(h("pre", {}, h("code", { text: code.join("\n") })));
+        out.push(codeBlock(code.join("\n"), copyable));
       } else if ((m = l.match(/^#{1,6} (.*)/))) { out.push(h("p", {}, h("b", {}, inline(m[1])))); i++; }
       else if ((m = l.match(/^\s*([-*]|\d+[.)]) /))) {
         var numbered = /\d/.test(m[1]), same = numbered ? /^\s*\d+[.)] (.*)/ : /^\s*[-*] (.*)/;
@@ -368,20 +646,140 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   }
 
   // Talking to baton
+  function told(r) { return r.json().then(function (d) { if (!r.ok) throw Object.assign(new Error(d.error || "baton said no, without a reason."), { out: d.signed_out }); return d; }); }
   function call(path, body) {
-    return fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ project: S && S.project }, body)) } : {}).then(function (r) {
-      return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || "baton said no, without a reason."); return d; });
+    return fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ project: S && S.project }, body)) } : {}).then(told);
+  }
+
+  // Pictures. Each draft keeps its own until it's sent: "chat/<id>" ("chat/" is the new chat) or "job/<id>" for an answer.
+  // They're checked and shrunk here, and the server looks at the bytes again.
+  var MOST = 8, SIDE = 2000, BYTES = 2500000;
+  var pics = {}, says = {}, reading = 0, picking = null, serial = 0;
+  function picsOf(key) { return pics[key] || (pics[key] = []); }
+  function spot(el) {  // the draft you're at, or null where there's nothing to add a picture to
+    if (!S || !S.project || view.tab !== "work") return null;
+    var asking = el && el.closest && el.closest("[data-ask]");
+    if (asking) return "job/" + asking.getAttribute("data-ask");  // a question in a chat has a box of its own
+    if (view.job) return job && job.status === "needs_decision" && job.can.indexOf("answer") >= 0 ? "job/" + job.id : null;
+    return "chat/" + (view.chat || "");
+  }
+  function kindOf(bytes) {
+    var s = String.fromCharCode.apply(null, bytes);
+    if (s.slice(0, 8) === "\x89PNG\r\n\x1a\n") return "image/png";
+    if (s.slice(0, 3) === "\xff\xd8\xff") return "image/jpeg";
+    if (/^GIF8[79]a/.test(s)) return "image/gif";
+    if (s.slice(0, 4) === "RIFF" && s.slice(8, 12) === "WEBP") return "image/webp";
+    if (s.slice(4, 8) === "ftyp" && /^(hei|hev|mif|msf|avi)/.test(s.slice(8, 11))) return "phone";
+    if (/^\s*(<\?xml|<svg|<!--)/i.test(s)) return "svg";
+    return "";
+  }
+  function no(why) { return Promise.reject(new Error(why)); }
+  function decode(blob) {
+    return new Promise(function (done, fail) {
+      var img = new Image(), url = URL.createObjectURL(blob);
+      img.onload = function () { if (img.naturalWidth) done({ img: img, url: url }); else img.onerror(); };
+      img.onerror = function () { URL.revokeObjectURL(url); fail(new Error("is damaged, or isn't really a picture.")); };
+      img.src = url;
     });
   }
+  function draw2(img, w, h, type, quality) {
+    var c = document.createElement("canvas"), g = c.getContext("2d");
+    c.width = w; c.height = h;
+    if (type === "image/jpeg") { g.fillStyle = "#fff"; g.fillRect(0, 0, w, h); }  // it has no see-through parts
+    g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
+    g.drawImage(img, 0, 0, w, h);
+    return new Promise(function (done) { c.toBlob(done, type, quality); });
+  }
+  function shrink(file, kind, img) {  // keeps text sharp: PNG whenever it fits, and JPEG only for photos or when PNG is too big
+    var long = Math.max(img.naturalWidth, img.naturalHeight), by = Math.min(1, SIDE / long);
+    if (by === 1 && file.size <= BYTES) return Promise.resolve(file.slice(0, file.size, kind));
+    var w = Math.max(1, Math.round(img.naturalWidth * by)), h = Math.max(1, Math.round(img.naturalHeight * by));
+    var tries = (kind === "image/jpeg" ? [] : [["image/png"]]).concat([["image/jpeg", 0.92], ["image/jpeg", 0.8], ["image/jpeg", 0.6]]);
+    return tries.reduce(function (before, t) {
+      return before.then(function (blob) { return blob && blob.size <= BYTES ? blob : draw2(img, w, h, t[0], t[1]); });
+    }, Promise.resolve(null)).then(function (blob) { return blob && blob.size <= BYTES ? blob : no("is still too big after shrinking it."); });
+  }
+  function readPicture(file) {
+    return file.slice(0, 64).arrayBuffer().then(function (head) {
+      var kind = kindOf(new Uint8Array(head));
+      if (kind === "svg") return no("is an SVG, which baton doesn't take. Save it as a PNG first.");
+      if (kind === "phone") return no("is a HEIC or AVIF picture, which baton doesn't take. Save it as a JPEG first.");
+      if (!kind) return no("isn't a PNG, JPEG, WebP or GIF picture.");
+      return decode(file).then(function (got) {
+        return shrink(file, kind, got.img).then(function (blob) {
+          var w = got.img.naturalWidth, h = got.img.naturalHeight, by = SIDE / Math.max(w, h);
+          URL.revokeObjectURL(got.url);
+          return { n: ++serial, blob: blob, url: URL.createObjectURL(blob), small: by < 1 && Math.min(w, h) * by < 500 && by < 0.6 };
+        }, function (e) { URL.revokeObjectURL(got.url); throw e; });
+      });
+    }, function () { return no("couldn't be read. Is it a folder?"); });
+  }
+  function addPictures(files, key) {
+    files = Array.prototype.slice.call(files);
+    if (!files.length) return Promise.resolve();
+    if (!key) { trouble("There's no message to add a picture to here. Open a chat first."); return Promise.resolve(); }
+    var bad = [], small = false, over = 0;
+    reading++; says[key] = ""; render();
+    return files.reduce(function (before, file) {
+      return before.then(function () {
+        if (picsOf(key).length >= MOST) { over++; return; }
+        return readPicture(file).then(function (p) { picsOf(key).push(p); small = small || p.small; render(); },
+          function (e) { bad.push("\u201c" + (file.name || "That picture") + "\u201d " + e.message); });
+      });
+    }, Promise.resolve()).then(function () {
+      if (over) bad.push("A message can have at most " + MOST + " pictures, so " + (over === 1 ? "one was" : over + " were") + " left out.");
+      if (small) bad.push("A long picture was shrunk a lot to fit. If its text looks too small, add it in parts.");
+      reading--; says[key] = bad.join(" "); render();
+    });
+  }
+  function removePicture(key, p) {
+    pics[key] = picsOf(key).filter(function (x) { return x !== p; });
+    says[key] = "";
+    setTimeout(function () { URL.revokeObjectURL(p.url); }, 1000);  // it may still be fading out
+    render();
+  }
+  function upload(list, where) {  // one at a time. Gives the tickets the message is sent with
+    return list.reduce(function (before, p) {
+      return before.then(function (got) {
+        return fetch("api/picture?project=" + encodeURIComponent(S.project) + where, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: p.blob })
+          .then(told).then(function (d) { return got.concat(d.picture); });
+      });
+    }, Promise.resolve([]));
+  }
+  function sent(key, list) { list.forEach(function (p) { removePicture(key, p); }); }
+  function drawPictures(box, say2, key) {
+    sync(box, picsOf(key).map(function (p, i) {
+      return { key: "p" + p.n, sig: i, make: function () {
+        return h("div", { class: "pic" }, h("button", { type: "button", class: "see", "aria-label": "See picture " + (i + 1), click: function () { full(p.url); } }, h("img", { src: p.url, alt: "" })),
+          h("button", { type: "button", class: "drop", "data-k": "drop-" + p.n, "aria-label": "Remove picture " + (i + 1), title: "Remove", text: "\u00d7", click: function () { removePicture(key, p); } }));
+      } };
+    }));
+    if (say2.textContent !== (says[key] || "")) say2.textContent = says[key] || "";
+  }
+  function shots(names, from) {  // pictures that were sent, where they're shown again
+    return !names || !names.length ? null : h("div", { class: "shots" }, names.map(function (name, i) {
+      var url = "api/picture?" + from + "&name=" + encodeURIComponent(name);
+      return h("button", { type: "button", class: "see", title: name, "aria-label": "See picture " + (i + 1) + " full size", click: function () { full(url); } }, h("img", { src: url, alt: name }));
+    }));
+  }
+  function full(url) {  // fits the window; click it for its real size, and click beside it or press Escape to close
+    var img = h("img", { src: url, alt: "", click: function () { img.classList.toggle("real"); } });
+    $("full").replaceChildren(img);
+    $("full").showModal();
+  }
+  function pickPictures(key) { picking = key; $("pick-pics").value = ""; $("pick-pics").click(); }
   function act(path, body) {
     return call(path, body).then(function (d) { trouble(""); return refresh().then(function () { return d; }); }, function (e) { trouble(e.message); });
   }
-  function trouble(text) { $("trouble").hidden = !text; $("trouble-says").textContent = text; }
+  function banner(id, text) { $(id).classList.toggle("on", !!text); $(id).inert = !text; if (text && $(id + "-says").textContent !== text) $(id + "-says").textContent = text; }
+  function trouble(text) { banner("trouble", text); }
   var lost = false;
   function refresh() {
     var c = view.chat, j = view.job;
     return Promise.all([call("api/state"), c ? call("api/chat?id=" + encodeURIComponent(c)) : null, j ? call("api/job?id=" + encodeURIComponent(j)) : null]).then(function (got) {
       if (lost) { lost = false; trouble(""); }
+      goneAt = 0;
+      if (got[0].code && got[0].code !== document.body.getAttribute("data-code") && renew()) return;
       S = got[0];
       if (c === view.chat) chat = got[1];
       if (j === view.job) job = got[2];
@@ -389,49 +787,175 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       render();
     }, function (e) {
       var gone = e instanceof TypeError;  // no answer at all, rather than a no
-      if (!gone) view.chat = view.job = chat = job = null;  // it may belong to a project you've left
+      if (gone && S && S.update && S.update.asked && Date.now() - (goneAt = goneAt || Date.now()) < 30000) return;  // as asked: it's back in a moment
+      if (!gone && !e.out) view.chat = view.job = chat = job = null;  // it may belong to a project you've left
       lost = true;
-      trouble(gone ? "Can't reach baton. Your jobs carry on without this page. Run `baton app` again to get back here." : e.message);
+      trouble(gone ? "Can't reach baton. Your jobs carry on without this page. Run `baton app` to start it again." : e.message);
     });
   }
-  function go(where, id) {
+  // Another version of baton answers now, so this page is loaded again. What you haven't sent yet comes along: the words in
+  // this tab's own storage, and the pictures, which are too big for that, in the browser's database until they're back.
+  var goneAt = 0, renewing = false, answers = {};
+  function renew() {  // whether it's on its way
+    if (renewing) return true;
+    if (sending || reading) return false;  // with the next look
+    renewing = true;
+    cut();
+    if (view.chat || !view.job) drafts[view.chat || ""] = $("text").value;
+    Object.keys(asks).forEach(function (id) { answers[id] = asks[id]._area.value; });
+    var mine = String(Date.now()) + Math.random(), on = document.activeElement, some = {}, any = false;
+    Object.keys(pics).forEach(function (key) { if (pics[key].length) { any = true; some[key] = pics[key].map(function (p) { return { blob: p.blob, small: p.small }; }); } });
+    (any ? store("readwrite", function (s) { return s.put({ at: Date.now(), pics: some }, mine); }) : Promise.resolve()).then(function () {
+      sessionStorage.setItem("renew", JSON.stringify({ id: any ? mine : null, drafts: drafts, answers: answers, direct: $("direct").checked, tab: view.tab, typing: on === $("text") ? [on.selectionStart, on.selectionEnd] : null }));
+      location.reload();
+    }).catch(function () { trouble("Baton was updated, but this browser couldn't keep what you haven't sent. Copy or send it, then reload this page."); });
+    return true;
+  }
+  function store(how, what) {
+    return new Promise(function (done, fail) {
+      var open = indexedDB.open("baton", 1);
+      open.onupgradeneeded = function () { open.result.createObjectStore("unsent"); };
+      open.onerror = function () { fail(open.error); };
+      open.onsuccess = function () {
+        var t = open.result.transaction("unsent", how), ask = what(t.objectStore("unsent"));
+        t.oncomplete = function () { open.result.close(); done(ask.result); };
+        t.onerror = t.onabort = function () { open.result.close(); fail(t.error); };
+      };
+    });
+  }
+  function unpack() {  // after such a reload: true if there was one
+    var kept = null;
+    try { kept = JSON.parse(sessionStorage.getItem("renew")); sessionStorage.removeItem("renew"); } catch (e) { /* no storage, so nothing was kept */ }
+    if (!kept) return Promise.resolve(false);
+    drafts = kept.drafts; answers = kept.answers;
+    $("direct").checked = kept.direct;
+    $("text").value = drafts[view.chat || ""] || "";
+    if (kept.typing) { $("text").focus(); $("text").setSelectionRange(kept.typing[0], kept.typing[1]); }
+    if (kept.tab === "dashboard") { view.tab = kept.tab; freshDash(); }
+    if (!kept.id) return Promise.resolve(true);
+    return store("readonly", function (s) { return s.get(kept.id); }).then(function (got) {
+      Object.keys(got.pics).forEach(function (key) { pics[key] = got.pics[key].map(function (p) { return { n: ++serial, blob: p.blob, url: URL.createObjectURL(p.blob), small: p.small }; }); });
+      store("readwrite", function (s) { return s.clear(); }).catch(function () {});  // these, and any a closed tab left
+      return true;
+    }).catch(function () { trouble("Baton was updated, but the pictures you hadn't sent were lost. Add them again."); return true; });
+  }
+
+  // Installing, and starting at login
+  var offer = null, alone = window.matchMedia("(display-mode: standalone)");
+  function installed(is) {
+    try { if (is === undefined) return localStorage.getItem("installed") === "yes"; if (is) localStorage.setItem("installed", "yes"); else localStorage.removeItem("installed"); } catch (e) { /* no storage: it's only not remembered */ }
+    return !!is;
+  }
+  window.addEventListener("beforeinstallprompt", function (ev) { ev.preventDefault(); offer = ev; installed(false); drawApp(); });
+  window.addEventListener("appinstalled", function () { offer = null; installed(true); drawApp(); });
+  function howToInstall() {
+    var ua = navigator.userAgent;
+    if (/Edg\//.test(ua)) return "To install it as an app: the \u2026 menu > More tools > Apps > Install this site as an app.";
+    if (/Chrome\//.test(ua)) return "To install it as an app: the \u22ee menu at the top right > Cast, save and share > Install page as app.";
+    if (/Firefox\//.test(ua)) return "Firefox on this computer may not be able to install it. Chrome can: open this page there.";
+    if (/Safari\//.test(ua)) return "To install it as an app: File > Add to Dock.";
+    return "To install it as an app, look for Install in your browser's menu.";
+  }
+  function drawApp() {
+    var is = alone.matches || installed(), l = S && S.login;
+    if (alone.matches) installed(true);
+    $("install").hidden = is || !offer;
+    say($("install-how"), is || offer ? "" : howToInstall()); $("install-how").hidden = is || !!offer;
+    $("login").hidden = $("login-says").hidden = !l;
+    $("app").hidden = is && !l;
+    if (!l) return;
+    if (!switching) $("at-login").checked = l.on;
+    say($("login-says"), l.trouble || (l.on ? l.here ? "Baton runs in the background, and starts again if it crashes." : "This one still runs from a Terminal window. Press Ctrl-C there, and the one in the background takes over by itself." :
+      l.here ? "Off from the next time you log in. Until then it keeps running. To stop it now, run `baton app --background off`." : "Off. Baton runs only while its Terminal window is open."));
+  }
+  var switching = false;
+  function drawUpdate() {
+    var u = S.update, says = "";
+    if (u) says = u.asked ? (u.waiting ? "Baton restarts as soon as " + u.waiting + "." : "Restarting\u2026") :
+      (u.why ? "The new code doesn't start, so the old version keeps running: " + u.why : "Update ready. Baton's code on this computer has changed since this one started.") +
+      (u.job ? " A job is working on that code right now, so it may be half done. Better wait until it ends." : "");
+    banner("update", says);
+    if (u) { say($("restart"), u.why ? "Try again" : "Restart"); $("restart").hidden = u.asked; }
+    banner("blocked", S.blocked);
+  }
+
+  function look(where, id) {
+    cut();
     if (view.chat || !view.job) drafts[view.chat || ""] = $("text").value;
     view = { tab: "work", chat: where === "chat" ? id : null, job: where === "job" ? id : null };
-    chat = job = null; filter = "all";
+    chat = job = diffs = null; filter = "all"; unfolded = {}; if (aim) unfolded[aim] = true;
     $("text").value = drafts[view.chat || ""] || "";
     $("body").classList.remove("list");
     history.replaceState(null, "", "#" + (id ? where + "/" + id : ""));
-    refresh().then(function () { $("scroll").scrollTop = where === "chat" ? $("scroll").scrollHeight : 0; grow($("text")); });
+  }
+  function go(where, id) {
+    if (view.tab === "work" && view[where] === id && (id || !view.job)) { $("body").classList.remove("list"); return; }  // it's open already
+    var parts = (where === "job") === !!view.job ? ["scroll"] : ["scroll", "composer"];
+    look(where, id);
+    turn(parts, refresh);
+    render();
   }
 
-  // Notifications: a job that was running and isn't any more, or another project that newly needs you.
+  // Notifications and sounds: the server notices what stopped, in every project. What it told before this page opened is old news.
   function tell() {
-    var is = {}, others = 0;
-    allJobs().forEach(function (j) { is[j.id] = j; });
-    S.projects.forEach(function (p) { if (p.path !== S.project) others += p.needs; });
-    if (seen && seen.project === S.project) {
-      for (var id in is) if (seen.jobs[id] && onIt(seen.jobs[id]) && !onIt(is[id]) && is[id].status !== "stopped") pop(is[id]);
-      for (id in seen.jobs) if (seen.jobs[id].status === "starting" && !is[id]) pop(seen.jobs[id]);  // refused, held back or broken
-      if (others > seen.others && window.Notification && Notification.permission === "granted") new Notification("baton", { body: "A job in another project needs you." });
-    }
-    seen = { project: S.project, jobs: is, others: others };
+    var last = S.chime ? S.chime.n : 0;
+    if (heard !== null) S.news.forEach(function (e) { if (e.n > heard) pop(e); });
+    heard = S.news.reduce(function (n, e) { return Math.max(n, e.n); }, heard || 0);
+    if (chimed !== null && last > chimed && S.sounds.by === "page" && first(last)) tone(S.chime.kind);
+    chimed = Math.max(chimed || 0, last);
   }
-  function onIt(j) { return j.status === "running" || j.status === "starting"; }
-  function pop(j) {
+  function pop(e) {
     if (!window.Notification || Notification.permission !== "granted") return;
-    var n = new Notification(j.status === "starting" ? "A job didn't start" : j.status === "done" ? "Job finished" : j.status === "needs_decision" ? "A job is waiting for you" : "Job stopped: " + (FAILED[j.status] || j.status), { body: oneLine(j.task).slice(0, 140), tag: j.id });
-    n.onclick = function () { window.focus(); if (j.status !== "starting") go("job", j.id); };
+    var n = new Notification(e.title, { body: e.body, tag: e.tag });
+    n.onclick = function () { window.focus(); n.close(); if (e.job) show(e.project, "job", e.job); else if (e.chat) show(e.project, "chat", e.chat); };
   }
+  function first(n) {  // with the page open twice, only one of them plays it
+    try { if (+localStorage.getItem("chimed") >= n) return false; localStorage.setItem("chimed", n); } catch (e) { /* no storage: play it */ }
+    return true;
+  }
+  var audio = null;
+  function wake() {  // a browser lets a page make sound only after you've clicked or typed in it
+    if (!S || S.sounds.by !== "page") return;
+    try { audio = audio || new AudioContext(); if (audio.state === "suspended") audio.resume(); } catch (e) { audio = null; }
+  }
+  function tone(kind) {
+    if (!audio) return;
+    (kind === "done" ? [[660, 0], [990, 0.16]] : [[330, 0], [220, 0.24], [330, 0.48]]).forEach(function (note) {
+      var t = audio.currentTime + note[1], o = audio.createOscillator(), g = audio.createGain();
+      o.frequency.value = note[0];
+      g.gain.setValueAtTime(0.4 * S.sounds.volume / 100, t); g.gain.linearRampToValueAtTime(0, t + 0.22);
+      o.connect(g); g.connect(audio.destination);
+      o.start(t); o.stop(t + 0.24);
+    });
+  }
+  var setting = 0, sliding = false;  // a change on its way, or being made: a refresh meanwhile doesn't undo it
+  function renderSounds() {
+    var s = S.sounds, here = s.by === "page";
+    $("sound-page").hidden = !here;
+    ["done", "needs"].forEach(function (k) {
+      var box = $("sound-" + k);
+      if (!box.options.length) s.names.forEach(function (n) { box.appendChild(h("option", { value: n, text: n })); });
+      box.style.visibility = here ? "hidden" : "";
+    });
+    if (setting) return;
+    $("sound-on").checked = s.on; if (!sliding) $("sound-volume").value = s.volume; $("sound-done").value = s.done; $("sound-needs").value = s.needs;
+  }
+  function setSound(body) {
+    setting++;
+    return act("api/sounds", body).then(function () { setting--; render(); });
+  }
+  function hear(kind) { if (S.sounds.by === "page") { wake(); tone(kind); } else act("api/sounds/hear", { kind: kind }); }
+  function onIt(j) { return j.status === "running" || j.status === "starting"; }
 
   // What a job is doing, in one place, so it reads the same everywhere.
   function allJobs() { return S.other.concat.apply(S.other, S.chats.map(function (c) { return c.jobs; })); }
   function needsMe(j) { return !j.dismissed && (j.status === "needs_decision" || !!FAILED[j.status]); }
   function quietFor(j) { var q = now() - j.last; return j.status === "running" && q >= QUIET ? Math.floor(q / 60) : 0; }
   function badge(j) {
-    if (j.status === "running") return h("span", {}, h("span", { class: "go", "aria-hidden": "true", text: "▶ " }), "running");
-    if (j.status === "starting") return h("span", { class: "dim", text: "… starting" });
-    if (j.status === "done") return h("span", { class: "ok", text: "✓ done" });
-    if (j.status === "needs_decision") return h("span", { class: "wait", text: "● waiting for you" });
+    if (j.status === "running") return h("span", {}, dot("live"), "running");
+    if (j.status === "starting") return h("span", {}, dot("live"), "starting");
+    if (j.status === "done") return j.unproven === "check" ? h("span", { class: "wait", text: "\u26a0\ufe0e done, check a test" }) : j.unproven ? h("span", { class: "bad", text: "✕ not finished" }) : h("span", { class: "ok", text: "✓ done" });
+    if (j.status === "needs_decision") return h("span", { class: "wait" }, dot("asks"), "waiting for you");
     if (FAILED[j.status]) return h("span", { class: "bad", text: "✕ " + FAILED[j.status] });
     return h("span", { class: "dim", text: "■ " + j.status });
   }
@@ -440,7 +964,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     if (j.status === "starting") return [badge(j), ": choosing a route · ", live("for", j.since)];
     return [badge(j), j.status === "running" ? [" · ", q ? "no activity for " + q + "m" : [j.model || "starting its model", " · ", live("for", j.since)]] : " · " + brief(j.ended || j.last)];
   }
-  function sigOf(j) { return [j.id, j.task, j.status, j.model, j.dismissed, j.ended, quietFor(j), j.why, j.switched]; }
+  function sigOf(j) { return [j.id, j.task, j.status, j.model, j.dismissed, j.ended, quietFor(j), j.why, j.switched, j.unproven]; }
   function upper(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 
   // Top
@@ -461,18 +985,24 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     if (!w.word) m.appendChild(h("div", { class: "fill", style: { width: Math.max(0, Math.min(100, w.used)) + "%" } }));
     return m;
   }
+  function needing(n) { return n + (n === 1 ? " needs you" : " need you"); }
   function renderTop() {
-    var here = S.projects.filter(function (p) { return p.path === S.project; })[0], others = S.projects.filter(function (p) { return p.path !== S.project && p.needs; });
-    $("pick-name").textContent = here ? here.name : "Pick a project";
-    var n = others.reduce(function (t, p) { return t + p.needs; }, 0);
-    $("elsewhere").hidden = !n;
-    $("elsewhere").textContent = "● " + n + " in " + (others.length === 1 ? others[0].name : "other projects");
-    $("elsewhere").title = "Waiting for you in another project";
+    var here = S.projects.filter(function (p) { return p.path === S.project; })[0], others = S.projects.filter(function (p) { return p.path !== S.project; });
+    function elsewhere(id, what, words) {
+      var some = others.filter(function (p) { return p[what]; }), n = some.reduce(function (t, p) { return t + p[what]; }, 0);
+      $(id).classList.toggle("on", !!n);
+      if (n) say($(id).lastChild, words(n) + " in " + (some.length === 1 ? some[0].name : "other projects"));
+    }
+    say($("pick-name"), here ? here.name : "Pick a project");
+    sync($("pick-dots"), [here && here.running && { key: "live", make: function () { return dot("live"); } }, here && here.needs && { key: "asks", make: function () { return dot("asks"); } }]);
+    $("pick").title = here ? [here.running ? here.running + " active" : "", here.needs ? needing(here.needs) : ""].filter(Boolean).join(", ") : "";
+    elsewhere("else-asks", "needs", needing);
+    elsewhere("else-live", "running", function (n) { return n + " active"; });
     sync($("project-rows"), S.projects.map(function (p) {
       return { key: p.path, sig: [p, p.path === S.project], make: function () {
         return h("button", { type: "button", class: "pick-row", "aria-current": p.path === S.project ? "true" : null, click: function () { choose(p.path); } },
           h("span", { text: p.path === S.project ? "✓" : "" }), h("span", { text: p.name }),
-          h("span", { class: "wait sub", text: p.needs ? "● " + p.needs + (p.needs === 1 ? " needs you" : " need you") : "" }), h("span", { class: "path sub", text: p.path }));
+          h("span", { class: "sub" }, p.running ? h("span", {}, dot("live"), p.running + " active") : null, p.running && p.needs ? "  " : null, p.needs ? h("span", { class: "wait" }, dot("asks"), needing(p.needs)) : null), h("span", { class: "path sub", text: p.path }));
       } };
     }));
     sync($("usage"), S.plans.map(function (p) {
@@ -504,31 +1034,52 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
         h("b", { text: w.word || round(w.used) + "% used" })), m, h("div", { class: "sub", text: text }));
     }), h("div", { class: "foot sub", text: p.report ? "Reported " + ago(p.report.at) + " in " + p.report.where + "." : "No report yet." }));
   }
-  function choose(path) { menu(null); view.chat = view.job = chat = job = null; act("api/project", { path: path }).then(function () { go("chat", S.chats.length ? S.chats[0].id : null); }); }
+  function show(path, where, id) { if (path === S.project) go(where, id); else choose(path, where, id); }
+  function choose(path, where, id) {
+    menu(null);
+    if (path === S.project) return;
+    look("chat", null);
+    turn(["list", "scroll", "composer"], function () {
+      return act("api/project", { path: path }).then(function () {
+        if (id && S.project === path) look(where, id); else look("chat", S.chats.length ? S.chats[0].id : null);
+        return refresh();
+      });
+    });
+  }
 
   // Left
   function jobRow(j, prefix, cls) {
     var here = view.tab === "work" && view.job === j.id;
-    return { key: prefix + j.id, sig: [sigOf(j), here], make: function () {
-      return h("div", { class: "item " + cls + (here ? " here" : "") }, h("button", { type: "button", class: "open", disabled: j.status === "starting" ? "" : null, "data-k": prefix + j.id, "aria-current": here ? "true" : null, title: oneLine(j.task), click: function () { go("job", j.id); } },
+    return { key: prefix + j.id, sig: sigOf(j), mark: function (node) { current(node, here); }, make: function () {
+      return h("div", { class: "item " + cls }, h("button", { type: "button", class: "open", disabled: j.status === "starting" ? "" : null, "data-k": prefix + j.id, title: oneLine(j.task), click: function () { go("job", j.id); } },
         h("div", { class: "title", text: oneLine(j.task) }), h("div", { class: "state" }, jobState(j))));
     } };
   }
+  function current(node, here) {
+    var b = node.querySelector(".open");
+    node.classList.toggle("here", here);
+    if (here) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current");
+  }
   function renderList() {
     var items = [], need = allJobs().filter(needsMe).sort(function (a, b) { return (b.status === "needs_decision") - (a.status === "needs_decision") || b.last - a.last; });
-    function group(key, text, cls) { items.push({ key: "g-" + key, sig: text, make: function () { return h("div", { class: "group " + (cls || ""), role: "heading", "aria-level": "2", text: text }); } }); }
+    function group(key, text, cls) { items.push({ key: "g-" + key, sig: text, make: function () { return h("div", { class: "group " + (cls || ""), role: "heading", "aria-level": "2" }, cls === "needs" ? dot("asks") : null, text); } }); }
     if (need.length) { group("needs", "Needs you (" + need.length + ")", "needs"); need.forEach(function (j) { items.push(jobRow(j, "need-", "flat")); }); }
     group("chats", "Chats");
     if (!S.chats.length) items.push({ key: "none", make: function () { return h("div", { class: "sub", style: { padding: "2px 8px" }, text: "No chats in this project yet." }); } });
     S.chats.forEach(function (c) {
       var busy = c.jobs.filter(function (j) { return onIt(j); }).length, asks = c.jobs.filter(needsMe).length, here = view.tab === "work" && view.chat === c.id;
       var open = c.id in opened ? opened[c.id] : !!(busy || asks || c.jobs.some(function (j) { return j.id === view.job; }));
-      items.push({ key: "c-" + c.id, sig: [c.id, c.title, c.updated, c.jobs.length, busy, asks, here, open], make: function () {
-        return h("div", { class: "item chat" + (here ? " here" : "") },
-          h("button", { type: "button", class: "caret" + (c.jobs.length ? "" : " none"), "data-k": "caret-" + c.id, "aria-expanded": open ? "true" : "false", "aria-label": (open ? "Hide" : "Show") + " the jobs of " + c.title, text: open ? "▾" : "▸", click: function () { opened[c.id] = !open; render(); } }),
-          h("button", { type: "button", class: "open", "data-k": "c-" + c.id, "aria-current": here ? "true" : null, title: c.title, click: function () { go("chat", c.id); } },
+      items.push({ key: "c-" + c.id, sig: [c.id, c.title, c.updated, c.jobs.length, busy, asks], mark: function (node) {
+        current(node, here);
+        var caret = node.querySelector(".caret");
+        caret.setAttribute("aria-expanded", open ? "true" : "false");
+        caret.setAttribute("aria-label", (open ? "Hide" : "Show") + " the jobs of " + c.title);
+      }, make: function () {
+        return h("div", { class: "item chat" },
+          h("button", { type: "button", class: "caret" + (c.jobs.length ? "" : " none"), "data-k": "caret-" + c.id, click: function (ev) { opened[c.id] = ev.currentTarget.getAttribute("aria-expanded") !== "true"; render(); } }, h("span", { text: "▸" })),
+          h("button", { type: "button", class: "open", "data-k": "c-" + c.id, title: c.title, click: function () { go("chat", c.id); } },
             h("div", { class: "title", text: c.title }),
-            h("div", { class: "state" }, brief(c.updated), c.jobs.length ? " · " + plural(c.jobs.length, "job") : "", !open && busy ? [" · ", h("span", { class: "go", text: "▶ " }), busy + " running"] : "", !open && asks ? [" · ", h("span", { class: "wait", text: "● " + asks + (asks === 1 ? " needs you" : " need you") })] : "")));
+            h("div", { class: "state" }, brief(c.updated), c.jobs.length ? " · " + plural(c.jobs.length, "job") : "", busy ? [" · ", h("span", {}, dot("live"), busy + " active")] : "", asks ? [" · ", h("span", { class: "wait" }, dot("asks"), needing(asks))] : "")));
       } });
       if (open) c.jobs.forEach(function (j) { items.push(jobRow(j, "j-", "job")); });
     });
@@ -547,29 +1098,133 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       if (can === "none") return h("span", { text: "This browser has no notifications." });
       return h("button", { type: "button", class: "link", text: "Notify me when a job finishes or needs me", click: function () { Notification.requestPermission().then(render); } });
     } }]);
+    renderSounds();
+    drawApp();
+  }
+
+  // A job's card. The title, summary and tasks are the worker's words, shown as plain text; the rest is what baton saw.
+  // What isn't known is left out.
+  var STATES = { done: ["✓ Done", "ok"], check: ["\u26a0\ufe0e Done, check a test", "wait"], unfinished: ["✕ Not finished", "bad"], working: ["▶ Working", "live"], waiting: ["Waiting for you", "wait"], stopped: ["■ Stopped", "dim"] };
+  var FEW = 8, wide = {}, asks = {};  // wide: cards that show every file. asks: each job's answer box, kept while it waits
+  function titleOf(c) {
+    var t = c.title || oneLine((c.task || "").trim().split("\n")[0]);
+    return t.length > 90 ? t.slice(0, 88).trimEnd() + "\u2026" : t;
+  }
+  function lines(add, gone) { return [h("span", { class: "ok", text: "+" + add }), h("span", { class: "bad", text: "\u2212" + gone })]; }
+  function starting(j) { return { id: j.id, state: "working", status: "starting", title: "", task: j.task, tasks: [], files: [], totals: {}, tests: {}, for_you: [], can: ["stop"], since: j.since, model: "" }; }
+  function cardItem(c, chatty) {  // chatty: in its chat, so with a way to its page
+    return { key: "card-" + c.id, sig: [Object.assign({}, c, { last: 0, since: 0, worked: c.state === "working" ? 0 : c.worked }), !!wide[c.id]], make: function () { return h("div", { class: "jc-box", "aria-live": "off" }, jobCard(c, chatty)); }, mark: function (node) {
+      node.querySelectorAll("[data-live]").forEach(function (el) { el.setAttribute("data-t", el.getAttribute("data-live") === "active" ? c.last : c.since); });
+      var slot = node.querySelector(".jc-ask"), box = slot && askOf(c);
+      if (slot && slot.firstChild !== box) slot.replaceChildren(box);
+      if (box) drawPictures(box.querySelector(".pics"), box.querySelector(".pics-say"), "job/" + c.id);
+      if (!slot) delete asks[c.id];
+    } };
+  }
+  function jobCard(c, chatty) {
+    var on = c.state === "working", soon = c.status === "starting", state = STATES[c.state], done = c.tasks.filter(function (t) { return t.is === "done"; }).length;
+    var side = soon ? ["choosing a route · ", live("took", c.since)] : [c.model ? capital(c.model) : "starting its model", " · "].concat(on ? [live("took", c.since), " so far · ", live("active", c.last)] :
+      [took(c.worked), " · ", new Date(c.ended * 1000).toDateString() === new Date().toDateString() ? clock(c.ended) : when(c.ended), c.dismissed ? " · dismissed" : ""]);
+    return h("section", { class: "jc " + c.state, "aria-label": titleOf(c) },
+      h("div", { class: "jc-top" + (on ? " barred" : "") },
+        h("div", { class: "jc-head" }, h("h1", {}, h("span", { class: state[1] }, c.state === "waiting" ? dot("asks") : null, soon ? "▶ Starting" : state[0]), titleOf(c)), h("span", { class: "sub" }, side)),
+        on && c.tasks.length ? h("div", { class: "jc-bar", role: "img", "aria-label": done + " of " + plural(c.tasks.length, "task") + " done" }, c.tasks.map(function (t) { return h("span", { class: t.is }); })) : null,
+        c.summary ? h("p", { text: c.summary }) : null, on && !c.tasks.length && c.doing ? h("p", { class: "sub", text: c.doing }) : null),
+      on ? null : totals(c, done), columns(c, on, done),
+      c.state === "check" ? toCheck(c.tests.claimed) : !on && c.tests.state === "failed" ? h("div", { class: "jc-tests" }, h("b", { text: "Failed tests" }), h("span", { text: failedTests(c.tests) })) : null,
+      c.for_you.length ? h("div", { class: "jc-you" }, h("b", { text: "For you:" }), c.for_you.length === 1 ? " " + c.for_you[0] : h("ul", {}, c.for_you.map(function (t) { return h("li", { text: t }); }))) : null,
+      c.reason ? h("div", { class: "words", text: c.reason }) : null,
+      c.state === "waiting" ? h("div", { class: "jc-ask" }) : null, links(c, chatty, soon));
+  }
+  function toCheck(tests) {  // failed when baton last saw it run, but the worker says it did so before the job too
+    var one = tests.length === 1, notes = tests.map(function (t) { return t.note; }).filter(function (n, i, all) { return n && all.indexOf(n) === i; });
+    return h("div", { class: "jc-tests" }, h("b", { text: one ? "Test to check" : "Tests to check" }), h("span", { text: tests.map(function (t) { return t.name; }).join(", ") }),
+      h("div", { text: "The worker reports " + (one ? "it was" : "they were") + " failing before this job. Baton didn't see that itself." }),
+      notes.length ? h("div", { class: "dim", text: "Its words: " + notes.join("; ") }) : null);
+  }
+  function failedTests(t) {
+    var more = t.count && t.names.length && t.count > t.names.length ? " and " + (t.count - t.names.length) + " more" : "";
+    return (t.names.length ? t.names : t.commands).join(", ") + more;
+  }
+  function totals(c, done) {
+    var t = c.totals, tests = c.tests, out = [], but = [];
+    function put(strong, word, cls) { out.push(h("div", {}, h("b", { class: cls, text: strong }), " " + word)); }
+    if (c.tasks.length) put(done + " of " + c.tasks.length, c.tasks.length === 1 ? "task" : "tasks");
+    if (t.files) put(String(t.files), t.files === 1 ? "file" : "files");
+    if (t.unknown) but.push(t.unknown + " unknown");
+    if (t.shared) but.push(t.shared + " shared with another job");
+    if (t.added !== undefined) out.push(h("div", {}, h("b", { class: "ok", text: "+" + t.added }), " ", h("b", { class: "bad", text: "\u2212" + t.removed }), " " + (t.added + t.removed === 1 ? "line" : "lines") + (but.length ? " (" + plural(t.files, "file") + ": " + but.join(", ") + ")" : "")));
+    else if (t.unknown) out.push(h("div", { text: "line count unknown" }));
+    if (tests.state === "passed") put("✓", "tests passed", "ok");
+    else if (c.state === "check") put("\u26a0\ufe0e" + (tests.count ? " " + tests.count : ""), (tests.count === 1 ? "test" : "tests") + " to check", "wait");
+    else if (tests.state === "failed") put("✕" + (tests.count ? " " + tests.count : ""), (tests.count === 1 ? "test" : "tests") + " failed", "bad");
+    else if (tests.state === "before") out.push(h("div", { text: "tests not run after the change" }));
+    return out.length ? h("div", { class: "jc-totals" }, out) : null;
+  }
+  var MARKS = { done: ["✓", "ok"], failed: ["✕", "bad"], open: ["○", ""], now: ["▶", "live"] };
+  function columns(c, on, done) {
+    var all = wide[c.id], out = [];
+    if (c.tasks.length) out.push(h("div", {}, h("h2", { text: "Tasks" + (on ? " · " + done + " of " + c.tasks.length : "") }), c.tasks.map(function (t) {
+      var note = t.is === "now" ? c.doing : t.note;
+      return h("div", { class: "jc-task" + (t.is === "open" ? " later" : "") }, h("span", { class: MARKS[t.is][1], text: MARKS[t.is][0] }), h("span", {}, t.is === "now" ? h("b", { text: t.text }) : t.text, note ? h("small", { class: t.is === "failed" ? "bad" : "dim", text: note }) : null));
+    })));
+    if (c.files.length) out.push(h("div", {}, h("h2", { text: "Files changed" + (on ? " so far" : "") }), (all ? c.files : c.files.slice(0, FEW)).map(function (f) {
+      return h("div", { class: "jc-file" }, h("span", { text: f.path }), f.how === "deleted" ? h("span", { class: "dim", text: "deleted" }) : null,
+        f.shared ? h("span", { class: "dim", title: "Another job changed this file at the same time, so this count may hold its lines too.", text: "shared" }) : null,
+        f.added !== undefined ? lines(f.added, f.removed) : f.why ? h("span", { class: "dim", title: upper(f.why) + ".", text: "count unknown" }) : null);
+    }), c.files.length > FEW ? h("button", { type: "button", class: "link jc-more", "data-k": "wide-" + c.id, "aria-expanded": all ? "true" : "false", text: all ? "Show fewer" : "Show all " + c.totals.files, click: function () { wide[c.id] = !all; render(); } }) : null,
+      all && c.totals.files > c.files.length ? h("div", { class: "sub", text: "The first " + c.files.length + " of " + c.totals.files + "." }) : null));
+    return out.length ? h("div", { class: "jc-cols" }, out) : null;
+  }
+  function button(c, name, text, title, main) {
+    return c.can.indexOf(name) < 0 ? null : h("button", { type: "button", class: "btn" + (main ? " main" : ""), "data-k": "b-" + name + "-" + c.id, title: title, text: text, click: function (ev) { ev.target.disabled = true; act("api/job/" + name, { job: c.id }).then(function () { ev.target.disabled = false; }); } });
+  }
+  function onward(c) { return button(c, "handover", "Hand to " + capital(c.next || ""), (c.status === "running" ? "Stops this worker, then gives" : "Gives") + " the work so far to the route's next model"); }
+  function links(c, chatty, soon) {
+    function to(what, text) { return h("button", { type: "button", class: "link", "data-k": "to-" + (what || "job") + "-" + c.id, text: text, click: function () { reach(c.id, what); } }); }
+    var over = c.state === "unfinished" || c.state === "stopped", pressed = [];
+    if (c.state === "working") pressed = [button(c, "stop", "Stop", soon ? null : "Stops the worker. You can pick it up again later.")];
+    else if (over) pressed = [button(c, "retry", "Try again", "Picks up where it left off, with the same model", true), c.stronger ? button(c, "stronger", "Hand to a stronger model", "Gives the work so far to " + capital(c.stronger)) : onward(c)];
+    pressed = pressed.filter(Boolean);
+    var more = [c.state !== "working" && c.changes ? to("changes", "See the changes") : null, c.state !== "working" ? to("full", "Full report") : null,
+      chatty && !soon && !(over && pressed.length) ? to("", "Open job") : null].filter(Boolean);
+    return pressed.length || more.length ? h("div", { class: "jc-links" + (over && pressed.length ? " pressed" : "") }, pressed, more) : null;
+  }
+  // To a job's page, or a part of it. It's opened and scrolled to once the page is there.
+  var aim = null;
+  function reach(id, what) {
+    if (what) { unfolded[what] = true; aim = what; }
+    if (view.job !== id) go("job", id); else { render(); aimed(); }
+  }
+  function aimed() {
+    var el = aim && view.job && Array.prototype.filter.call($("job").children, function (n) { return n._key === aim; })[0];
+    aim = null;
+    if (el) { el.scrollIntoView({ block: "start" }); el.firstChild.focus({ preventScroll: true }); }
   }
 
   // Middle: a chat
-  function message(m) {
-    var j = m.job && allJobs().filter(function (x) { return x.id === m.job; })[0];
-    if (m.kind === "job") return { key: m.id, sig: [m, j && sigOf(j)], make: function () {
-      if (!j) return h("div", { class: "card dim", text: "That job's folder is gone." });
-      if (j.status === "starting") return h("div", { class: "card job-card" }, h("div", { class: "what" }, h("div", { class: "title", text: oneLine(j.task) }), h("div", { class: "sub" }, jobState(j))),
-        h("button", { type: "button", class: "btn", text: "Stop", click: function (ev) { ev.target.disabled = true; act("api/job/stop", { job: j.id }); } }));
-      return h("button", { type: "button", class: "card job-card", "data-k": "card-" + m.id, click: function () { go("job", j.id); } },
-        h("div", { class: "what" }, h("div", { class: "title", text: oneLine(j.task) }), h("div", { class: "sub" }, jobState(j), j.status !== "running" && j.model ? " · " + j.model : ""),
-          h("div", { class: "sub why" }, h("b", { text: upper(j.route) }), " route: " + upper(oneLine(j.why))),
-          j.switched ? h("div", { class: "sub why" }, h("b", { text: j.model }), ": " + oneLine(j.switched)) : null), h("span", { class: "sub", text: j.status === "running" ? "Watch ›" : "Open ›" }));
+  function messages() {  // each job's card is at the last thing said about it. What came before is a line there, with what it said
+    var last = {}, out = [];
+    chat.messages.forEach(function (m) { if (m.job) last[m.job] = m.id; });
+    chat.messages.forEach(function (m) {
+      var j = m.job && allJobs().filter(function (x) { return x.id === m.job; })[0], c = m.job && (chat.cards[m.job] || (j && j.status === "starting" ? starting(j) : null)), here = c && last[m.job] === m.id;
+      if (!c || m.kind === "note" || !here) out.push(message(m, c));
+      if (here) out.push(cardItem(c, true));
+    });
+    return out;
+  }
+  function message(m, c) {
+    if (m.kind === "job") return { key: m.id, sig: [m, c && titleOf(c)], make: function () {
+      if (!c) return h("div", { class: "card dim", text: "That job's folder is gone." });
+      return h("div", { class: "before", text: "Started \u201c" + titleOf(c) + "\u201d at " + brief(m.at) + "." });
     } };
-    var still = !!j && j.status === m.status && !j.dismissed;  // whether a report's job is still the way it says
-    return { key: m.id, sig: [m, still], make: function () {
-      if (m.kind === "you") return h("div", { class: "you" }, m.direct ? h("div", { class: "by", text: "Straight to baton" }) : null, m.text);
-      if (m.kind === "chat") return h("div", { class: "said" }, h("div", { class: "by", text: m.model }), markdown(m.text));
+    return { key: m.id, sig: [m, c && titleOf(c)], make: function () {
+      var seen = shots(m.pictures, "chat=" + encodeURIComponent(view.chat));
+      if (m.kind === "you") return h("div", { class: "you" }, m.direct ? h("div", { class: "by", text: "Straight to baton" }) : null, seen ? [m.text ? h("div", { class: "words", text: m.text }) : null, seen] : m.text);
+      if (m.kind === "note" && seen) return h("div", {}, h("div", { class: "note-line words", text: m.text }), seen);
+      if (m.kind === "chat") return h("div", { class: "said" }, h("div", { class: "by", text: m.model }), markdown(m.text, true));
       if (m.kind === "note") return h("div", { class: "note-line", text: m.text });
-      if (m.kind === "report") return h("section", { class: "card" + (m.status === "done" || m.status === "stopped" ? "" : " attention" + (m.status === "needs_decision" ? "" : " bad-edge")) },
-        h("div", { class: "report-head" }, badge(m), h("button", { type: "button", class: "link", click: function () { go("job", m.job); } }, h("b", { text: oneLine(m.task) })), h("span", { class: "sub", text: brief(m.at) })),
-        h("div", { class: "words", text: m.text }),
-        m.status === "done" || !still ? null : h("div", { class: "actions" }, h("button", { type: "button", class: "btn", text: m.status === "needs_decision" ? "Answer it" : "Open the job", click: function () { go("job", m.job); } })));
+      if (m.kind === "report") return h("details", { class: "before" }, h("summary", {}, badge(m), " · " + (c ? titleOf(c) : oneLine(m.task)) + " · " + brief(m.at)), h("div", { class: "words", text: m.text }));
       if (m.kind === "refused") return h("section", { class: "card attention bad-edge" },
         h("div", { class: "report-head" }, h("span", { class: "bad", text: "✕ refused" }), h("b", { text: oneLine(m.task) })),
         h("div", { class: "words", text: m.text }),
@@ -586,6 +1241,37 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       return h("div", { class: "note-line", text: m.text || "" });
     } };
   }
+  // The checklist of work that takes several jobs. Baton says how each part stands; you can tick, untick or remove one.
+  var PARTS = { done: ["✓", "ok"], failed: ["✕", "bad"], working: ["▶", "live"], waiting: ["?", "wait"], open: ["○", ""] };
+  var shut = {};  // chats whose checklist you folded away, kept in this browser
+  try { shut = JSON.parse(localStorage.getItem("folded")) || {}; } catch (e) { /* no storage: until the page closes */ }
+  function checklist(p, id) {
+    var closed = !!shut[id], done = p.parts.filter(function (x) { return x.state === "done"; }).length, bad = p.parts.filter(function (x) { return x.state === "failed"; }).length;
+    return { key: "parts-" + id, sig: [p, closed], make: function () {
+      return h("div", { class: "jc-box" }, h("section", { class: "jc", "aria-label": p.title },
+        h("div", { class: "jc-top barred" }, h("div", { class: "jc-head" }, h("h1", { text: p.title }),
+          h("span", { class: "sub" }, done + " of " + p.parts.length + " done · " + (closed ? "" : "stays at the top of the chat "),
+            h("button", { type: "button", class: "parts-fold", "data-k": "fold", "aria-expanded": closed ? "false" : "true", "aria-label": (closed ? "Show" : "Hide") + " the parts", title: closed ? "Show the parts" : "Fold away", text: closed ? "▸" : "▾", click: function () {
+              if (closed) delete shut[id]; else shut[id] = 1;
+              try { localStorage.setItem("folded", JSON.stringify(shut)); } catch (e) { /* the same */ }
+              render();
+            } }))),
+          h("div", { class: "jc-bar", role: "img", "aria-label": done + " of " + p.parts.length + " parts done" + (bad ? ", " + bad + " failed" : "") }, p.parts.map(function (x) { return h("span", { class: { working: "now", waiting: "asks" }[x.state] || x.state }); }))),
+        closed ? null : h("div", { class: "parts-rows" }, p.parts.map(partRow))));
+    } };
+  }
+  function partRow(p) {
+    function press(what) { return function (ev) { ev.currentTarget.disabled = true; act("api/chat/part", { chat: view.chat, part: p.key, "do": what }); }; }
+    var name = "Part " + p.id.slice(1) + ": " + p.name, going = p.state === "working" || p.state === "waiting", tick = p.state === "done" ? "untick" : "tick";
+    var counts = p.files ? [plural(p.files, "file"), p.added === undefined ? "" : " · +" + p.added + " \u2212" + p.removed] : p.state === "open" ? "Not started" : "";
+    return h("div", { class: "part" + (p.state === "open" ? " later" : "") },
+      h("button", { type: "button", class: "tick " + PARTS[p.state][1], role: "checkbox", "aria-checked": p.state === "done" ? "true" : "false", "aria-label": name, title: tick === "tick" ? "Tick it" : "Untick it", "data-k": "tick-" + p.key, text: PARTS[p.state][0], click: press(tick) }),
+      h("span", { class: "name" }, going ? h("b", { text: name }) : name, p.note && p.note !== "not started" ? h("span", { class: p.state === "failed" ? "bad" : p.state === "waiting" || p.note === "check a test" ? "wait" : "dim", text: " · " + p.note }) : null),
+      h("span", { class: "sub" }, counts), p.job ? h("button", { type: "button", class: "link", "data-k": "part-" + p.key, text: "Open job", click: function () { go("job", p.job); } }) : null,
+      h("button", { type: "button", class: "drop", "data-k": "drop-" + p.key, "aria-label": "Remove " + name, title: "Remove this part from the list. Its jobs stay.", text: "\u00d7", click: press("remove") }));
+  }
+
+  var follow = false;  // go to the end next time, wherever you've scrolled to
   function renderChat() {
     var none = !view.chat;
     sync($("chat-head"), [none ? { key: "new", sig: S.project, make: function () {
@@ -594,11 +1280,13 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     } } : chat && { key: "h", sig: [chat.title, chat.model, chat.model_why], make: function () {
       return h("div", {}, h("h1", { text: chat.title }), h("div", { class: "sub", text: "Chat model: " + chat.model + (chat.model_why ? " (" + chat.model_why + ")" : "") + ". It can read this project, not change it." }));
     } }]);
-    var list = chat ? chat.messages.map(message) : [];
-    if (chat && chat.busy) list.push({ key: "busy", sig: [chat.busy, chat.model, chat.looked, chat.reading], make: function () { return h("div", { class: "dim" }, chat.model + (chat.looked ? " has looked in " + plural(chat.looked, "place") : " is thinking") + " · ", live("for", chat.busy), " · ", h("button", { type: "button", class: "link", "data-k": "quiet", text: "Stop", click: function () { act("api/chat/stop", { chat: view.chat }); } }),
+    sync($("parts"), [chat && chat.parts && checklist(chat.parts, chat.id)]);
+    var list = chat ? messages() : [];
+    if (chat && chat.busy) list.push({ key: "busy", sig: [chat.busy, chat.model, chat.looked, chat.reading], make: function () { return h("div", { class: "dim" }, dot("live"), chat.model + (chat.looked ? " has looked in " + plural(chat.looked, "place") : " is thinking") + " · ", live("for", chat.busy), " · ", h("button", { type: "button", class: "link", "data-k": "quiet", text: "Stop", click: function () { act("api/chat/stop", { chat: view.chat }); } }),
       chat.reading.map(function (r, i) { return h("div", { class: "looking" + (i === chat.reading.length - 1 ? " now" : ""), text: r }); })); } });
-    var box = $("scroll"), low = box.scrollHeight - box.scrollTop - box.clientHeight < 60, before = box.scrollHeight;
+    var box = $("scroll"), low = follow || box.scrollHeight - box.scrollTop - box.clientHeight < 60, before = box.scrollHeight;
     sync($("messages"), list);
+    follow = false;
     if (low && box.scrollHeight !== before) box.scrollTop = box.scrollHeight;
   }
 
@@ -608,34 +1296,27 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   function renderJob() {
     var j = job, items = [];
     if (!j) { sync($("job"), []); return; }
-    var on = j.status === "running", quiet = quietFor(j);
-    items.push({ key: "top", sig: [sigOf(j), j.chat, j.next, j.can], make: function () {
-      return h("div", {}, h("div", { class: "crumb" }, j.chat ? ["In ", h("button", { type: "button", class: "link", text: j.chat.title, click: function () { go("chat", j.chat.id); } })] : "Other jobs: started outside this page"),
-        h("div", { class: "job-top" }, h("div", {}, h("h1", { text: oneLine(j.task).slice(0, 160) }), h("div", { class: "sub" }, badge(j), j.dismissed ? " · dismissed" : "", " · ", h("span", { class: "mono", text: j.id }))), buttons(j)));
+    var on = j.status === "running";
+    items.push({ key: "top", sig: [j.id, j.chat, j.can.indexOf("dismiss") >= 0], make: function () {
+      return h("div", { class: "crumb" }, h("div", {}, j.chat ? ["In ", h("button", { type: "button", class: "link", text: j.chat.title, click: function () { go("chat", j.chat.id); } })] : "Other jobs: started outside this page"),
+        j.can.indexOf("dismiss") < 0 ? null : h("button", { type: "button", class: "link", "data-k": "dismiss", title: "Takes it off Needs you. It stays in the history.", text: "Dismiss", click: function (ev) { ev.target.disabled = true; act("api/job/dismiss", { job: j.id }).then(function () { ev.target.disabled = false; }); } }));
     } });
-    if (j.status === "needs_decision") items.push({ key: "ask-" + j.id + j.last, make: function () { return askBox(j); } });
-    items.push({ key: "facts", sig: [sigOf(j), j.reason, j.plans, j.last, j.last_what, j.files.length, j.tests, j.handoffs], make: function () {
-      function fact(name, value, more) { return h("div", {}, h("dt", { text: name }), h("dd", { class: "v" }, value), more ? h("dd", { class: "sub" }, more) : null); }
-      return h("section", { class: "card" }, h("dl", { class: "facts" },
-        fact(on ? "Model now" : "Last model", j.model, [j.model_id && j.model_id !== j.model.split(" ")[0] ? h("div", { text: "ran as " + j.model_id }) : null, j.switched ? h("div", { text: upper(j.switched) }) : null]), fact("Route", j.route, j.reason),
-        fact(on ? "Running for" : "Ran for", on ? live("for", j.since) : length(j.worked), "started " + brief(j.created)),
-        fact("Last activity", live("ago", j.last), j.last_what),
-        fact("Files edited", String(j.files.length)), fact("Tests", h("span", { class: /^FAILED/.test(j.tests) ? "bad" : "", text: (/^FAILED/.test(j.tests) ? "✕ " : /^passed/.test(j.tests) ? "✓ " : "") + j.tests })), fact("Handoffs", String(j.handoffs))),
-        j.plans && j.plans !== j.switched ? h("div", { class: "quiet" }, h("b", { text: "Plan usage when it started: " }), upper(j.plans)) : null,
-        quiet ? h("div", { class: "quiet" }, h("b", { class: "wait", text: "No activity for " + plural(quiet, "minute") + ". " }), "It may be thinking, or running something long.") : null);
-    } });
-    if (oneLine(j.task).length > 160 || /\n/.test(j.task.trim())) items.push({ key: "task", sig: j.task, make: function () { return h("section", { class: "card" }, h("h3", { text: "Task" }), h("div", { class: "words", text: j.task })); } });
-    if (j.report && !on && j.status !== "needs_decision") items.push({ key: "report", sig: j.report, make: function () { return h("section", { class: "card" }, h("h3", { text: "Report" }), h("div", { class: "words", text: j.report })); } });
-    items.push({ key: "feed-head", sig: [filter, j.events.length, j.files.length], make: function () {
+    items.push(cardItem(j.card, false));
+    if (j.card.changes) items.push(folded("changes", on ? "Changes so far" : "Changes"));
+    items.push(folded("full", "Full report"));
+    items.push({ key: "feed-head", sig: [j.events.length, j.files.length], mark: function (node) {
+      Array.prototype.forEach.call(node.querySelectorAll("[data-f]"), function (b) { b.setAttribute("aria-pressed", filter === b.getAttribute("data-f") ? "true" : "false"); });
+    }, make: function () {
       return h("div", { class: "section-head", style: { marginBottom: "10px" } }, h("div", {}, h("h2", { text: "Activity" }), h("div", { class: "sub", text: "Newest first." })),
         h("div", { class: "seg", role: "group", "aria-label": "Show" }, FILTERS.map(function (f) {
           var n = f[0] === "all" ? 0 : f[0] === "edit" ? j.files.length : j.events.filter(function (e) { return e.kind === f[0]; }).length;
-          return h("button", { type: "button", "data-k": "f-" + f[0], "aria-pressed": filter === f[0] ? "true" : "false", text: f[1] + (f[0] === "all" ? "" : " " + n), click: function () { filter = f[0]; render(); } });
+          return h("button", { type: "button", "data-k": "f-" + f[0], "data-f": f[0], text: f[1] + (f[0] === "all" ? "" : " " + n), click: function () { filter = f[0]; render(); } });
         })));
     } });
     items.push({ key: "feed", make: function () { return h("section", { class: "card feed" }); } });
-    if (j.proof) items.push({ key: "proof", sig: j.proof, make: function () { return h("details", { class: "card" }, h("summary", { text: "Proof (baton show)" }), h("pre", { text: j.proof })); } });
     sync($("job"), items);
+    inside("changes", unfolded.changes ? changesOf(j) : []);
+    inside("full", unfolded.full ? fullOf(j) : []);
     var feed = Array.prototype.filter.call($("job").children, function (n) { return n._key === "feed"; })[0];
     var rows = filter === "edit" ? j.files.map(function (f) { return { n: "f" + f.path, t: f.t, kind: "edit", text: f.path, count: f.count }; }) : j.events.filter(function (e) { return filter === "all" || e.kind === filter; });
     rows = rows.slice().sort(function (a, b) { return b.t - a.t || (b.n > a.n ? 1 : -1); }).map(function (e) { return { key: "e" + e.n, sig: e, make: function () { return event(e); } }; });
@@ -647,74 +1328,497 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       e.kind === "said" ? h("div", { class: "c said" }, markdown(e.text)) : h("div", { class: "c " + (words ? "words" : "mono"), text: e.text }),
       h("span", { class: "r" }, e.count ? h("span", { class: "dim", text: plural(e.count, "edit") }) : e.ok === true ? h("span", { class: "ok", text: e.kind === "test" ? "✓ passed" : "✓ ok" }) : e.ok === false ? h("span", { class: "bad", text: "✕ failed" }) : null));
   }
-  function buttons(j) {
-    function b(name, text, title, main) { return j.can.indexOf(name) < 0 ? null : h("button", { type: "button", class: "btn" + (main ? " main" : ""), "data-k": "b-" + name, title: title, text: text, click: function (ev) { ev.target.disabled = true; act("api/job/" + name, { job: j.id }).then(function () { ev.target.disabled = false; }); } }); }
-    return h("div", { class: "actions" }, b("retry", "Retry", "Picks up where it left off, with the same model", true),
-      b("handover", "Hand to " + j.next, j.status === "running" ? "Stops this worker, then gives the work so far to the route's next model" : "Gives the work so far to the route's next model"), b("stop", "Stop", "Stops the worker. You can pick it up again later."),
-      b("dismiss", "Dismiss", "Takes it off Needs you. It stays in the history."));
+  // The parts of the page that open and close. What's in them is kept up to date only while they're open.
+  var unfolded = {}, diffs = null;
+  function folded(key, title) {
+    return { key: key, sig: title, make: function () {
+      return h("details", { class: "card", open: unfolded[key] ? "" : null }, h("summary", { "data-k": key, text: title, click: function (ev) { ev.preventDefault(); unfolded[key] = !unfolded[key]; render(); } }), h("div", {}));
+    }, mark: function (node) { node.open = !!unfolded[key]; } };
+  }
+  function inside(key, items) {
+    var node = Array.prototype.filter.call($("job").children, function (n) { return n._key === key; })[0];
+    if (node) sync(node.lastChild, items);
+  }
+  function changesOf(j) {
+    var mark = JSON.stringify([j.id, j.card.files]);
+    if (!diffs || diffs.id !== j.id) diffs = { id: j.id, mark: null, lines: null };
+    if (diffs.mark !== mark) {
+      var mine = diffs;
+      diffs.mark = mark;
+      call("api/job/changes?id=" + encodeURIComponent(j.id)).then(function (d) { if (diffs === mine) { mine.lines = d.diffs; render(); } }, function (e) { mine.mark = null; trouble(e.message); });
+    }
+    if (!diffs.lines) return [{ key: "wait", make: function () { return h("div", { class: "sub", style: { marginTop: "10px" }, text: "Reading the changes\u2026" }); } }];
+    return j.card.files.map(function (f) {
+      var text = diffs.lines[f.path];
+      return { key: "d-" + f.path, sig: [f, text], make: function () {
+        return h("div", { class: "diff" }, h("h3", {}, f.path, h("span", { class: "sub" }, f.how === "new" ? " · new file" : f.how === "deleted" ? " · deleted" : "", f.shared ? " · another job changed it at the same time" : ""), f.added !== undefined ? ["  "].concat(lines(f.added, f.removed)[0], " ", lines(f.added, f.removed)[1]) : null),
+          text ? h("pre", {}, text.split("\n").map(function (l) { return h("span", { class: { "+": "add", "-": "del", "@": "at" }[l[0]], text: l || " " }); })) : h("div", { class: "sub", text: f.why ? "Count unknown: " + f.why + "." : f.added || f.removed ? "The lines aren't kept for this one." : "No lines changed." }));
+      } };
+    });
+  }
+  function fullOf(j) {
+    var on = j.status === "running", f = j.full, out = [];
+    function part(key, title, sig, make) { out.push({ key: key, sig: sig, make: function () { return h("div", { class: "full-part" }, title ? h("h3", { text: title }) : null, make()); } }); }
+    function words(key, title, text) { if (text) part(key, title, text, function () { return h("div", { class: "words", text: text }); }); }
+    function fact(name, value, more) { return h("div", {}, h("dt", { text: name }), h("dd", { class: "v" }, value), more ? h("dd", { class: "sub" }, more) : null); }
+    part("facts", "", [j.model, j.model_id, j.switched, j.route, j.reason, j.created, j.last, j.last_what, j.tests, j.handoffs], function () {
+      return h("dl", { class: "facts" }, fact(on ? "Model now" : "Last model", j.model, [j.model_id && j.model_id !== j.model.split(" ")[0] ? h("div", { text: "ran as " + j.model_id }) : null, j.switched ? h("div", { text: upper(j.switched) }) : null]),
+        fact("Route", j.route, j.reason), fact("Started", when(j.created)), fact("Last activity", live("ago", j.last), j.last_what), fact("Tests", j.tests), fact("Handoffs", String(j.handoffs)));
+    });
+    if (j.plans && j.plans !== j.switched) words("plans", "Plan usage when it started", upper(j.plans));
+    if (j.can.indexOf("handover") >= 0 && (on || j.status === "needs_decision" || j.card.stronger && j.card.stronger !== j.next)) part("hand", "Give it to another model", [j.next, j.status], function () { return h("div", { class: "jc-links" }, onward(j)); });
+    if (j.card.stronger && j.status === "needs_decision") part("up", "", j.card.stronger, function () { return h("div", { class: "jc-links" }, button(j, "stronger", "Hand to a stronger model", "Gives the work so far to " + capital(j.card.stronger))); });
+    part("task", "Task", [j.task, j.pictures], function () { return [h("div", { class: "words", text: j.task }), shots(j.pictures, "job=" + encodeURIComponent(j.id))]; });
+    f.answers.forEach(function (a, i) {
+      words("answer" + i, on && i === f.answers.length - 1 ? "Last message" : f.answers.length === 1 ? "The worker's full answer" : "Full answer " + (i + 1) + " of " + f.answers.length + ", " + capital(a.by), a.text);
+    });
+    if (f.failing_before.length) words("old", "Failing before it started, says the worker", f.failing_before.join("\n"));
+    if (f.blocked.length) part("blocked", "Blocked commands", f.blocked, function () { return h("pre", { text: f.blocked.join("\n") }); });
+    words("report", "Baton's report", j.report);
+    part("ids", "Run", [f.id, f.log], function () { return [h("div", { class: "mono", text: f.id }), h("div", { class: "mono", text: f.log })]; });
+    if (j.proof) part("proof", "Proof (baton show)", j.proof, function () { return h("pre", { text: j.proof }); });
+    return out;
+  }
+  function askOf(c) {  // the same box as long as it asks, wherever its card is: you may be typing in it
+    var box = asks[c.id] || (asks[c.id] = askBox(c));
+    if (box._asked !== c.question) { box._asked = c.question; box.querySelector(".said").replaceChildren.apply(box.querySelector(".said"), markdown(c.question)); }
+    return box;
   }
   function askBox(j) {
-    var area = h("textarea", { rows: "2", "aria-label": "Your answer", placeholder: "Your answer" });
+    var area = h("textarea", { rows: "2", "aria-label": "Your answer", placeholder: "Your answer", "data-k": "answer-" + j.id }), key = "job/" + j.id, m = mic(area);
     var send = h("button", { type: "button", class: "btn main", text: "Send answer" });
-    function go() { var t = area.value.trim(); if (!t) { area.focus(); return; } send.disabled = true; act("api/job/answer", { job: j.id, text: t }).then(function () { send.disabled = false; }); }
+    function go() {
+      var t = area.value.trim(), list = picsOf(key).slice();
+      if ((!t && !list.length) || reading) { area.focus(); return; }
+      if (send.disabled) return;
+      cut(); t = area.value.trim();
+      busy(true);
+      upload(list, "&job=" + encodeURIComponent(j.id)).then(function (tickets) {
+        return call("api/job/answer", Object.assign({ job: j.id, text: t }, tickets.length ? { pictures: tickets } : {}));
+      }).then(function () { trouble(""); sent(key, list); if (area.value.trim() === t) area.value = ""; return refresh(); }, function (e) { trouble(e.message); }).then(function () { busy(false); });
+    }
+    function busy(on) { send.disabled = on; if (m.button) m.button.disabled = on; }
     send.addEventListener("click", go);
     area.addEventListener("input", function () { grow(area); });
     area.addEventListener("keydown", function (ev) { if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); go(); } });
-    return h("section", { class: "card attention" }, h("h3", { text: "It's waiting for your answer" }), h("div", { class: "said" }, markdown(j.question)), h("div", { class: "answer-box" }, area), h("div", { class: "actions" }, send, h("span", { class: "sub", text: "It carries on in the same session." })));
+    var box = h("div", { "data-ask": j.id }, h("div", { class: "said" }), h("div", { class: "answer-box" }, h("div", { class: "pics" }), h("div", { class: "pics-say bad", role: "alert" }), m.box, m.note),
+      h("div", { class: "actions" }, send, m.button, h("button", { type: "button", class: "btn", text: "Add pictures", click: function () { pickPictures(key); } }), h("span", { class: "sub", text: "It carries on in the same session." })));
+    if (answers[j.id]) { area.value = answers[j.id]; delete answers[j.id]; }  // from before a reload
+    box._area = area;
+    return box;
+  }
+
+  // Talking instead of typing. The browser itself turns speech into words and hands this page only the words: baton never gets,
+  // sends or saves sound. It listens on this computer (processLocally). Online, where the browser's maker gets the sound, only
+  // happens after you said yes to that, and only when this computer can't do it.
+  var Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var KEYS = "Control+Shift+L", SILENCE = 60000, onMac = /^Mac/.test(navigator.platform);
+  var DICTATION = onMac ? " Your Mac's own Dictation works here too: press the microphone key, or the shortcut set in System Settings > Keyboard > Dictation." : "";
+  var LANGUAGES = ["da-DK", "de-DE", "en-AU", "en-CA", "en-GB", "en-IN", "en-US", "es-ES", "es-MX", "es-US", "fr-FR", "hi-IN", "id-ID", "it-IT", "ja-JP", "ko-KR",
+    "nl-NL", "pl-PL", "pt-BR", "pt-PT", "ru-RU", "sv-SE", "th-TH", "tr-TR", "uk-UA", "vi-VN", "zh-CN", "zh-TW"];
+  var talk = null, noted = null, plain = false, kept = {};  // plain: this browser takes no hint phrases
+
+  function voice(change) {  // your choices, kept in this browser: they're about it and its maker
+    try { kept = JSON.parse(localStorage.getItem("voice")) || {}; } catch (e) { /* no storage: until the page closes */ }
+    if (change) { Object.assign(kept, change); try { localStorage.setItem("voice", JSON.stringify(kept)); } catch (e) { /* the same */ } }
+    return kept;
+  }
+  function browsers() {  // the browser's language, with a region: "en" alone isn't one every recognizer knows
+    try { var l = new Intl.Locale(navigator.language); return l.region ? l.baseName : l.language + "-" + l.maximize().region; } catch (e) { return "en-US"; }
+  }
+  function named(tag) { try { return new Intl.DisplayNames(["en"], { type: "language" }).of(tag); } catch (e) { return tag; } }
+  function maker() {
+    var names = ((navigator.userAgentData || {}).brands || []).map(function (b) { return b.brand; });
+    return names.indexOf("Microsoft Edge") >= 0 ? "Microsoft, which makes this browser" : names.indexOf("Google Chrome") >= 0 ? "Google, which makes this browser"
+      : /^Apple/.test(navigator.vendor) ? "Apple, which makes this browser" : "the company that makes this browser";
+  }
+
+  // Each box you can talk in has its button, a line that says what's going on, and a layer that shows the words not settled yet lighter.
+  function mic(area) {
+    var m = { area: area, composing: false };
+    m.ghost = h("div", { class: "ghost", "aria-hidden": "true" });
+    m.box = h("div", { class: "words-box" });
+    if (area.parentNode) area.parentNode.replaceChild(m.box, area);
+    add(m.box, [m.ghost, area]);
+    m.note = h("div", { class: "voice-say sub", role: "status" });
+    m.button = Speech ? h("button", { type: "button", class: "btn mic", "aria-keyshortcuts": KEYS, click: function () { toggle(m); } }) : null;
+    if (m.button) face(m); else m.note.textContent = "This browser can't turn speech into text, so there's no microphone button." + DICTATION;
+    area.addEventListener("input", function () { if (talk && talk.m === m) edited(talk); });
+    area.addEventListener("scroll", function () { m.ghost.scrollTop = area.scrollTop; });
+    area.addEventListener("compositionstart", function () { m.composing = true; });
+    area.addEventListener("compositionend", function () { setTimeout(function () { m.composing = false; if (talk && talk.m === m && talk.held) take(talk, talk.held); }, 0); });
+    area._mic = m;
+    return m;
+  }
+  function hearing(t) { return !!t && (t.phase === "starting" || t.phase === "listening"); }
+  function face(m) {
+    var on = !!talk && talk.m === m && hearing(talk);
+    if (m.on === on) return;
+    m.on = on;
+    m.button.classList.toggle("on", on);
+    m.button.title = (on ? "Stop listening (" : "Talk instead of typing (") + KEYS + ")";
+    m.button.replaceChildren($("mic-icons").content.children[on ? 1 : 0].cloneNode(true), on ? "Stop" : "Talk");
+  }
+  function note(m) { m.note.replaceChildren(); add(m.note, Array.prototype.slice.call(arguments, 1)); noted = m; }
+  function micNow() {  // the box you're at
+    if (!S || !S.project || view.tab !== "work") return null;
+    var on = document.activeElement;
+    if (on && on._mic && inView(on._mic)) return on._mic;
+    if (!view.job) return $("text")._mic;
+    return job && asks[job.id] && inView(asks[job.id]._area._mic) ? asks[job.id]._area._mic : null;
+  }
+  function inView(m) { return m.area.isConnected && !m.area.closest("[inert], [hidden]"); }
+  function toggle(m) {
+    if (!m || !m.button || m.button.disabled) return;
+    m.area.focus();
+    if (talk && talk.m === m && hearing(talk)) stop(talk);
+    else if (!talk || talk.m !== m || talk.phase !== "downloading") begin(m);
+  }
+
+  // Where it can listen: on this computer, after a download, or only online.
+  async function level(lang) {
+    if (!Speech.available || !("processLocally" in Speech.prototype)) return { is: "unavailable" };
+    var levels = "quality" in Speech.prototype ? ["dictation", "command"] : [null];  // the best this computer has
+    for (var i = 0; i < levels.length; i++) {
+      try {
+        var is = await Speech.available(wanted(lang, levels[i]));
+        if (is !== "unavailable") return { is: is, quality: levels[i] };
+      } catch (e) { /* then not this one */ }
+    }
+    return { is: "unavailable" };
+  }
+  function wanted(lang, quality) { return Object.assign({ langs: [lang], processLocally: true }, quality ? { quality: quality } : {}); }
+  function begin(m) {
+    cut();
+    var t = talk = { m: m, project: S.project, lang: voice().lang || browsers(), phase: "asking", rec: null, start: -1, shown: 0, done: 0, skip: 0, quick: 0 };
+    level(t.lang).then(function (got) {
+      if (talk !== t) return;
+      t.quality = got.quality;
+      if (got.is === "available") return listen(t, false);
+      if (got.is === "unavailable") return elsewhere(t, "This browser can't turn " + named(t.lang) + " into text on this computer.");
+      if ((voice().packs || []).indexOf(t.lang) >= 0) return download(t);
+      question(t, "To turn " + named(t.lang) + " into text on this computer, your browser has to download a language pack once. Your voice then stays on this computer.",
+        "Download it", function () { voice({ packs: (voice().packs || []).concat(t.lang) }); download(t); }, "Not now", cut);
+    });
+  }
+  function question(t, text, yes, onYes, no, onNo) {
+    function pick(then) { return function () { if (talk === t) { t.m.area.focus(); then(); } }; }
+    note(t.m, text, h("div", { class: "actions" }, h("button", { type: "button", class: "btn", text: yes, click: pick(onYes) }), h("button", { type: "button", class: "btn", text: no, click: pick(onNo) })));
+  }
+  function download(t) {
+    var since = Date.now();
+    t.phase = "downloading";
+    note(t.m, dot("live"), "Downloading the language pack for " + named(t.lang) + ". This can take a few minutes, and you can keep typing.");
+    Promise.resolve().then(function () { return Speech.install(wanted(t.lang, t.quality)); }).then(function (got) {
+      if (talk !== t) return;
+      if (!got) return elsewhere(t, "The language pack for " + named(t.lang) + " couldn't be downloaded.");
+      if (Date.now() - since < 5000) return listen(t, false);
+      quit("The language pack is ready. Press Talk to start.");  // you may be doing something else by now
+    }, function (e) {
+      if (talk !== t) return;
+      if (e.name === "NotAllowedError") quit("The browser didn't allow the download. Press Talk to try again.");
+      else elsewhere(t, "The language pack for " + named(t.lang) + " couldn't be downloaded.");
+    });
+  }
+  function elsewhere(t, why) {
+    t.phase = "asking"; face(t.m);
+    if (voice().online === true) return listen(t, true);
+    if (voice().online === false) return quit(why + " Listening online would send your voice to " + maker() + ", and that's off. You can turn it on in the Voice settings at the bottom left." + DICTATION);
+    question(t, why + " It can listen online instead, but then the sound of your voice goes to " + maker() + ". Baton never gets it either way.",
+      "Listen online", function () { voice({ online: true }); drawVoice(); listen(t, true); }, "Keep it off", function () { voice({ online: false }); drawVoice(); cut(); });
+  }
+
+  // Listening. The browser may stop by itself at any moment, so each time it does, a new recognizer carries on.
+  function listen(t, online) {
+    t.online = online; t.phase = "starting";
+    face(t.m);
+    note(t.m, "Waiting for the microphone\u2026");
+    run(t);
+  }
+  function hints(r) {
+    if (plain || !window.SpeechRecognitionPhrase || !("phrases" in r)) return;
+    var here = S.projects.filter(function (p) { return p.path === S.project; })[0];
+    try {
+      r.phrases = ["Baton", "Claude", "Codex", "Grok"].concat(here ? here.name : []).map(function (w) { return new SpeechRecognitionPhrase(w, 5); })
+        .concat((S.routes || []).map(function (w) { return new SpeechRecognitionPhrase(w, 2); }));  // these are often everyday words
+    } catch (e) { plain = true; }
+  }
+  function run(t) {
+    var r = new Speech(), began = Date.now(), heard = false, wrong = "";
+    r.lang = t.lang; r.continuous = true; r.interimResults = true;
+    if ("processLocally" in r) r.processLocally = !t.online;
+    if (!t.online) {
+      if (r.processLocally !== true) return elsewhere(t, "This browser can't promise to listen on this computer only.");
+      if (t.quality) r.quality = t.quality;
+      hints(r);  // only here: a project's name is nothing to send along online
+    }
+    function mine() { return talk === t && t.rec === r; }
+    r.onstart = function () {
+      if (!mine() || t.phase !== "starting") return;
+      t.phase = "listening";
+      note(t.m, dot("live"), h("b", { text: "Listening" }), t.online ? " online: your voice goes to " + maker() + ". Escape stops it." : " on this computer. Escape stops it.");
+      hush(t);
+    };
+    r.onresult = function (e) { if (mine()) { heard = true; take(t, e.results); } };
+    r.onerror = function (e) { wrong = e.error; };
+    r.onend = function () {
+      if (!mine()) return;
+      t.rec = null;
+      keep(t);  // words it never settled stay the way they were
+      if (t.phase === "stopping") return drop();
+      if (wrong === "not-allowed") return quit("The microphone is blocked for this page. Allow it with the icon at the left end of the address bar, then press Talk again." +
+        (onMac ? " If it's allowed there, look in System Settings > Privacy & Security > Microphone." : ""));
+      if (wrong === "audio-capture") return quit("No working microphone was found. Connect one or pick another in the browser's microphone settings, then press Talk again.");
+      if (wrong === "network" || wrong === "service-not-allowed" || wrong === "language-not-supported") {
+        if (!t.online) return elsewhere(t, "This browser couldn't listen to " + named(t.lang) + " on this computer.");
+        return quit((wrong === "network" ? "The browser couldn't reach its online speech service." : "This browser's online speech service doesn't take " + named(t.lang) + " here.") + DICTATION);
+      }
+      if (wrong === "phrases-not-supported" && !plain) { plain = true; return run(t); }
+      t.quick = heard || Date.now() - began > 1000 ? 0 : t.quick + 1;
+      if (t.quick > 5) return quit("The browser keeps ending the listening right away. Another tab may be using the microphone." + DICTATION);
+      if (t.quick) setTimeout(function () { if (talk === t && !t.rec) run(t); }, 200 * t.quick); else run(t);
+    };
+    t.rec = r;
+    try { r.start(); } catch (e) { quit("The browser couldn't start listening: " + e.message); }
+  }
+  function hush(t) {
+    clearTimeout(t.quiet);
+    t.quiet = setTimeout(function () { if (talk === t) { stop(t); note(t.m, "Stopped after a minute of silence."); } }, SILENCE);
+  }
+  function stop(t) {  // lets it finish the last words
+    if (t.phase === "stopping") return;
+    if (!t.rec || t.phase !== "listening") return cut();
+    t.phase = "stopping";
+    clearTimeout(t.quiet); note(t.m); face(t.m);
+    try { t.rec.stop(); } catch (e) { return drop(); }
+    setTimeout(function () { if (talk === t) drop(); }, 3000);
+  }
+  function drop() {  // ends it at once. The words in the box stay
+    var t = talk, r = t && t.rec;
+    if (!t) return;
+    keep(t);
+    talk = t.rec = null;
+    clearTimeout(t.quiet); face(t.m);
+    if (r) try { r.abort(); } catch (e) { /* it had ended */ }
+  }
+  function cut() { drop(); if (noted) { noted.note.replaceChildren(); noted = null; } }
+  function quit(why) { var m = talk.m; cut(); note(m, why); }
+
+  // The words. Unsettled ones are in the box too, from t.start on and t.shown long, and are replaced as they change.
+  // A new phrase goes where the cursor is by then.
+  function split(t, words) { return spaced(t) ? words.split(/\s+/).filter(Boolean) : Array.from(words.replace(/\s+/g, "")); }
+  function spaced(t) { return !/^(ja|zh|yue|th)\b/.test(t.lang); }
+  function take(t, results) {
+    if (t.m.composing) { t.held = results; return; }  // typing with an input method: not in the middle of a character
+    t.held = null;
+    var going = t.start >= 0, skip = t.skip, rest = [];
+    function fresh(r) {  // without the words you've made your own by editing them
+      var words = split(t, r[0].transcript), n = Math.min(skip, words.length);
+      if (words.length && t.phase === "listening") hush(t);
+      skip -= n;
+      return words.slice(n).join(spaced(t) ? " " : "");
+    }
+    while (t.done < results.length && results[t.done].isFinal) {
+      put(t, fresh(results[t.done++]), true);
+      t.skip = skip;
+      if (going && t.done < results.length) { t.start = t.next; t.shown = 0; }  // the rest of the same phrase
+    }
+    if (t.done === results.length) { t.skip = 0; put(t, "", false); return; }
+    for (var i = t.done; i < results.length; i++) rest.push(fresh(results[i]));
+    put(t, rest.filter(Boolean).join(spaced(t) ? " " : ""), false);
+  }
+  function put(t, words, settled) {
+    var a = t.m.area;
+    if (t.start < 0) {
+      if (!words) return;
+      t.start = t.caret = a.selectionEnd; t.shown = 0;
+      if (a.selectionStart !== t.start) a.setSelectionRange(t.start, t.start);  // adds after what's selected, never over it
+    }
+    var from = t.start, to = from + t.shown, before = a.value.slice(0, from), after = a.value.slice(to), s = a.selectionStart, e = a.selectionEnd, top = a.scrollTop;
+    var lead = words && spaced(t) && /[^\s(\[{\u201c\u2018]$/.test(before) && !/^[,.;:!?\u2026)\]}]/.test(words) ? " " : "";
+    var tail = words && spaced(t) && /^[^\s,.;:!?\u2026)\]}]/.test(after) ? " " : "";
+    var text = lead + words + tail, end = from + lead.length + words.length, along = s === e && s === t.caret;  // the cursor goes along, unless you've moved it
+    function moved(p) { return along ? end : p <= from ? p : p >= to ? p + text.length - t.shown : Math.min(p, from + text.length); }
+    if (a.value.slice(from, to) !== text) {
+      a.setRangeText(text, from, to, "preserve");
+      a.setSelectionRange(moved(s), moved(e));
+      grow(a);
+      a.scrollTop = along && end === a.value.length ? a.scrollHeight : top;
+    } else if (along) a.setSelectionRange(end, end);
+    t.shown = text.length; t.caret = end; t.words = words; t.from = from + lead.length; t.next = end; t.value = a.value;
+    if (settled || !words) t.start = -1;
+    lighter(t);
+  }
+  function lighter(t) {
+    var m = t.m, on = t.start >= 0, v = m.area.value;
+    m.area.classList.toggle("unsettled", on);
+    m.ghost.replaceChildren();
+    if (!on) return;
+    add(m.ghost, [v.slice(0, t.from), h("span", { text: t.words }), v.slice(t.from + t.words.length) + "\u200b"]);
+    m.ghost.style.width = m.area.clientWidth + "px"; m.ghost.scrollTop = m.area.scrollTop;
+  }
+  function edited(t) {  // you changed something while it's listening: before the unsettled words, after them, or in them
+    if (t.start < 0) return;
+    var old = t.value, v = t.m.area.value, c = t.m.area.selectionEnd, left = v.length - c, pre = 0;  // an edit ends where the cursor is
+    if (left > old.length || old.slice(old.length - left) !== v.slice(c)) for (left = 0; left < Math.min(old.length, v.length) && old[old.length - 1 - left] === v[v.length - 1 - left];) left++;
+    while (pre < Math.min(old.length, v.length) - left && old[pre] === v[pre]) pre++;
+    var by = v.length - old.length;
+    t.value = v;
+    if (old.length - left <= t.start) { t.start += by; t.from += by; t.caret += by; }
+    else if (pre < t.start + t.shown) { t.skip += split(t, t.words).length; t.start = -1; }  // yours now, so they're not written again
+    lighter(t);
+  }
+  function keep(t) {
+    if (t.held) { t.m.composing = false; take(t, t.held); }
+    t.start = -1; t.done = t.skip = 0;
+    lighter(t);
+  }
+
+  function drawVoice() {
+    var own = browsers(), box = $("voice-lang");
+    if (!box.options.length) {
+      box.appendChild(h("option", { value: "", text: "The browser's (" + named(own) + ")" }));
+      LANGUAGES.map(function (l) { return [named(l), l]; }).sort().forEach(function (l) { box.appendChild(h("option", { value: l[1], text: l[0] })); });
+      $("voice-online-says").textContent = "Only when it can't listen on this computer. The sound of your voice then goes to " + maker() + ".";
+    }
+    box.value = voice().lang || ""; $("voice-online").checked = voice().online === true;
+    if (talk && talk.online && voice().online !== true) cut();
   }
 
   // Everything, from what we last heard. Safe to call at any time.
   function render() {
     if (!S) return;
+    was = places();
+    draw();
+    settle();
+    was = null;
+  }
+  function draw() {
     var on = document.activeElement, k = on && on.getAttribute && on.getAttribute("data-k"), work = view.tab === "work";
     renderTop();
-    $("body").hidden = !work; $("dash").hidden = work;
-    if (!work && !$("dash").getAttribute("src")) $("dash").setAttribute("src", "dashboard");
+    $("body").hidden = !work; $("dash-box").hidden = work;
     if (work) {
-      renderList();
-      $("chat").hidden = !!view.job; $("job").hidden = !view.job; $("composer").hidden = !!view.job || !S.project;
-      if (view.job) renderJob(); else renderChat();
+      if (shown("list")) renderList();
+      if (shown("scroll")) {
+        $("chat").hidden = !!view.job; $("job").hidden = !view.job;
+        if (view.job) renderJob(); else renderChat();
+      }
+      if (shown("composer")) $("composer").hidden = !!view.job || !S.project;
       var direct = $("direct").checked;
-      $("send").textContent = direct ? "Start job" : "Send";
-      $("send").disabled = sending || !!(chat && chat.busy && !direct);
-      $("direct-says").textContent = direct ? "Skips the chat. Baton picks the model and starts." : "";
+      say($("send"), direct ? "Start job" : "Send");
+      $("send").disabled = sending || reading > 0 || !!(chat && chat.busy && !direct);
+      if ($("text")._mic.button) $("text")._mic.button.disabled = sending;
+      if (shown("composer") && !view.job) drawPictures($("pics"), $("pics-say"), "chat/" + (view.chat || ""));
+      say($("direct-says"), direct ? "Skips the chat. Baton picks the model and starts." : "");
       $("text").placeholder = direct ? "Describe the job" : "Ask, or say what you want done";
     }
+    if ((talk && (!inView(talk.m) || talk.project !== S.project)) || (noted && !inView(noted))) cut();  // its box is gone, or is another project's now
     if (k && document.activeElement !== on) { var again = document.querySelector('[data-k="' + CSS.escape(k) + '"]'); if (again) again.focus({ preventScroll: true }); }
     var n = allJobs().filter(needsMe).length;
-    $("problem").hidden = !S.problem; $("problem").textContent = S.problem || "";
+    banner("problem", S.problem);
+    drawUpdate();
     document.title = (n ? "(" + n + ") " : "") + "baton";
   }
-  function grow(area) { area.style.height = "auto"; area.style.height = area.scrollHeight + "px"; }
+  function grow(area) {
+    var from = area.offsetHeight;
+    area.style.transition = "none"; area.style.height = "auto";
+    var to = area.scrollHeight;
+    area.style.height = from + "px"; area.getBoundingClientRect();  // so the change has somewhere to start from
+    area.style.transition = ""; area.style.height = to + "px";
+  }
   function menu(id) {
-    [["projects", "pick"], ["usage-more", "usage"]].forEach(function (m) { var show = m[0] === id && $(m[0]).hidden; $(m[0]).hidden = !show; $(m[1]).setAttribute("aria-expanded", show ? "true" : "false"); });
+    [["projects", "pick"], ["usage-more", "usage"]].forEach(function (m) { var show = m[0] === id && !$(m[0]).classList.contains("open"); $(m[0]).classList.toggle("open", show); $(m[0]).inert = !show; $(m[1]).setAttribute("aria-expanded", show ? "true" : "false"); });
   }
 
+  var composer = mic($("text"));
+  composer.box.after(composer.note);
+  if (composer.button) { $("add-pics").after(composer.button); drawVoice(); }
+  $("voice").hidden = !Speech;
+  $("voice-lang").addEventListener("change", function () { cut(); voice({ lang: $("voice-lang").value || null }); });
+  $("voice-online").addEventListener("change", function () { voice({ online: $("voice-online").checked }); drawVoice(); });
+  window.addEventListener("resize", function () { if (talk) lighter(talk); });
+  window.addEventListener("storage", function (ev) { if (Speech && ev.key === "voice") drawVoice(); });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && !ev.isComposing) { if (talk) stop(talk); else cut(); }
+    if (!ev.ctrlKey || !ev.shiftKey || ev.altKey || ev.metaKey || ev.key.toLowerCase() !== "l" || $("full").open) return;
+    var m = micNow();
+    if (!m || !m.button) return;
+    ev.preventDefault();
+    if (!ev.repeat) toggle(m);
+  });
   $("pick").addEventListener("click", function () { menu("projects"); });
-  $("elsewhere").addEventListener("click", function () { menu("projects"); });
+  ["else-asks", "else-live"].forEach(function (id) { $(id).addEventListener("click", function () { menu("projects"); }); });
   $("usage").addEventListener("click", function () { menu("usage-more"); });
   document.addEventListener("click", function (ev) { if (!ev.target.closest(".menu-box, .elsewhere")) menu(null); });
   document.addEventListener("keydown", function (ev) { if (ev.key === "Escape") menu(null); });
   $("trouble-close").addEventListener("click", function () { trouble(""); });
   $("show-list").addEventListener("click", function () { var on = $("body").classList.toggle("list"); $("show-list").setAttribute("aria-expanded", on ? "true" : "false"); });
-  $("tabs").addEventListener("click", function (ev) { var t = ev.target.getAttribute("data-tab"); if (t) { view.tab = t; if (t === "dashboard") $("dash").removeAttribute("src"); render(); } });
+  $("tabs").addEventListener("click", function (ev) { var t = ev.target.getAttribute("data-tab"); if (t) { view.tab = t; if (t === "dashboard") freshDash(); render(); } });
+  $("dash").addEventListener("load", function () { if ($("dash").getAttribute("src")) $("dash").classList.add("ready"); });
+  function freshDash() { $("dash").classList.remove("ready"); setTimeout(function () { $("dash").setAttribute("src", "dashboard"); }, 200); }
+  ["sound", "voice", "app"].forEach(function (what) {
+    $(what + "-more").addEventListener("click", function () { var on = $(what + "-fold").classList.toggle("open"); $(what + "-fold").inert = !on; $(what + "-more").setAttribute("aria-expanded", on ? "true" : "false"); });
+  });
+  $("install").addEventListener("click", function () { if (offer) offer.prompt(); });
+  $("at-login").addEventListener("change", function () {
+    switching = $("at-login").disabled = true;
+    act("api/background", { on: $("at-login").checked }).then(function () { switching = $("at-login").disabled = false; render(); });
+  });
+  $("restart").addEventListener("click", function () { act("api/restart", {}); });
+  $("sound-on").addEventListener("change", function () { setSound({ on: $("sound-on").checked }); });
+  $("sound-volume").addEventListener("input", function () { sliding = true; });
+  $("sound-volume").addEventListener("change", function () { sliding = false; setSound({ volume: +$("sound-volume").value }); });
+  ["done", "needs"].forEach(function (k) {
+    $("sound-" + k).addEventListener("change", function () { var body = {}; body[k] = $("sound-" + k).value; setSound(body); });
+    $("hear-" + k).addEventListener("click", function () { hear(k); });
+  });
+  ["click", "keydown"].forEach(function (what) { document.addEventListener(what, wake); });
   $("new-chat").addEventListener("click", function () { go("chat", null); $("text").focus(); });
   $("direct").addEventListener("change", render);
   $("text").addEventListener("input", function () { grow($("text")); });
   $("text").addEventListener("keydown", function (ev) { if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); $("composer").requestSubmit(); } });
   $("composer").addEventListener("submit", function (ev) {
     ev.preventDefault();
-    var text = $("text").value.trim(), from = view.chat;
-    if (!text || $("send").disabled) return;
+    var text = $("text").value.trim(), from = view.chat, key = "chat/" + (from || ""), list = picsOf(key).slice(), direct = $("direct").checked;
+    if ((!text && !list.length) || $("send").disabled) return;
+    cut(); text = $("text").value.trim();
     sending = true; render();
-    call("api/chat/send", { chat: from, text: text, direct: $("direct").checked }).then(function (d) {
-      sending = false; trouble(""); drafts[from || ""] = "";
+    upload(list, from ? "&chat=" + encodeURIComponent(from) : "").then(function (tickets) {
+      return call("api/chat/send", Object.assign({ chat: from, text: text, direct: direct }, tickets.length ? { pictures: tickets } : {}));
+    }).then(function (d) {
+      sending = false; trouble(""); drafts[from || ""] = ""; sent(key, list);
       if (view.chat !== from || view.job) return refresh();
       $("text").value = ""; grow($("text"));
       if (!from) return go("chat", d.chat);
-      return refresh().then(function () { $("scroll").scrollTop = $("scroll").scrollHeight; });
+      follow = true;
+      return refresh();
     }, function (e) { sending = false; trouble(e.message); render(); });
   });
+  $("add-pics").addEventListener("click", function () { pickPictures(spot()); });
+  $("pick-pics").addEventListener("change", function () { addPictures($("pick-pics").files, picking); });
+  document.addEventListener("paste", function (ev) {
+    var data = ev.clipboardData, files = data ? Array.prototype.slice.call(data.files) : [];
+    var names = files.map(function (f) { return f.name; }), words = data ? data.getData("text/plain").split(/[\r\n]+/).filter(Boolean) : [];
+    // Text copied from a spreadsheet or a document brings a picture of itself along: then you meant the text.
+    if (!files.length || ev.target.id === "folder" || !words.every(function (w) { return names.indexOf(w.split("/").pop()) >= 0; })) return;
+    ev.preventDefault();
+    addPictures(files, spot(ev.target));
+  });
+  var over = 0;  // dragenter and dragleave come in pairs for every element passed
+  function carries(ev) { return ev.dataTransfer && Array.prototype.indexOf.call(ev.dataTransfer.types, "Files") >= 0; }
+  function dragged(n) { over = Math.max(0, n); $("drop-here").hidden = !over || !spot(); }
+  document.addEventListener("dragenter", function (ev) { if (carries(ev)) { ev.preventDefault(); dragged(over + 1); } });
+  document.addEventListener("dragleave", function (ev) { if (carries(ev)) dragged(over - 1); });
+  document.addEventListener("dragover", function (ev) {  // a file dropped beside the chat must not replace the page
+    if (carries(ev)) { ev.preventDefault(); ev.dataTransfer.dropEffect = $("main").contains(ev.target) && spot() ? "copy" : "none"; }
+  });
+  document.addEventListener("drop", function (ev) {
+    if (!carries(ev)) return;
+    ev.preventDefault(); dragged(0);
+    if ($("main").contains(ev.target)) addPictures(ev.dataTransfer.files, spot(ev.target));
+  });
+  $("full").addEventListener("click", function (ev) { if (ev.target === $("full")) $("full").close(); });
+  $("full").addEventListener("close", function () { $("full").replaceChildren(); });
   $("add-folder").addEventListener("submit", function (ev) {
     ev.preventDefault();
     call("api/project/add", { path: $("folder").value.trim() }).then(function (d) { $("folder").value = ""; $("folder-says").textContent = ""; choose(d.path); }, function (e) { $("folder-says").textContent = e.message; });
@@ -722,9 +1826,13 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
 
   var from = location.hash.slice(1).split("/");
   if (from[1] && (from[0] === "chat" || from[0] === "job")) view[from[0]] = from[1];
-  refresh().then(function () { if (S && !view.chat && !view.job && S.chats.length) go("chat", S.chats[0].id); else $("scroll").scrollTop = view.chat ? $("scroll").scrollHeight : 0; });
-  setInterval(refresh, POLL);
-  setInterval(function () { tick(); render(); }, 1000);
+  unpack().then(function (again) {
+    turn(["pick", "usage", "list", "scroll", "composer"], function () {
+      return refresh().then(function () { if (S && !again && !view.chat && !view.job && S.chats.length) { look("chat", S.chats[0].id); return refresh(); } });
+    });
+    setInterval(refresh, POLL);
+    setInterval(function () { tick(); render(); }, 1000);
+  });
 })();
 </script>
 </body>

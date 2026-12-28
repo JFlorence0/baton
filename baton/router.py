@@ -99,6 +99,11 @@ def quoted(words, where="task"):
     return shown + (" in the plan" if where == "plan" else "")
 
 
+def with_pictures(task, count):
+    """The task as the sorter reads it. It never gets the pictures themselves, only that they're there."""
+    return f"({count} picture{'s are' if count > 1 else ' is'} attached to this task. You can't see {'them' if count > 1 else 'it'}, but the worker will.)\n{task}" if count else task
+
+
 def judge(task, found, cfg, plan=""):
     """Ask the sorter whether the task (and its plan file) asks for the matched action or only mentions it.
     Returns {"refuse": bool, "why": text}. Anything but a sure "only mentions it" refuses."""
@@ -120,7 +125,7 @@ def judge(task, found, cfg, plan=""):
     return {"refuse": False, "why": f"{who} says the task only mentions it: {reason}"}
 
 
-def choose(task, cfg, route_flag=None, context="", reviewed=False, plan=""):
+def choose(task, cfg, route_flag=None, context="", reviewed=False, plan="", pictures=0):
     """Returns a dict: route, task (without any route prefix), reason, sorted, refuse (None, or a list
     of matches: {"rule", "words", "where"}), and notes (lines to print: why a match was allowed).
     plan is the whole --plan file, checked like the task; context is what the routing sorter sees of it."""
@@ -128,11 +133,11 @@ def choose(task, cfg, route_flag=None, context="", reviewed=False, plan=""):
     if found and reviewed:
         notes.append(f"baton → not refused, because you passed --reviewed. It matched: {listing(found)}")
     elif found:
-        verdict = judge(task, found, cfg, plan)
+        verdict = judge(with_pictures(task, pictures), found, cfg, plan)
         if verdict["refuse"]:
             return {"route": None, "task": task, "refuse": found, "reason": verdict["why"], "sorted": True, "notes": []}
         notes.append(f"baton → allowed: it matched {listing(found)}, but {verdict['why']}")
-    choice = _route(task, cfg, route_flag, context)
+    choice = _route(task, cfg, route_flag, context, pictures)
     if choice["refuse"] and reviewed:
         notes.append(f"baton → not refused, because you passed --reviewed. The sorter would have refused it: {choice['reason']}")
         choice = dict(_picked(choice["would_route"], task, choice["reason"]), sorter_areas=choice.get("sorter_areas"))
@@ -141,7 +146,7 @@ def choose(task, cfg, route_flag=None, context="", reviewed=False, plan=""):
     return dict(choice, notes=notes, sorted=choice["sorted"] or bool(found and not reviewed))
 
 
-def _route(task, cfg, route_flag, context):
+def _route(task, cfg, route_flag, context, pictures=0):
     m = re.match(r"\s*([a-z][\w-]*)\s*:\s*(.+)", task, re.S | re.I)
     if m and m.group(1).lower() in cfg["routes"]:
         return _picked(m.group(1).lower(), m.group(2).strip(), "named at the start of the task")
@@ -151,7 +156,7 @@ def _route(task, cfg, route_flag, context):
             raise ConfigError(f"no route called '{route_flag}'. Routes: {', '.join(cfg['routes'])}")
         return _picked(route_flag, task, "passed with --route")
 
-    answer, who = sort(task + ("\n\n" + context if context else ""), cfg)
+    answer, who = sort(with_pictures(task, pictures) + ("\n\n" + context if context else ""), cfg)
     return dict(decide(task, cfg, answer, who), sorted=True, sorter_areas=(answer or {}).get("areas"))
 
 

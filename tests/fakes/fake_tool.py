@@ -15,11 +15,23 @@ finishes with no closing lines at all.
 "answer": "text" ends with that text as the final message, instead of "Done." and a CHECKS line,
 and "no_edit": true changes no files (a task whose result is text).
 
+"script": [[what, ...], ...] does exactly these things in order and then ends with "answer", or with the usual limit error when it
+does "limit_midway": ["tasks", text] writes the task list, ["edit", file, text], ["bytes", file, hex], ["remove", file] with rm,
+["move", file, new name] with git mv,
+["run", command, exit code, output], ["say", text], and ["until", name] waits for a file FAKE_DIR/<name>. "{tasks}" in a text is
+the list as it was found.
+
 What the tool reports about itself: "ran_as" is the model it says it ran (and "ran_effort", for
 codex). "usage": {"five_hour": [percent used, seconds until it resets], "seven_day": [...]} makes
 it report plan usage: claude as a rate_limit_event, codex as a rate_limits line in its session
 file, "usage_age" seconds ago. The pretend codex writes a session file only when CODEX_HOME is set,
 so it never touches a real one, and "no_session_file": true leaves it out.
+
+Pictures: each call's log says which it was given ("pictures": name, type and size), as the real tools get them: image
+blocks on Claude's stdin, --image for Codex. The pretend grok opens every picture its prompt lists, in the shape a real
+one's events had; "opens": n opens only the first n. A step that does "cant_see" ends with CANT_SEE_PICTURES.
+
+{"by": {"words": step, ...}} is the step whose words are in the prompt, for jobs that start side by side.
 
 "seconds": n makes a call take that long, and "says": "text" is the exact error a "limit" or "too_many" gives.
 The pretend grok writes FAKE_DIR/overlap if two of it ever run at once.
@@ -68,6 +80,7 @@ Behaviours
   judge:asks       answer the refusal check: the task asks for the action (judge:mention: it only
                    mentions it; judge:unsure: can't tell; judge:junk: an answer that isn't the JSON asked for)
 """
+import base64
 import fcntl
 import fnmatch
 import hashlib
@@ -97,18 +110,40 @@ def main(tool):
     argv = sys.argv[1:]
     if tool == "grok" and argv[:1] == ["agent"]:
         return grok_usage(argv)
-    prompt = sys.stdin.read()
+    prompt = read_prompt(tool, argv)
     check = tool == "claude" and "--tools" in argv and value_after(argv, "--output-format") == "stream-json"
     if any("mcp__project__" in a or "mcp_servers.project" in a for a in argv):
         return chat(tool, argv, prompt)
     step = next_behaviour("check" if check else tool, argv, prompt)
     step = step if isinstance(step, dict) else {"do": step}
+    if "by" in step:
+        step = next(does for words, does in step["by"].items() if words in prompt)
     behaviour = step["do"]
     out = {"claude": Claude, "codex": Codex, "grok": Grok}[tool](argv, prompt)
     out.step = step
     if tool == "grok":
         return alone(lambda: act(tool, step, behaviour, out, prompt, check))
     return act(tool, step, behaviour, out, prompt, check)
+
+
+GIVEN = []  # the pictures this call was given
+
+
+def read_prompt(tool, argv):
+    """The words of the prompt. Notes the pictures that came with it, and fails on a shape the real tool would refuse."""
+    text = sys.stdin.read()
+    for i, a in enumerate(argv):
+        if a == "--image":
+            assert tool == "codex" and argv[i + 2].startswith("--"), "words after --image would be read as a picture"
+            GIVEN.append([Path(argv[i + 1]).name, Path(argv[i + 1]).suffix[1:], Path(argv[i + 1]).stat().st_size])
+    if value_after(argv, "--input-format") != "stream-json":
+        return text
+    [line] = text.splitlines()
+    *parts, last = json.loads(line)["message"]["content"]
+    for label, image in zip(parts[::2], parts[1::2]):
+        assert (image["type"], image["source"]["type"]) == ("image", "base64")
+        GIVEN.append([label["text"].rstrip(":"), image["source"]["media_type"].split("/")[1], len(base64.b64decode(image["source"]["data"], validate=True))])
+    return last["text"]
 
 
 def chat(tool, argv, prompt):
@@ -208,6 +243,15 @@ def act(tool, step, behaviour, out, prompt, check):
     if behaviour == "slow":
         time.sleep(1)
     out.start()
+    if tool == "grok":
+        for path in re.findall(r"^- (/.*/pictures/\S+)$", prompt.split("\nRULES\n")[0], re.M)[:step.get("opens")]:
+            out.opens(path)
+    if behaviour == "cant_see":
+        return out.finish("I was given no picture I can look at.\nCANT_SEE_PICTURES: all of them")
+    if "script" in step:
+        write_handoff(prompt, tool, behaviour, step.get("note"))
+        follow(out, step["script"], prompt)
+        return out.fail(out.LIMIT) if behaviour == "limit_midway" else out.finish(step.get("answer", "Done.\nCHECKS: pass"))
     test = "npm test -- fake.test.ts"
     if behaviour == "preexisting":
         out.command(test, 1, "1 failed (old)")
@@ -260,6 +304,37 @@ def act(tool, step, behaviour, out, prompt, check):
     return out.finish(f"Done.\nCHECKS: {'fail' if failing else 'pass'}{said}", denials)
 
 
+def follow(out, script, prompt):
+    before = [json.loads(line)["prompt"] for line in Path(os.environ["FAKE_DIR"], "calls.jsonl").read_text().splitlines()]
+    named = [m.group(1) for m in (re.search(r"task list for the person in (\S+)\. ", p) for p in before + [prompt]) if m]
+    listed = Path(named[-1])  # a session that is carried on isn't told again
+    for what, *given in script:
+        if what == "tasks":
+            listed.write_text(given[0].replace("{tasks}", listed.read_text() if listed.exists() else ""))
+        elif what == "edit":
+            Path(given[0]).parent.mkdir(parents=True, exist_ok=True)
+            out.edit(*given)
+        elif what == "bytes":
+            out.edit(given[0], "")
+            Path(given[0]).write_bytes(bytes.fromhex(given[1]))
+        elif what == "remove":
+            os.remove(given[0])
+            out.command(f"rm {given[0]}", 0, "")
+        elif what == "move":
+            Path(given[1]).parent.mkdir(parents=True, exist_ok=True)
+            os.rename(*given)
+            out.command(f"cd {os.getcwd()} && git mv {given[0]} {given[1]}", 0, "")
+        elif what == "run":
+            out.command(*given)
+        elif what == "say":
+            out.says(given[0])
+        elif what == "until":
+            for _ in range(1200):
+                if Path(os.environ["FAKE_DIR"], given[0]).exists():
+                    break
+                time.sleep(0.05)
+
+
 DB_TEST = "cd api && pytest tests/test_recipe_search.py"
 
 
@@ -282,7 +357,7 @@ def next_behaviour(tool, argv, prompt):
         steps = scenario.get(tool) or ["ok"]
         behaviour = steps[min(n, len(steps) - 1)]
         log.write(json.dumps({"tool": tool, "behaviour": behaviour, "argv": argv, "cwd": os.getcwd(),
-                              "prompt": prompt, "api_keys_seen": [k for k in API_KEYS if k in os.environ],
+                              "prompt": prompt, "pictures": GIVEN, "api_keys_seen": [k for k in API_KEYS if k in os.environ],
                               "grok_keys_seen": [k for k in GROK_KEYS if k in os.environ],
                               "grok_env": {k: v for k, v in os.environ.items() if k.startswith("GROK_") and k not in GROK_KEYS},
                               "baton_worker": os.environ.get("BATON_WORKER")}) + "\n")
@@ -377,6 +452,9 @@ class Claude:
               "usage": {"input_tokens": 100, "output_tokens": 0}})
         return 1
 
+    def says(self, text):
+        emit({"type": "assistant", "session_id": self.session, "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
+
     def reads(self, name, given):
         self._tool("mcp__project__" + name, given, "1\tsoup", False)
 
@@ -404,6 +482,15 @@ class Grok:
         write(path, text)
         self._tool("write", {"file_path": str(path), "content": text or ""},
                    json.dumps({"type": "SearchReplace", "EditsApplied": {"absolute_path": str(path)}}))
+
+    def says(self, text):
+        emit({"type": "assistant", "session_id": self.session, "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
+
+    def opens(self, path):
+        data = base64.b64encode(Path(path).read_bytes()).decode()
+        self._tool("read_file", {"target_file": path}, [
+            {"type": "text", "text": json.dumps({"type": "ReadFile", "ImageContent": {"data": "", "mime_type": "image/png"}})},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}])
 
     def command(self, cmd, code, output):  # a failed command isn't an error to Grok: only exit_code tells
         self._tool("run_terminal_command", {"command": cmd, "description": "run it"},
@@ -502,6 +589,9 @@ class Codex:
     def command(self, cmd, code, output):
         emit({"type": "item.completed", "item": {"id": "item_2", "type": "command_execution", "command": cmd,
                                                   "aggregated_output": output, "exit_code": code, "status": "completed"}})
+
+    def says(self, text):
+        emit({"type": "item.completed", "item": {"id": "item_5", "type": "agent_message", "text": text}})
 
     def reads(self, name, given):
         item = {"id": "item_4", "type": "mcp_tool_call", "server": "project", "tool": name, "arguments": given, "result": None, "error": None}

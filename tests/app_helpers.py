@@ -1,12 +1,19 @@
 """A running `baton app` for tests, on a port of its own, and a small client that behaves like its page."""
 import http.client
 import json
+import os
 import re
 import signal
+import socket
 import subprocess
+import sys
 import time
+from unittest import mock
 
-from helpers import BatonTest
+from helpers import ROOT, BatonTest
+
+sys.path.insert(0, str(ROOT))
+from baton import signin  # noqa: E402
 
 
 def wait_for(check, seconds=15, what="it"):
@@ -19,13 +26,25 @@ def wait_for(check, seconds=15, what="it"):
     raise AssertionError(f"waited {seconds}s for {what}")
 
 
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 class AppTest(BatonTest):
+    fixed = "0"  # the app's port; 0 is any
+
     def setUp(self):
         super().setUp()
         self.opened = self.tmp / "opened.txt"
         self.browser = self.tmp / "browser"
         self.browser.write_text(f"#!/bin/sh\necho \"$1\" >> '{self.opened}'\n")
         self.browser.chmod(0o755)
+        self.played = self.tmp / "played.txt"  # what the pretend player was asked to play: no test makes a sound
+        self.player = self.tmp / "player"
+        self.player.write_text(f"#!/bin/sh\necho \"$@\" >> '{self.played}'\n")
+        self.player.chmod(0o755)
         self.app = None
 
     def tearDown(self):
@@ -37,16 +56,33 @@ class AppTest(BatonTest):
         super().tearDown()
 
     def app_env(self):
-        return {"BROWSER": str(self.browser), "BATON_APP_PORT": "0"}
+        return {"BROWSER": str(self.browser), "BATON_APP_PORT": str(self.fixed), "BATON_PLAYER": str(self.player)}
 
     def open_app(self, cwd=None):
         self.app = self.baton("app", wait=False, env=self.app_env(), cwd=cwd)
         first = self.app.stdout.readline()
-        found = re.search(r"http://(127\.0\.0\.1:(\d+))/\?key=(\S+)", first)
-        self.assertTrue(found, first)
-        self.host, self.port, self.key = found.group(1), int(found.group(2)), found.group(3)
-        self.cookie = self.ask("GET", f"/?key={self.key}", secret=False)[1]["Set-Cookie"].split(";")[0]
+        self.signed_in(first)
         return first
+
+    def signed_in(self, first):
+        """Sign this client in to the app that printed this line."""
+        found = re.search(r"http://(127\.0\.0\.1:(\d+))/", first)
+        self.assertTrue(found, first)
+        self.host, self.port = found.group(1), int(found.group(2))
+        self.cookie = self.ask("GET", f"/?code={self.sign_in_code()}", secret=False)[1]["Set-Cookie"].split(";")[0]
+
+    def tries(self, cookie=None):
+        """What the app says to a browser with this cookie: 200 or 403."""
+        return self.ask("GET", "/api/state", secret=False, headers={"Cookie": cookie or self.cookie})[0]
+
+    def sign_in_code(self):
+        """A sign-in code, made the way `baton app` makes one."""
+        with mock.patch.dict(os.environ, BATON_HOME=str(self.home)):
+            return signin.new_code()
+
+    def link(self, where=""):
+        """An address that signs a browser in, once."""
+        return f"http://{self.host}/?code={self.sign_in_code()}" + (f"#{where}" if where else "")
 
     def close_app(self, how=signal.SIGINT):
         if self.app and self.app.poll() is None:
@@ -71,13 +107,13 @@ class AppTest(BatonTest):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
         try:
             c.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
-            data = json.dumps(body).encode() if body is not None else b""
+            data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else b""
             for k, v in dict({"Content-Length": str(len(data))} if method == "POST" else {}, **send).items():
                 if v is not None:
                     c.putheader(k, v)
             c.endheaders(data)
             r = c.getresponse()
-            return r.status, dict(r.getheaders()), r.read().decode()
+            return r.status, dict(r.getheaders()), r.read().decode(errors="replace")
         finally:
             c.close()
 

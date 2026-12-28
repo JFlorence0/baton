@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from . import config, runs
+from . import changes, config, runs
 
 BATON_GRACE = 25   # seconds for baton to stop its worker, save and go
 WORKER_GRACE = 5   # seconds for a worker to end by itself before it's killed
@@ -144,6 +144,7 @@ def stop(run):
             run.state["attempts"][-1].update(outcome="interrupted", detail="stopped by you", ended=runs.now())
         run.state["status"], run.state["message"] = stopped(run)
         run.save()
+        changes.count(run)
     if run.state["status"] != "stopped":
         return False, f"run {run.id} had just ended by itself ({run.state['status']})."
     return True, f"stopped {run.id}. `baton continue {run.id}` picks it up where it left off."

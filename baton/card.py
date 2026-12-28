@@ -1,0 +1,117 @@
+"""One job's card in `baton app`: what is known about it, and nothing else.
+
+The title, the summary and the tasks are the worker's words. The files, line counts, tests, times and model are what
+baton saw. What isn't known, as with a job from before baton kept it, is left out rather than guessed.
+"""
+import json
+import os
+import re
+
+from . import engine, testruns
+from .workers import answer_text
+
+FILES = 500  # listed on a card; the totals count them all
+STATE = {"running": "working", "done": "done", "needs_decision": "waiting", "not_finished": "unfinished", "checks_failed": "unfinished"}  # the rest: stopped
+
+
+def of(run, status, cfg):
+    s = run.state
+    last = s["attempts"][-1] if s["attempts"] else {}
+    tests = testruns.result(run, cfg["test_command_pattern"])
+    state = STATE.get(status, "stopped")
+    if state == "done" and tests["state"] == "failed":
+        state = "check" if engine.to_check(run, tests) else "unfinished"
+    tasks = s.get("tasks") or {}
+    known = files(run)
+    return {"id": run.id, "state": state, "title": bare(tasks.get("title", "")), "task": s["task"][:300], "summary": bare(summary(s, last, status, state)),
+            "tasks": listed(tasks.get("list", []), state, status), "doing": last.get("now", "") if state == "working" else "",
+            "files": known["files"][:FILES], "totals": known["totals"], "changes": known["changes"],
+            "tests": {k: tests[k] for k in ("state", "count", "names", "old", "commands", "claimed")} | {"not_run": len(run.not_run())},
+            "for_you": for_you(run), "reason": reason(s, status) if state == "stopped" else "",
+            "question": question(s) if status == "needs_decision" else ""}
+
+
+def bare(text):
+    """Without the marks around code and bold words, since a card shows plain text."""
+    return re.sub(r"`([^`]+)`|\*\*([^*]+)\*\*", lambda m: m.group(1) or m.group(2), text)
+
+
+def summary(s, last, status, state):
+    """The worker's sentence about how it ended, unless baton knows better."""
+    if state in ("working", "stopped", "waiting"):
+        return ""
+    if last.get("outcome") == "done" and state == "unfinished":  # it said it was finished
+        return s.get("message") or "The worker said it finished, but a test still failed when baton last saw it run."
+    if last.get("summary"):
+        return last["summary"]
+    return last.get("detail", "") if status == "not_finished" else ""
+
+
+def listed(tasks, state, status):
+    """The tasks in the card's order, each with its small line. A job that ended has failed ones first, then open, then done."""
+    out = []
+    for t in tasks:
+        note = t.get("why", "")
+        if t["is"] == "open" and state != "working":
+            note = "Not marked as done" if state in ("done", "check") else "Not started"
+        out.append({"text": bare(t["text"]), "is": t["is"], "note": bare(note)})
+    opened = [t for t in out if t["is"] == "open"]
+    if opened and state == "working":
+        opened[0]["is"] = "now"  # the worker goes down its list, and only ticks what ended
+    elif opened and state in ("waiting", "stopped"):
+        opened[0]["note"] = "Not finished"  # it was at this one, or about to be
+    order = {"failed": 0, "open": 1, "done": 2}
+    return out if state == "working" else sorted(out, key=lambda t: order[t["is"]])
+
+
+def for_you(run):
+    """Everything the person has to do: what the workers named, and the tests that couldn't run here."""
+    named = [x for a in run.state["attempts"] for x in a.get("run_yourself", [])]
+    left = run.not_run()
+    return list(dict.fromkeys(named)) + ([("Run this test yourself: " if len(left) == 1 else "Run these tests yourself: ") + " ; ".join(left)] if left else [])
+
+
+def question(s):
+    return re.sub(r"\s*NEEDS_DECISION:\s*", "\n\n", engine.last_message(s) or s.get("decision") or "").strip()
+
+
+def reason(s, status):
+    if status == "interrupted" and s["status"] == "running":
+        return "Baton ended before the job did (a crash, or the computer shut down). What it did so far is saved."
+    return re.sub(r"\s*`baton continue[^`]*`[^.]*\.", "", s.get("message") or "").strip()  # here that's a button
+
+
+def files(run):
+    """{'files', 'totals', 'changes'} from the last count, or just the names for a job from before baton counted."""
+    try:
+        with open(run.dir / "changes.json") as f:
+            found = json.load(f)["files"]
+    except (OSError, ValueError, KeyError, TypeError):
+        if (run.dir / "start" / "base.json").exists():  # it counts, but nothing was changed yet
+            return {"files": [], "totals": {"files": 0}, "changes": False}
+        names = [f for f in run.files_touched() if not f.startswith("..") and not os.path.isabs(f)]
+        return {"files": [{"path": f} for f in names], "totals": {"files": len(names)}, "changes": False}
+    counted = [f for f in found if "added" in f]
+    totals = {"files": len(found), "unknown": len(found) - len(counted), "shared": sum(bool(f.get("shared")) for f in found)}
+    if counted:
+        totals.update(added=sum(f["added"] for f in counted), removed=sum(f["removed"] for f in counted))
+    return {"files": found, "totals": totals, "changes": bool(found)}
+
+
+def changed_lines(run):
+    """{path: its diff}, for the job's page."""
+    try:
+        with open(run.dir / "changes.diff.json") as f:
+            found = json.load(f)
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def full(run):
+    """What goes under "Full report" besides baton's own report and proof."""
+    atts = run.state["attempts"]
+    return {"id": run.id, "log": str(run.dir), "blocked": list(dict.fromkeys(b for a in atts for b in a["blocked"])),
+            "answers": [{"by": f"{a['model']} {a['effort']}", "text": answer_text(a["messages"][-1])} for a in atts if a["messages"]],
+            "failing_before": list(dict.fromkeys(x for a in atts for x in a.get("already_failing", [])))}
+

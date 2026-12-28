@@ -2,7 +2,10 @@
 
   state.json     everything baton knows, rewritten as events arrive
   handoff.md     the same, as a note a backup model can read (written by baton, never by the worker)
+  pictures/      the pictures that came with the task or an answer, if any
   note.md        the worker's own short note: goal, done, decisions, next step, tests to run
+  tasks.md       the worker's title and task list for you; what it said last is in state.json too
+  start/, changes.json, changes.diff.json  how the project was when the job started, and what the job changed since (changes.py)
   events.jsonl   every raw event from every attempt
   attempt-N.prompt.txt  exactly what each attempt was told
   attempt-N.stderr
@@ -21,9 +24,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import tools
+from . import pictures, tools
 
 REQUIRED = ("id", "project", "task", "route", "status", "attempts", "updated")
+TASK = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*\[(.)\]\s*(.*\S)\s*$")
+TASKS_MOST, TASKS_BYTES = 12, 20000  # it's asked for 7 at most
 SHELL_WRAP = re.compile(r"""^\s*(?:/\S*/)?(?:ba|z)?sh\s+-l?c\s+(['"])(.*)\1\s*$""", re.S)
 
 
@@ -128,6 +133,45 @@ class Run:
     def note_path(self):
         return self.dir / "note.md"
 
+    @property
+    def tasks_path(self):
+        return self.dir / "tasks.md"
+
+    def read_tasks(self):
+        """Take over the worker's task list when its file changed. A file that's gone or unreadable changes nothing, so a
+        list, once written, stays with the run."""
+        try:
+            found = os.lstat(self.tasks_path)
+            mark = [found.st_mtime_ns, found.st_size]
+            if mark == getattr(self, "_tasks_read", None) or not stat.S_ISREG(found.st_mode):
+                return
+            with open(self.tasks_path, errors="replace") as f:
+                got = tasks_in(f.read(TASKS_BYTES))
+            self._tasks_read = mark
+        except OSError:
+            return
+        old = self.state.get("tasks") or {}
+        if got["list"]:
+            self.state["tasks"] = dict(got, title=got["title"] or old.get("title", ""))
+
+    def keep_tasks(self):
+        """Before a worker starts: if the file is gone but the list is known, put it back."""
+        if self.state.get("tasks") and not self.tasks_path.exists():
+            self.tasks_path.write_text(tasks_text(self.state["tasks"]) + "\n")
+
+    def add_pictures(self, loaded):
+        """Copy pictures (from pictures.load) into the run's folder, where every model that works on it finds them."""
+        have = self.state.setdefault("pictures", [])
+        for name, data in loaded:
+            if not self.picture(name).exists():
+                pictures.private_folder(self.dir / "pictures")
+                pictures.save(self.picture(name), data)
+            if name not in have:
+                have.append(name)
+
+    def picture(self, name):
+        return self.dir / "pictures" / name
+
     # Grok's sandbox lets it write only in the project and the temp folders, so its note lives in a private
     # temp folder while it works. Baton copies it here as it changes, so a crash never loses it.
     def note_for(self, tool):
@@ -138,6 +182,10 @@ class Run:
             self.state["grok_note_dir"] = f"/tmp/baton-note-{secrets.token_hex(8)}"  # made when Grok starts
         return Path(self.state["grok_note_dir"], "note.md")
 
+    def tasks_for(self, tool):
+        """Where this tool should write its task list: next to the note."""
+        return self.note_for(tool).with_name("tasks.md")
+
     def lend_note(self):
         """Before Grok starts: the same folder every time, because a resumed session remembers its path."""
         folder = self.note_for("grok").parent
@@ -147,20 +195,23 @@ class Run:
             found = os.lstat(folder)
             if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.getuid():
                 raise tools.ToolMissing(f"{folder} isn't baton's own folder any more, so Grok can't write its note there")
-        if self.note_path.exists():
-            shutil.copy2(self.note_path, folder / "note.md")
+        for ours in (self.note_path, self.tasks_path):
+            if ours.exists():
+                shutil.copy2(ours, folder / ours.name)
 
     def collect_note(self, done=False):
-        """Copy Grok's note back if it's newer; with done, remove the temp folder."""
-        theirs = self.note_for("grok")
-        try:
-            found = os.lstat(theirs)
-            if stat.S_ISREG(found.st_mode) and (not self.note_path.exists() or found.st_mtime > self.note_path.stat().st_mtime):
-                shutil.copy2(theirs, self.note_path)
-        except OSError:
-            pass  # not written yet
+        """Copy Grok's note and task list back if they're newer; with done, remove the temp folder."""
+        folder = self.note_for("grok").parent
+        for ours in (self.note_path, self.tasks_path):
+            theirs = folder / ours.name
+            try:
+                found = os.lstat(theirs)
+                if stat.S_ISREG(found.st_mode) and (not ours.exists() or found.st_mtime > ours.stat().st_mtime):
+                    shutil.copy2(theirs, ours)
+            except OSError:
+                pass  # not written yet
         if done:
-            shutil.rmtree(theirs.parent, ignore_errors=True)
+            shutil.rmtree(folder, ignore_errors=True)
 
     def log_event(self, attempt, line):
         with open(self.dir / "events.jsonl", "a") as f:
@@ -173,11 +224,13 @@ class Run:
         tmp.replace(self.dir / "state.json")
 
     def save(self):
+        self.read_tasks()
         self.state["updated"] = now()
         self.write_state()
         (self.dir / "handoff.md").write_text(self.handoff())
-        if self.note_path.exists():
-            _chmod(self.note_path, 0o600)  # the worker writes it with its own umask
+        for theirs in (self.note_path, self.tasks_path):
+            if theirs.exists():
+                _chmod(theirs, 0o600)  # the worker writes it with its own umask
 
     # Things gathered from every attempt's own events.
     def files_touched(self):
@@ -203,8 +256,10 @@ class Run:
         sessions = ", ".join(f"{k}: {v}" for k, v in s["sessions"].items()) or "none yet"
         lines = [f"# Handoff for baton run {s['id']}", "",
                  f"Task: {s['task']}", f"Route: {s['route']} ({s['reason']})",
-                 f"Status: {s['status']}", f"Sessions: {sessions}", "",
-                 "## Files touched (from the workers' own events)"]
+                 f"Status: {s['status']}", f"Sessions: {sessions}", ""]
+        if s.get("pictures"):
+            lines += ["## Pictures that came with the task", *(f"- {self.picture(name)}" for name in s["pictures"]), ""]
+        lines += ["## Files touched (from the workers' own events)"]
         lines += [f"- {f}" for f in self.files_touched()] or ["- none yet"]
         lines += ["", "## Test runs, oldest first"]
         lines += [f"- `{t['command']}` → {'NOT RUN (the sandbox stopped it)' if t.get('blocked') else 'FAILED' if t['failed'] else 'passed'}"
@@ -236,8 +291,34 @@ class Run:
                           "doesn't describe those changes: " + ", ".join(later)]
         else:
             lines += ["", "## The worker's own note", "(the worker hadn't written one; rely on the sections above)"]
+        if self.state.get("tasks"):
+            lines += ["", "## The task list so far (keep its title and tasks)", tasks_text(self.state["tasks"])]
         lines.append("")
         return "\n".join(lines)
+
+
+def tasks_in(text):
+    """{'title', 'list': [{'text', 'is': 'done', 'failed' or 'open', 'why'}]} from a worker's task file. It's only ever text."""
+    title, out = "", []
+    for line in text.replace("\0", "").splitlines():
+        m = re.match(r"\s*#*\s*TITLE:\s*(.*\S)", line, re.I)
+        if m and not title:
+            title = m.group(1).strip("*_` ")[:120]
+            continue
+        m = TASK.match(line)
+        if not m or len(out) >= TASKS_MOST:
+            continue
+        how, words, why = {"x": "done", "X": "done", "✓": "done", "!": "failed", "✕": "failed", "✗": "failed"}.get(m.group(1), "open"), m.group(2), ""
+        if how == "failed":
+            words, _, why = re.sub(r"\s+(?:--|\u2014|\u2013)\s+|:\s+", "\0", words, count=1).partition("\0")
+        out.append({"text": words[:200], "is": how, **({"why": why[:200]} if why else {})})
+    return {"title": title, "list": out}
+
+
+def tasks_text(tasks):
+    marks = {"done": "x", "failed": "!"}
+    return "\n".join([f"TITLE: {tasks['title']}"] * bool(tasks["title"]) +
+                     [f"- [{marks.get(t['is'], ' ')}] {t['text']}" + (f" -- {t['why']}" if t.get("why") else "") for t in tasks["list"]])
 
 
 def clock(t):

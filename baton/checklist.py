@@ -1,0 +1,169 @@
+"""The checklist on top of a chat, for work that takes several jobs.
+
+The chat model writes its parts and says which part a job is for. It can add parts and rename them, and that's all: what
+became of a part is read from its jobs, by baton, and only the person can tick, untick or remove one. It's saved in the chat:
+{"n": which list this is, "title", "last": the last number given out, "removed": [names],
+ "parts": [{"id": "p1", "name", "jobs": [{"id", "at"}], "set": what the person made of it, "done" or "open", or None}]}
+"""
+import json
+import re
+
+BLOCK = re.compile(r"^[ \t]*```[ \t]*baton-parts[ \t]*\n(.*?)^[ \t]*```[ \t]*$\n?", re.M | re.S)
+MOST, NAME, TITLE = 20, 120, 80
+FAILED = ("unfinished", "stopped")
+
+
+def wanted(text):
+    """(the answer without its lists, [{'title', 'parts': [{'id', 'name'}]}], [what's wrong with the others])."""
+    good, wrong = [], []
+    for block in BLOCK.findall(text):
+        try:
+            ask = json.loads(block, strict=False)
+        except ValueError:
+            wrong.append("it isn't valid JSON")
+            continue
+        parts = ask.get("parts") if isinstance(ask, dict) and not set(ask) - {"title", "parts"} else None
+        if not isinstance(parts, list) or not parts or not isinstance(ask.get("title", ""), str):
+            wrong.append("only a title and a list of parts can be given")
+        elif not all(isinstance(p, dict) and not set(p) - {"id", "name"} and isinstance(p.get("id", ""), str) and isinstance(p.get("name"), str) and plain(p["name"]) for p in parts):
+            wrong.append("each part needs a name, and can have the id it already has")
+        else:
+            good.append({"title": plain(ask.get("title", ""), TITLE), "parts": [{"id": p.get("id", ""), "name": plain(p["name"])} for p in parts]})
+    return BLOCK.sub("", text), good, wrong
+
+
+def plain(name, most=NAME):
+    """A name as one short line, without a number of its own: baton numbers the parts."""
+    return re.sub(r"\APart \d+\s*[:.–—-]\s*", "", " ".join(name.replace("\0", "").split()), flags=re.I)[:most].strip()
+
+
+def change(chat, ask, seen):
+    """Add and rename what the chat asked for. Returns what couldn't be done, or ""."""
+    plan = chat.get("parts")
+    known = {p["id"] for p in plan["parts"]} if plan else set()
+    fresh = not any(p["id"] in known for p in ask["parts"])
+    if plan and fresh and ask["title"] and ask["title"] != plan["title"] and all(p["state"] == "done" for p in shown(chat, seen)["parts"]):
+        plan, known = None, set()  # that work is over, and this is about something else
+    if not plan:
+        if len(ask["parts"]) < 2:
+            return ""  # one job needs no checklist
+        chat["parts"] = plan = {"n": chat.get("lists", 0) + 1, "title": ask["title"] or "This work", "last": 0, "removed": [], "parts": []}
+        chat["lists"] = plan["n"]
+    plan["title"] = ask["title"] or plan["title"]
+    full = False
+    for p in ask["parts"]:
+        old = next((x for x in plan["parts"] if x["id"] == p["id"]), None) or next((x for x in plan["parts"] if same(x["name"], p["name"])), None)
+        if old:
+            old["name"] = p["name"]
+        elif len(plan["parts"]) >= MOST:
+            full = True
+        elif not p["id"] or fresh:  # an id that is gone was a part the person removed
+            plan["last"] += 1
+            plan["parts"].append({"id": f"p{plan['last']}", "name": p["name"], "jobs": [], "set": None})
+    return f"a checklist can have at most {MOST} parts" if full else ""
+
+
+def same(a, b):
+    return a.casefold() == b.casefold()
+
+
+def named(chat, words):
+    """The part a job request means, by its id or its name, as the key that is kept with the job. None when there's none like it."""
+    plan = chat.get("parts") or {"parts": []}
+    part = next((p for p in plan["parts"] if p["id"] == words.strip()), None) or next((p for p in plan["parts"] if same(p["name"], plain(words))), None)
+    return part and f"{plan['n']}/{part['id']}"
+
+
+def of(chat, key):
+    plan = chat.get("parts")
+    return next((p for p in plan["parts"] if f"{plan['n']}/{p['id']}" == key), None) if plan and key else None
+
+
+def started(chat, key, job, at):
+    """A job for a part began, so its state is the job's again, whatever the person made of it before."""
+    part = of(chat, key)
+    if part:
+        part["jobs"].append({"id": job, "at": at})
+        part["set"] = None
+
+
+def picked_up(chat, job):
+    for part in (chat.get("parts") or {"parts": []})["parts"]:
+        if any(j["id"] == job for j in part["jobs"]):
+            part["set"] = None
+
+
+def press(chat, key, what):
+    """The person ticks, unticks or removes a part. Returns whether it was there."""
+    part = of(chat, key)
+    if not part or what not in ("tick", "untick", "remove"):
+        return False
+    if what == "remove":
+        chat["parts"]["parts"].remove(part)
+        chat["parts"]["removed"].append(part["name"])
+        if not chat["parts"]["parts"]:
+            del chat["parts"]
+    else:
+        part["set"] = "done" if what == "tick" else "open"
+    return True
+
+
+def shown(chat, seen):
+    """The list as the page shows it, or None. Every state comes from the jobs, unless the person set it."""
+    plan = chat.get("parts")
+    if not plan:
+        return None
+    runs = {r.id: r for r in seen.runs()}
+    return {"title": plan["title"], "parts": [dict(one(p, chat, runs, seen), key=f"{plan['n']}/{p['id']}", id=p["id"], name=p["name"]) for p in plan["parts"]]}
+
+
+def one(part, chat, runs, seen):
+    jobs = [look(j, chat, runs, seen) for j in part["jobs"]]
+    # A job that began after another had ended is another try at it. Jobs that ran side by side all count.
+    now = [j for i, j in enumerate(jobs) if not any(later["at"] >= j["ended"] for later in jobs[i + 1:])]
+    first = next((j for state in ("waiting", "failed", "working", "open", "done") for j in reversed(now) if j["state"] == state), None)
+    out = {"state": first["state"], "note": first["note"]} if first else {"state": "open", "note": ""}
+    cards = [j["card"] for j in jobs if j["card"]]
+    counted = [c["totals"] for c in cards if "added" in c["totals"]]
+    out.update(job=next((j["id"] for j in ([first] if first else []) + now[::-1] if j["card"]), None), files=len({f["path"] for c in cards for f in c["files"]}))
+    if counted:
+        out.update(added=sum(t["added"] for t in counted), removed=sum(t["removed"] for t in counted))
+    if part["set"]:
+        out.update(state=part["set"], note="ticked by you" if part["set"] == "done" else "unticked by you")
+    return out
+
+
+def look(job, chat, runs, seen):
+    """What became of one job: {'state', 'note', 'card', 'ended', 'at', 'id'}."""
+    never = {"id": job["id"], "at": job["at"], "card": None, "ended": job["at"]}
+    if job["id"] not in runs:
+        m = next((m for m in chat["messages"] if m.get("job") == job["id"]), {"kind": ""})
+        if m["kind"] == "job" and m.get("starting"):
+            return dict(never, state="working", note="starting", ended=float("inf"))
+        if m["kind"] in ("refused", "failed"):
+            return dict(never, state="failed", note="refused" if m["kind"] == "refused" else "couldn't start")
+        return dict(never, state="open", note="not started")  # held back, stopped before it began, or its folder is gone
+    c = seen.card(runs[job["id"]])
+    tests, tasks = c["tests"], c["tasks"]
+    base = {"id": job["id"], "at": job["at"], "card": c, "ended": float("inf") if c["ended"] is None else c["ended"]}
+    if c["state"] == "working":
+        done = sum(t["is"] == "done" for t in tasks)
+        return dict(base, state="working", note="working" + (f", {done} of {len(tasks)} tasks" if tasks else ""))
+    if c["state"] == "waiting":
+        return dict(base, state="waiting", note="waiting for you")
+    if c["state"] in FAILED:
+        n = tests["count"]
+        note = ("1 test failed" if n == 1 else f"{n} tests failed" if n else "tests failed") if tests["state"] == "failed" else "not finished" if c["state"] == "unfinished" else "stopped"
+        return dict(base, state="failed", note=note)
+    return dict(base, state="done", note="check a test" if c["state"] == "check" else "")
+
+
+def told(chat, seen):
+    """The list for the chat model, with every message: another model may have written it, and only baton knows how it stands."""
+    plan = shown(chat, seen)
+    if not plan:
+        return ""
+    words = {"done": "done", "failed": "failed", "working": "working", "waiting": "waiting", "open": "not started"}
+    rows = [f"{p['id']}: {p['name']} [{words[p['state']]}{': ' + p['note'].replace('by you', 'by the person') if p['note'] else ''}]" for p in plan["parts"]]
+    gone = chat["parts"]["removed"]
+    return "\n".join([f"The checklist now, kept by baton: {plan['title']}", *rows] + ([f"Removed by the person, so don't add them again: {'; '.join(gone)}"] if gone else []))

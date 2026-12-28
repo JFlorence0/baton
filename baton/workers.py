@@ -2,6 +2,7 @@
 
 Outcomes: done, not_finished, checks_failed, needs_decision, limit, error, interrupted, and for Grok also
 too_many_requests (asked too often, which passes; never a used-up plan) and refused_command (which ends its turn).
+With pictures there is one more: cant_see, when the worker couldn't look at them all.
 """
 import glob
 import json
@@ -11,8 +12,9 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import jobs, limits, runs, tools
+from . import jobs, limits, runs, testruns, tools
 
+CANT_SEE = re.compile(r"^[\s*_`]*CANT_SEE_PICTURES\b[\s*_`:]*(.*)$", re.M)
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 GROK_EDITS = {"search_replace", "write"}
 REFUSED = re.compile(r"^permission required: (.*?) was not run\b[^\n]*", re.M | re.S)
@@ -23,22 +25,28 @@ BLOCKED = re.compile(r"operation not permitted|sandbox|read-only file system|per
                      r"could not resolve host|network is unreachable", re.I)
 
 
-def attempt(run, key, plan, prompt, session, cfg, turn=None):
+def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None):
+    """shown is the names of the run's pictures to give it now. live counts what changed meanwhile (changes.Live)."""
     project = Path(run.state["project"])
     att = {"n": len(run.state["attempts"]) + 1, "plan": key, "tool": plan["tool"], "model": plan["model"],
            "effort": plan["effort"], "model_id": None, "started": runs.now(), "session": session,
            "tokens": {"input": 0, "output": 0, "cached": 0}, "files": [], "tests": [], "messages": [], "said_at": [],
            "errors": [], "blocked": [], "actions": [], "not_run": [], "outcome": None, "detail": ""}
+    if shown:
+        att["pictures"] = list(shown)
     run.state["attempts"].append(att)
     run.save()
     grok = plan["tool"] == "grok"
+    run.keep_tasks()
     events = {"claude": ClaudeEvents, "codex": CodexEvents, "grok": GrokEvents}[plan["tool"]](att, project, run.dir, cfg)
     if grok:
         run.lend_note()
         events.note_dir = os.path.realpath(run.note_for("grok").parent)
+        events.unseen = {os.path.realpath(run.picture(name)): name for name in shown}
     (run.dir / f"attempt-{att['n']}.prompt.txt").write_text(prompt)
     stderr_path = run.dir / f"attempt-{att['n']}.stderr"
-    cmd = tools.worker_command(plan, project, run.dir, cfg, session)
+    files = [run.picture(name) for name in shown]
+    cmd, given = tools.worker_command(plan, project, run.dir, cfg, session, files), tools.stdin_for(plan, prompt, files)
     with open(stderr_path, "w") as stderr:
         proc = subprocess.Popen(cmd, cwd=project, env=tools.clean_env(plan["tool"]), stdin=subprocess.PIPE, umask=tools.USER_UMASK,
                                 stdout=subprocess.PIPE, stderr=stderr, text=True)
@@ -46,7 +54,7 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None):
         if turn and grok:
             turn.worker(proc.pid)
         try:
-            proc.stdin.write(prompt)
+            proc.stdin.write(given)
             proc.stdin.close()
         except BrokenPipeError:
             pass  # it stopped before reading the task; its error output says why
@@ -60,13 +68,16 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None):
                     continue
                 if not isinstance(event, dict):
                     continue
+                before = len(att["actions"])
                 events.feed(event)
+                if live and any("edit" in x for x in att["actions"][before:]):
+                    live.changed.set()
                 att["said_at"] += [time.time()] * (len(att["messages"]) - len(att["said_at"]))
                 if events.session:
                     run.state["sessions"][key] = att["session"] = events.session
                 if grok:
                     run.collect_note()
-                    if "not_on_plan" in att and proc.poll() is None:
+                    if ("not_on_plan" in att or "blind" in att) and proc.poll() is None:
                         proc.terminate()
                 run.save()
             code = proc.wait()
@@ -84,6 +95,8 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None):
     if grok:
         run.collect_note(done=True)
     judge(att, code, stderr_path.read_text(), cfg)
+    if run.state.get("pictures"):
+        look_at_sight(att, events.unseen)
     att["ended"] = runs.now()
     run.save()
     return att
@@ -94,6 +107,9 @@ def judge(att, exit_code, stderr, cfg):
     if att["tool"] == "grok" and stopped_early(att, exit_code, stderr):
         return
     final = att["messages"][-1] if att["messages"] else ""
+    said = SUMMARY.findall(final)
+    if said:
+        att["summary"] = said[-1][:400]
     error_text = "\n".join(att["errors"] + [stderr])
     # Tests the worker couldn't run here: never counted as passed, always listed for the user.
     said = [re.sub(r"^`(.*)`$", r"\1", v) for v in closing_lines(final, "NOT_RUN")]
@@ -115,6 +131,17 @@ def judge(att, exit_code, stderr, cfg):
     gave_up = re.findall(r"^[\s*_`]*RESULT:[\s*_`]*(finished|not[ _]finished)\b[\s*_`]*[:.,-]?[ \t]*(.*)$", final, re.M | re.I)
     if att["outcome"] == "done" and gave_up and gave_up[-1][0].lower() != "finished":
         att["outcome"], att["detail"] = "not_finished", gave_up[-1][1].strip()[:300] or "it didn't say why"
+
+
+def look_at_sight(att, unseen):
+    """A worker that didn't see the pictures hasn't done, asked or failed anything that counts."""
+    if "blind" in att:  # baton stopped it
+        att["outcome"], att["detail"] = "cant_see", att["blind"]
+    elif att["outcome"] in ("done", "needs_decision", "not_finished", "checks_failed"):
+        said = CANT_SEE.search(att["messages"][-1] if att["messages"] else "")
+        if said or unseen:
+            att["outcome"] = "cant_see"
+            att["detail"] = f"it said it can't see them ({said.group(1).strip()[:200] or 'not which'})" if said else f"it never opened {', '.join(unseen.values())}"
 
 
 def stopped_early(att, exit_code, stderr):
@@ -169,12 +196,14 @@ def checks(att, final):
     return "checks_failed", f"last test run failed: {last['command']}"
 
 
-BOOKKEEPING = re.compile(r"^[ \t]*(RESULT|CHECKS|ALREADY_FAILING|RUN_YOURSELF|NOT_RUN):.*$\n?", re.M)
+SUMMARY = re.compile(r"^[ \t*_`]*SUMMARY:[ \t*_]*(\S.*?)[ \t*_]*$", re.M)
+BOOKKEEPING = re.compile(r"^[ \t]*(RESULT|CHECKS|ALREADY_FAILING|RUN_YOURSELF|NOT_RUN):.*$\n?|^[ \t*_`]*SUMMARY:.*$\n?", re.M)
 
 
 def answer_text(text):
     """The worker's final answer for a person: without the closing lines baton reads and reports itself."""
-    return re.sub(r"\n{3,}", "\n\n", BOOKKEEPING.sub("", text or "")).strip()
+    said = re.sub(r"\n{3,}", "\n\n", BOOKKEEPING.sub("", text or "")).strip()
+    return said or "\n".join(SUMMARY.findall(text or "")[-1:])  # when that one sentence is all it wrote
 
 
 def closing_lines(text, label):
@@ -185,11 +214,27 @@ def closing_lines(text, label):
 class Events:
     """Turns one tool's events into the same few facts: session, files, tests, messages, tokens, errors."""
     sandboxed = False  # Codex runs commands in a sandbox; Claude's commands are gated by permissions instead
+    unseen = {}  # pictures Grok still has to open: file -> name. Claude and Codex are handed theirs
 
     def __init__(self, att, project, run_dir, cfg):
         self.att, self.project, self.run_dir, self.session = att, project, str(run_dir), None
         self.test_pattern = re.compile(cfg["test_command_pattern"], re.I)
         self.expected = cfg.get("expected_claude_models", {})
+
+    def doing(self, name, args):
+        """What the worker has just begun, for "Working". Whatever comes back from it puts an end to it."""
+        args = args if isinstance(args, dict) else {}
+        path = args.get("file_path") or args.get("notebook_path") or args.get("target_file") or args.get("path")
+        if args.get("command"):
+            what = "Running " + " ".join(HEREDOC.sub("", runs.plain(str(args["command"]))).split())[:160]
+        elif path:
+            path = os.path.relpath(path, self.project) if os.path.isabs(str(path)) else str(path)
+            if path.startswith(".."):
+                return  # its note or its task list
+            what = ("Editing " if name in EDIT_TOOLS | GROK_EDITS else "Reading ") + path[:160]
+        else:
+            what = "Searching the project" if name in ("Grep", "Glob", "grep", "list_dir") else ""
+        self.att["now"] = what
 
     def touched(self, path):
         if path.startswith(self.run_dir):  # baton's own files, like the handoff note
@@ -203,14 +248,17 @@ class Events:
         # Text inside heredocs is data (often the handoff note), not commands.
         visible = HEREDOC.sub("", runs.plain(command))
         checks_only = SHELL_TEST.sub(" ", visible)  # `test -e file` is a shell check, not a test run
-        for path in shell_writes(visible):  # files changed by the shell leave no edit event
-            self.touched(path if os.path.isabs(path) else os.path.join(self.project, path))
+        at = re.match(r"\s*cd\s+(['\"]?)([^\s'\";&|]+)\1\s*(?:&&|;|\n)", visible)  # paths after it start there
+        at = os.path.join(self.project, os.path.expanduser(at.group(2)) if at else "")
+        wrote = [p for p in shell_writes(visible) if not os.path.isdir(os.path.join(at, p))]
+        for path in dict.fromkeys(os.path.normpath(os.path.join(at, p)) for p in wrote + moved(visible, at)):  # files changed by the shell leave no edit event
+            self.touched(path)
         blocked = bool(failed and BLOCKED.search(output or ""))
         is_test = bool(self.test_pattern.search(checks_only))
         self.att["actions"].append({"t": time.time(), "ran": visible.strip()[:160], "failed": bool(failed), "test": is_test})
         if is_test:
             test = {"command": command[:500], "failed": bool(failed),
-                    "before_edits": not self.att["files"], "output_tail": (output or "")[-800:]}
+                    "before_edits": not self.att["files"], "output_tail": (output or "")[-800:], "found": testruns.read(output)}
             if blocked and self.sandboxed:
                 test["blocked"] = True  # listed as not run, never as passed or failed
             self.att["tests"].append(test)
@@ -241,7 +289,9 @@ class ClaudeEvents(Events):
                     (self.att["errors"] if e.get("error") else self.att["messages"]).append(part["text"])
                 elif part.get("type") == "tool_use":
                     self.pending[part.get("id")] = (part.get("name"), part.get("input") or {})
+                    self.doing(*self.pending[part.get("id")])
         elif kind == "user":
+            self.att["now"] = ""
             content = e.get("message", {}).get("content", [])
             for part in content if isinstance(content, list) else []:
                 if part.get("type") != "tool_result":
@@ -288,6 +338,7 @@ class GrokEvents(ClaudeEvents):
         if "not_on_plan" in self.att:
             self.att["errors"] += [str(x) for x in e.get("errors") or []]
         elif kind == "user":
+            self.att["now"] = ""
             content = e.get("message", {}).get("content", [])
             for part in content if isinstance(content, list) else []:
                 if part.get("type") == "tool_result":
@@ -307,8 +358,18 @@ class GrokEvents(ClaudeEvents):
                 self.att["errors"] += [str(x) for x in e.get("errors") or [e.get("subtype") or "error"]]
         else:
             super().feed(e)
+            if kind == "assistant" and self.unseen:
+                for part in e.get("message", {}).get("content", []):
+                    path = os.path.realpath(str((part.get("input") or {}).get("file_path") or "?"))
+                    if part.get("name") in GROK_EDITS and not (self.note_dir and path.startswith(self.note_dir)):
+                        self.att["blind"] = f"it began editing before it had opened {', '.join(self.unseen.values())}"
 
     def used(self, name, args, part):
+        if name == "read_file" and isinstance(part.get("content"), list) and any(c.get("type") == "image" for c in part["content"] if isinstance(c, dict)):
+            seen = self.unseen.pop(os.path.realpath(os.path.join(self.project, str(args.get("target_file") or ""))), None)
+            if seen:  # the picture itself was in the answer, so the model really had it in front of it
+                self.att.setdefault("pictures_seen", []).append(seen)
+            return
         text = as_text(part.get("content"))
         try:
             data = json.loads(text)
@@ -342,7 +403,13 @@ class CodexEvents(Events):
         kind = e.get("type")
         if kind == "thread.started":
             self.session = e.get("thread_id")
+        elif kind == "item.started":
+            item = e.get("item") or {}
+            if item.get("type") == "command_execution":
+                cmd = item.get("command")
+                self.doing("shell", {"command": " ".join(cmd) if isinstance(cmd, list) else cmd})
         elif kind == "item.completed":
+            self.att["now"] = ""
             item = e.get("item") or {}
             sort = item.get("type") or item.get("item_type")
             if sort == "agent_message" and item.get("text", "").strip():
@@ -386,6 +453,24 @@ def shell_writes(command):
     bare = QUOTED.sub(lambda m: m.group(0) if (m.group(1) or "").startswith(">") else (m.group(1) or "") + "''", command)
     found = [m.group(1) for i, pattern in enumerate(WRITES) for m in pattern.finditer(command if i else bare)]
     return [f for f in found if not f.startswith(("/dev/", "&", "-"))]
+
+
+def moved(command, at):
+    """Files that `rm`, `mv` and `cp` took away or put down, from the folder `at`: every name, also into a folder."""
+    out = []
+    for words in testruns.parts(command):
+        words = words[1:] if words[0] == "git" else words
+        if not words or words[0] not in ("rm", "mv", "cp"):
+            continue
+        names = [w for w in words[1:] if not re.search(r"^-|[*?\[<>$`]", w)]
+        if words[0] == "rm":
+            out += names
+        elif len(names) > 1:
+            *sources, to = names
+            into = [os.path.join(to, os.path.basename(s.rstrip("/"))) for s in sources]
+            out += sources if words[0] == "mv" else []
+            out += [p if os.path.lexists(os.path.join(at, p)) else to for p in into]
+    return out
 
 
 def as_text(content):

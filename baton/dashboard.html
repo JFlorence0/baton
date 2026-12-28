@@ -17,6 +17,7 @@
   --used-green: #4cd06a; --used-orange: #e26a0a; --used-red: #9f1d1d;
   --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
   --other: #a8a8a8;
+  --accent: #4F6D8A; --accent-faint: #c3cfda; --chosen: #e6ecf1;  /* what's selected, links and what's live, as in app.html */
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -28,6 +29,7 @@
     --used-green: #32b57d; --used-orange: #e16c10; --used-red: #a43144;
     --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
     --other: #5c5c5c;
+    --accent: #6E8CA8; --accent-faint: #2f3e4c; --chosen: #26313b;
   }
 }
 * { box-sizing: border-box; }
@@ -47,8 +49,8 @@ section { margin-top: 28px; }
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface); }
 .seg button { font: inherit; font-size: 13px; color: var(--ink-2); background: none; border: 0; padding: 5px 12px; cursor: pointer; }
 .seg button + button { border-left: 1px solid var(--border); }
-.seg button[aria-pressed="true"] { color: var(--ink); font-weight: 600; background: var(--track); }
-.seg button:focus-visible, .row:focus-visible { outline: 2px solid var(--s1); outline-offset: -2px; }
+.seg button[aria-pressed="true"] { color: var(--ink); font-weight: 600; background: var(--chosen); box-shadow: inset 0 -2px var(--accent); }
+.seg button:focus-visible, .row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .plans { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .plans.three { grid-template-columns: 1fr 1fr 1fr; }
@@ -90,6 +92,17 @@ tr:last-child td { border-bottom: 0; }
 .ok { color: var(--good-text); }
 .wait { color: var(--warning-text); }
 .dim { color: var(--ink-2); }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; animation: 2s ease-in-out infinite; }
+.dot.live { background: var(--accent); animation-name: live; } .dot.asks { background: var(--warning); animation-name: asks; }
+@keyframes live { 50% { background: var(--accent-faint); } }
+@keyframes asks { 50% { background: rgba(251,179,21,.3); } }
+@keyframes appear { from { opacity: 0; } }
+main { animation: appear .25s ease-out; }
+button, .row td { transition: background-color .15s, color .15s; }
+.fold { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .24s ease-out, opacity .24s ease-out; }
+.fold.open { grid-template-rows: 1fr; opacity: 1; }
+.fold > div { overflow: hidden; min-height: 0; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 .lines { margin: 10px 0 0; padding: 0; list-style: none; font-size: 12.5px; color: var(--ink-2); }
 .lines li + li { margin-top: 4px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
@@ -98,7 +111,8 @@ tr:last-child td { border-bottom: 0; }
 .row:hover td { background: var(--track); }
 .row[aria-expanded="true"] td { background: var(--track); border-bottom-color: transparent; }
 .task { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.detail td { background: var(--track); padding: 4px 12px 16px; }
+.detail td { background: var(--track); padding: 0 12px; }
+.detail .fold > div::after { content: ""; display: block; height: 16px; }
 .detail h4 { margin: 10px 0 6px; font-size: 12.5px; color: var(--ink-2); font-weight: 600; }
 .detail pre { margin: 0; white-space: pre-wrap; word-break: break-word; background: var(--surface); border: 1px solid var(--border);
   border-radius: 8px; padding: 10px 12px; max-height: 420px; overflow: auto; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -110,7 +124,7 @@ tr:last-child td { border-bottom: 0; }
 .attention ul { list-style: none; margin: 8px 0 0; padding: 0; }
 .attention li { display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 6px 0; border-top: 1px solid var(--border); }
 .attention li:first-child { border-top: 0; }
-.attention a { color: var(--ink); font-weight: 600; }
+.attention a { color: var(--accent); font-weight: 600; }
 .attention .when { color: var(--ink-2); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 
 @media (max-width: 680px) {
@@ -447,7 +461,7 @@ tr:last-child td { border-bottom: 0; }
     [["runs", total.runs, ""], ["handoffs", total.handoffs, ""], ["moves up", total.moves, ""], ["started on the backup by balancing", total.shifted, ""],
      ["failures", total.failed, total.failed ? "bad" : ""], ["waiting for you", total.waiting, total.waiting ? "wait" : ""],
      ["usage checks", checks.length, ""]].forEach(function (x) {
-      stats.appendChild(h("div", { class: "stat" }, h("div", { class: "v " + x[2], text: (x[2] === "bad" ? "✕ " : x[2] === "wait" ? "● " : "") + x[1] }), h("div", { class: "k", text: x[0] })));
+      stats.appendChild(h("div", { class: "stat" }, h("div", { class: "v " + x[2] }, x[2] === "wait" ? dot("asks") : null, (x[2] === "bad" ? "✕ " : "") + x[1]), h("div", { class: "k", text: x[0] })));
     });
     box.appendChild(stats);
     var card = h("div", { class: "card wrap" });
@@ -483,9 +497,11 @@ tr:last-child td { border-bottom: 0; }
   }
 
   // 4. Recent runs
+  function dot(kind) { return h("span", { class: "dot " + kind, "aria-hidden": "true" }); }
   function result(r) {
     if (r.status === "done") return h("span", { class: "ok", text: "✓ done" });
-    if (r.status === "needs_decision") return h("span", { class: "wait", text: "● waiting for you" });
+    if (r.status === "needs_decision") return h("span", { class: "wait" }, dot("asks"), "waiting for you");
+    if (r.status === "running") return h("span", {}, dot("live"), "running");
     if (FAILED[r.status]) return h("span", { class: "bad", text: "✕ " + FAILED[r.status] });
     return h("span", { class: "dim", text: r.status });
   }
@@ -513,13 +529,16 @@ tr:last-child td { border-bottom: 0; }
         h("td", { "data-label": "model", text: models.join(" → ") || "none" }),
         h("td", { "data-label": "tests" }, tests(r)),
         h("td", { "data-label": "" }, result(r), r.dismissed ? h("span", { class: "dim", text: " · dismissed" }) : null));
-      var detail = h("tr", { class: "detail" }, h("td", { colspan: String(cols.length) },
+      var detail = h("tr", { class: "detail" }, h("td", { colspan: String(cols.length) }, h("div", { class: "fold" + (state.open[r.id] ? " open" : "") }, h("div", {},
         h("h4", { text: "Final answer" }), r.answer ? h("div", { class: "answer", text: r.answer }) : h("div", { class: "dim", text: "none" }),
-        h("h4", { text: "Proof (baton show " + r.id + ")" }), h("pre", { text: r.proof })));
+        h("h4", { text: "Proof (baton show " + r.id + ")" }), h("pre", { text: r.proof })))));
       detail.hidden = !state.open[r.id];
       function toggle() {
         state.open[r.id] = !state.open[r.id];
-        detail.hidden = !state.open[r.id];
+        var fold = detail.querySelector(".fold");
+        if (state.open[r.id]) { detail.hidden = false; fold.getBoundingClientRect(); }  // on the page first, so it can open from nothing
+        fold.classList.toggle("open", state.open[r.id]);
+        setTimeout(function () { detail.hidden = !state.open[r.id]; }, 250);
         row.setAttribute("aria-expanded", state.open[r.id] ? "true" : "false");
       }
       row.addEventListener("click", toggle);
@@ -549,7 +568,7 @@ tr:last-child td { border-bottom: 0; }
         state.open[r.id] = true;
         render();
         var row = document.getElementById("run-" + r.id);
-        if (row) { row.scrollIntoView({ block: "start" }); row.focus(); }
+        if (row) { row.scrollIntoView({ block: "start", behavior: "smooth" }); row.focus({ preventScroll: true }); }
       });
       items.appendChild(h("li", {}, result(r), link, h("span", { class: "when" },
         when(r.created) + " · " + r.route + (state.all ? " · " + base(r.project) : "") + " · ", h("span", { class: "mono", text: r.id }))));
@@ -560,6 +579,14 @@ tr:last-child td { border-bottom: 0; }
       h("div", { class: "sub", text: "Done with one? baton dismiss <run-id> takes it off this list and keeps it in the history." }), items));
   }
 
+  function change() {  // what a filter changes fades to its new numbers
+    render();
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    ["attention", "work", "routing", "runs"].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.animate([{ opacity: .15 }, { opacity: 1 }], { duration: 260, easing: "ease-out" });
+    });
+  }
   function press(groupId, attr, value) {
     Array.prototype.forEach.call(document.querySelectorAll("#" + groupId + " button"), function (b) {
       b.setAttribute("aria-pressed", b.getAttribute(attr) === String(value) ? "true" : "false");
@@ -579,9 +606,9 @@ tr:last-child td { border-bottom: 0; }
   }
   document.getElementById("built").textContent = "Built " + when(D.built_at) + " from " + D.home + ". Read-only: " +
     (window.self !== window.top ? "click the Dashboard tab again" : "rerun baton dashboard") + " for newer numbers.";
-  document.getElementById("f-days").addEventListener("click", function (e) { var v = e.target.getAttribute("data-days"); if (v) { state.days = +v; render(); } });
-  document.getElementById("f-scope").addEventListener("click", function (e) { var v = e.target.getAttribute("data-all"); if (v) { state.all = v === "1"; render(); } });
-  document.getElementById("f-metric").addEventListener("click", function (e) { var v = e.target.getAttribute("data-metric"); if (v) { state.metric = v; render(); } });
+  document.getElementById("f-days").addEventListener("click", function (e) { var v = e.target.getAttribute("data-days"); if (v) { state.days = +v; change(); } });
+  document.getElementById("f-scope").addEventListener("click", function (e) { var v = e.target.getAttribute("data-all"); if (v) { state.all = v === "1"; change(); } });
+  document.getElementById("f-metric").addEventListener("click", function (e) { var v = e.target.getAttribute("data-metric"); if (v) { state.metric = v; change(); } });
   var resizing;
   window.addEventListener("resize", function () { clearTimeout(resizing); resizing = setTimeout(render, 150); });
   render();

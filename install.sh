@@ -16,6 +16,9 @@ if [ "${1:-}" = "--remove" ]; then
             rm "$link" && echo "removed $link"
         fi
     done
+    if [ -e "$HOME/Library/LaunchAgents/com.baton.app.plist" ]; then
+        echo "Baton still starts when you log in. To stop that:  $here/bin/baton app --background off"
+    fi
     exit 0
 fi
 

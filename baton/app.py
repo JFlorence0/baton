@@ -1,55 +1,69 @@
 """`baton app`: a page on this computer to chat, start baton jobs and watch them. One server, for one person.
 
 It listens on 127.0.0.1 only. Every request must name that address as its Host, come from this page or from no
-page at all, and carry the secret made for this launch. The jobs it starts are ordinary background baton runs in
-their own sessions, so closing the page or stopping the app never stops one.
+page at all, and carry the cookie of a signed-in browser (signin.py); only the files in OPEN are given without it. The jobs it
+starts are ordinary background baton runs in their own sessions, so closing the page or stopping the app never stops one.
 """
-import fcntl
-import hmac
+import contextlib
+import errno
 import json
 import os
 import re
-import secrets
 import signal
+import subprocess
+import sys
 import threading
 import time
 import traceback
-import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import chats, config, dashboard, jobs, runs, usage, watch
+from . import background, card, chats, checklist, config, dashboard, jobs, launch, pictures, runs, signin, sounds, starter, update, usage, watch
 from .chats import No
 from .config import ConfigError
+from .pictures import NotAPicture
 
-# The same one each time, so your browser remembers the notification setting; any other if it's taken. Tests set it to 0.
+# Always the same one: the installed app, the sign-in and the notification setting belong to it. Tests set another.
 PORT = int(os.environ.get("BATON_APP_PORT") or 8377)
 BODY_MAX = 1_000_000
 PICKED_UP = 20    # seconds for a job to be going again
 GROK_EVERY = 600  # seconds between asking Grok for its plan usage, if you use Grok
+LOOK_AGAIN = float(os.environ.get("BATON_LOOK_AGAIN") or 10)  # seconds between looks at a project macOS keeps it out of, and at the size of its log
+SIGNED_IN = 400 * 86400  # seconds a browser keeps the cookie, the most Chrome allows. Each time you open the page it starts over
 PAGE = Path(__file__).with_name("app.html")
-
-
-def folder():
-    where = runs.home() / "app"
-    where.mkdir(parents=True, exist_ok=True)
-    return where
+LOGO = Path(__file__).resolve().parent.parent / "docs" / "logo"
+ICONS = {"baton-icon-192.png": 192, "baton-icon-512.png": 512, "baton-icon.png": 1024}  # for the Dock; the small ones are made from the last
+LOGO_FILES = {"baton-logo-light-slate.svg": "image/svg+xml", "baton-logo-dark-slate.svg": "image/svg+xml",
+              **dict.fromkeys(ICONS, "image/png")}
+MANIFEST = {"id": "/", "name": "Baton", "short_name": "Baton", "description": "Chat, start jobs and watch them, on this computer.",
+            "start_url": "/", "scope": "/", "display": "standalone", "background_color": "#f9f9f9", "theme_color": "#ffffff",
+            "icons": [{"src": f"/logo/{name}", "sizes": f"{n}x{n}", "type": "image/png", "purpose": "any"} for name, n in ICONS.items()]}
+# All that's given without signing in: a browser fetches these without the cookie.
+OPEN = {"/manifest.webmanifest": "application/manifest+json", **{f"/logo/{name}": kind for name, kind in LOGO_FILES.items()}}
 
 
 class App:
     """What the page can see and do. Everything except the project list is about the selected project."""
 
-    def __init__(self, started_in):
+    def __init__(self, started_in, behind=False):
         self.lock = threading.RLock()
+        self.behind = behind  # whether launchd runs it in the background
+        self.code = update.Code()
+        self.gate, self.doing, self.closing = threading.Lock(), 0, False
+        self.asked, self.passed, self.failed = False, None, (None, "")  # a restart: wanted, the code that passed its trial, and the code that didn't with why
+        self.access = {}  # project -> what keeps workers out of it, or None; only in the background
         self.watch = watch.Watch()
         self.chats = chats.Chats(self.watch)
-        self.settings_file = folder() / "settings.json"
+        self.settings_file = signin.folder() / "settings.json"
         try:
             self.settings = json.loads(self.settings_file.read_text())
         except (OSError, ValueError):
             self.settings = {}
-        self.settings = {"project": self.settings.get("project"), "added": [p for p in self.settings.get("added") or [] if isinstance(p, str)]}
+        self.settings = {"project": self.settings.get("project"), "added": [p for p in self.settings.get("added") or [] if isinstance(p, str)],
+                         "sounds": sounds.settings(self.settings.get("sounds"))}
+        self.bell = sounds.Bell(self.watch, self.chats, lambda: self.settings["sounds"])
+        self.chats.heard = self.bell.replied
         if Path(started_in, config.PROJECT_FILE).exists() and str(started_in) not in self.settings["added"]:
             self.settings["added"].append(str(started_in))
         known = self.projects(self.watch.runs())
@@ -96,41 +110,95 @@ class App:
                 runs.save_private(self.settings_file, self.settings)
         return {"path": str(path)}
 
+    # Sounds
+    def set_sounds(self, body):
+        """Only these four settings, and a sound only by its name from the list: never a path."""
+        with self.lock:
+            fresh = {k: body.get(k, old) for k, old in self.settings["sounds"].items()}
+            if not all(ok(fresh[k]) for k, ok in sounds.ALLOWED.items()):
+                raise No("That isn't one of the sound settings.")
+            self.settings["sounds"] = fresh
+            runs.save_private(self.settings_file, self.settings)
+
+    def hear(self, body):
+        """The button next to a sound: play it as it's set now, also while sounds are off."""
+        if body.get("kind") not in ("done", "needs"):
+            raise No("There's no such sound.")
+        chosen = self.settings["sounds"]
+        sounds.play(chosen[body["kind"]], chosen["volume"])
+
     # What the page shows
     def state(self, _):
         every, mine = self.watch.runs(), self.chats.jobs()
-        here, needs = {}, {}
+        here, needs, going = {}, {}, {}
         for r in every:
             status = watch.status_of(r)
             if r.state["project"] == self.project:
-                here[r.id] = watch.brief(r, status)
+                here[r.id] = self.watch.brief(r, status)
             if watch.needs_you(r, status):
                 needs[r.state["project"]] = needs.get(r.state["project"], 0) + 1
-        problem = None
+            if status == "running":
+                going[r.state["project"]] = going.get(r.state["project"], 0) + 1
+        problem, routes = None, []
         if self.project:
             try:
-                self.watch.config(self.project)
+                routes = list(self.watch.config(self.project)["routes"])
             except ConfigError as e:
                 problem = f"This project's settings have a mistake, so nothing can start: {e}"
         plans, thresholds = self.watch.plans(self.project or "")
         others = [j for j in reversed(here.values()) if j["id"] not in mine]
         shown = [j for i, j in enumerate(others) if i < watch.OTHERS_SHOWN or j["status"] == "running" or (j["status"] in watch.NEEDS_YOU and not j["dismissed"])]
-        return {"project": self.project, "problem": problem, "plans": plans, "thresholds": thresholds,
+        return {"code": self.code.running, "update": self.news_of_update(every), "login": self.login(), "blocked": self.access.get(self.project),
+                "project": self.project, "problem": problem, "plans": plans, "thresholds": thresholds, "routes": routes,
+                "news": self.bell.news, "chime": self.bell.chime,
+                "sounds": dict(self.settings["sounds"], names=sounds.NAMES, by="server" if sounds.player() else "page"),
                 "chats": self.chats.listed(self.project, here), "other": shown, "older": len(others) - len(shown),
-                "projects": [{"path": p, "name": os.path.basename(p) or p, "needs": needs.get(p, 0)} for p in self.projects(every)]}
+                "projects": [{"path": p, "name": os.path.basename(p) or p, "needs": needs.get(p, 0), "running": going.get(p, 0)} for p in self.projects(every)]}
 
     def job(self, query):
         run = self.run(query.get("id"))
         chat = self.chats.jobs().get(run.id)
         return dict(self.watch.detail(run), chat=chat and {"id": chat["id"], "title": chat["title"]})
 
+    def changes(self, query):
+        """The lines a job changed, only when its page asks: they can be long."""
+        return {"diffs": card.changed_lines(self.run(query.get("id")))}
+
     def chat(self, query):
-        return self.chats.shown(self.project, query.get("id"))
+        shown = self.chats.shown(self.project, query.get("id"))
+        found = {r.id: r for r in self.watch.runs() if r.state["project"] == self.project}
+        jobs_here = dict.fromkeys(m["job"] for m in shown["messages"] if m.get("job") in found)
+        return dict(shown, cards={job: self.watch.card(found[job]) for job in jobs_here})
 
     # Chatting
     def send(self, body):
         chat = text_of(body, "chat") if body.get("chat") else None
-        return {"chat": self.chats.send(self.project, chat, text_of(body, "text"), body.get("direct") is True)}
+        added = body.get("pictures") or []
+        return {"chat": self.chats.send(self.project, chat, "" if added and not body.get("text") else text_of(body, "text"), body.get("direct") is True, added)}
+
+    # Pictures
+    def upload(self, query, data):
+        """Keep one picture until its message is sent. It's for the chat or job the page names now, and no other."""
+        if query.get("project") != self.project or not self.project:
+            raise No("This project was changed in another tab. Reload the page.")
+        if query.get("job"):
+            where = ("job", self.project, self.run(query["job"]).id)
+        else:
+            where = ("chat", self.project, self.chats.get(self.project, query["chat"])["id"] if query.get("chat") else "")
+        return {"picture": self.chats.waiting.add(data, where)}
+
+    def picture(self, query):
+        """(its type, its bytes), for one of a chat's or a job's own pictures."""
+        name = query.get("name")
+        if query.get("job"):
+            run = self.run(query["job"])
+            if name not in run.state.get("pictures", []):
+                raise No("That picture isn't in this job.")
+            path = run.picture(name)
+        else:
+            path = self.chats.picture(self.project, query.get("chat"), name)
+        kind, data = pictures.read(path)
+        return pictures.KINDS[kind], data
 
     def quiet(self, body):
         self.chats.stop(self.project, text_of(body, "chat"))
@@ -163,11 +231,28 @@ class App:
             raise No(said[0].upper() + said[1:])
 
     def answer(self, body):
-        text = text_of(body, "text")
-        self.pick_up(body, "answer", [], " -" if text == "-" else text)  # a bare - would mean stdin
+        tickets = body.get("pictures") or []
+        text = "The answer is in the attached pictures." if tickets and not body.get("text") else text_of(body, "text")
+        run = self.offered(body, "answer")
+        files = self.chats.waiting.paths(tickets, ("job", self.project, run.id))
+        chat, names = self.chats.jobs().get(run.id), []
+        if chat and files:  # they're part of its chat too, under the same names as in the job
+            with self.chats.lock:
+                names = self.chats.keep(chat, [pictures.read(path) for path in files])
+            files = self.chats.files(chat, names)
+        try:
+            self.pick_up(body, "answer", chats.picture_flags(files), " -" if text == "-" else text, names)  # a bare - would mean stdin
+        except Exception:
+            for path in self.chats.files(chat, names) if names else []:
+                path.unlink(missing_ok=True)  # nothing was sent; the page still has them
+            raise
+        self.chats.waiting.drop(tickets)
 
     def retry(self, body):
         self.pick_up(body, "retry", [])
+
+    def stronger(self, body):
+        self.pick_up(body, "stronger", ["--stronger"])
 
     def hand_over(self, body):
         self.pick_up(body, "handover", ["--switch"])
@@ -183,7 +268,7 @@ class App:
             raise No(f"That job is {watch.status_of(run).replace('_', ' ')} now, so that can't be done.")
         return run
 
-    def pick_up(self, body, what, flags, answer=None):
+    def pick_up(self, body, what, flags, answer=None, names=()):
         """`baton continue` in the background, like a chat outside would do it. Returns once it's going."""
         run = self.offered(body, what)
         with self.lock:
@@ -191,7 +276,8 @@ class App:
                 raise No("That's already on its way.")
             self.chats.moving.add(run.id)
         try:
-            onward = self.watch.detail(run)["next"]
+            shown = self.watch.card(run)
+            onward = shown["stronger" if what == "stronger" else "next"]
             if watch.status_of(run) == "running":
                 done, said = jobs.stop(runs.Run(run.dir))
                 if not done:
@@ -210,25 +296,127 @@ class App:
             self.chats.moving.discard(run.id)
         chat, task = self.chats.jobs().get(run.id), chats.short(run.state["task"], 60)
         if chat:
-            did = {"answer": f"answered “{task}”: {answer}", "retry": f"picked “{task}” up again", "handover": f"handed “{task}” to {onward}"}[what]
-            self.chats.add(chat, "note", text=f"You {did}", tell=f"The person {did} (job {run.id})")
+            with self.chats.lock:
+                checklist.picked_up(chat, run.id)
+            did = {"answer": f"answered “{task}”: {answer}", "retry": f"picked “{task}” up again", "handover": f"handed “{task}” to {onward}", "stronger": f"handed “{task}” to {onward}"}[what]
+            self.chats.add(chat, "note", job=run.id, text=f"You {did}", tell=f"The person {did} (job {run.id})", **chats.with_some(pictures=list(names)))
 
-    READS = {"api/state": state, "api/job": job, "api/chat": chat}
-    ACTS = {"api/project": choose, "api/project/add": add, "api/chat/send": send, "api/chat/stop": quiet,
+    def part(self, body):
+        self.chats.part(self.project, text_of(body, "chat"), text_of(body, "part"), text_of(body, "do"))
+
+    # Starting when you log in
+    def login(self):
+        if not background.launchctl():
+            return None
+        on = background.is_on()
+        return {"on": on, "here": self.behind, "trouble": background.trouble() if on and not self.behind else None}
+
+    def set_login(self, body):
+        """Off never stops the app you're looking at; `baton app --background off` does."""
+        if not isinstance(body.get("on"), bool):
+            raise No("That isn't on or off.")
+        try:
+            if body["on"]:
+                background.turn_on()
+            elif self.behind:
+                background.forget()
+            else:
+                background.turn_off()
+        except (background.Problem, OSError, subprocess.TimeoutExpired) as e:
+            raise No(f"That didn't work: {e}")
+
+    # A newer version of baton's own code
+    def news_of_update(self, every):
+        if not self.code.changed():
+            return None
+        return {"asked": self.asked, "waiting": self.busy_with() if self.asked else None, "why": self.failed[1] if self.failed[0] == self.code.now else None,
+                "job": any(r.state["project"] == str(config.BATON_DIR) and watch.status_of(r) == "running" for r in every)}
+
+    def restart(self, _):
+        if not self.code.changed():
+            raise No("Baton already runs the code that's on this computer.")
+        self.asked = True
+
+    @contextlib.contextmanager
+    def at_work(self):
+        """Around everything the page asks to do, so a restart never comes in the middle of it."""
+        with self.gate:
+            if self.closing:
+                raise No("Baton is restarting. Nothing was sent; try again in a moment.")
+            self.doing += 1
+        try:
+            yield
+        finally:
+            with self.gate:
+                self.doing -= 1
+
+    def busy_with(self):
+        """What a restart has to wait for, or None."""
+        with self.chats.lock:
+            if self.chats.talking:
+                return "the chat has answered"
+            if self.chats.moving or any(m["kind"] == "job" and m["starting"] for c in self.chats.all.values() for m in c["messages"]):
+                return "the job has started"
+        return "its sound has played" if self.bell.waiting else None
+
+    def may_restart(self):
+        """Whether to restart now. Only after you asked, with nothing in progress, and with new code that was seen to start."""
+        if not self.asked or self.busy_with():
+            return False
+        now = update.fingerprint()
+        if now != self.passed:
+            why = update.trial()
+            if update.fingerprint() != now:
+                return False  # it's being changed right now: look again
+            if why:
+                self.failed, self.asked = (now, why), False
+                return False
+            self.passed = now
+        with self.gate:
+            if self.doing or self.busy_with():
+                return False
+            self.closing = True  # nothing new gets in from here on
+        return True
+
+    def keep_access(self, tell):
+        """In the background: whether macOS lets workers into the selected project, tried from here. Again while it doesn't."""
+        while True:
+            project = self.project
+            if project not in self.access or self.access[project]:
+                self.access[project] = background.access(project) if project else None
+                tell(access={"project": project, "problem": self.access[project]} if project else None)
+            until = time.time() + LOOK_AGAIN
+            while time.time() < until and self.project == project:
+                time.sleep(0.5)
+
+    READS = {"api/state": state, "api/job": job, "api/job/changes": changes, "api/chat": chat}
+    ACTS = {"api/project": choose, "api/project/add": add, "api/background": set_login, "api/restart": restart, "api/sounds": set_sounds, "api/sounds/hear": hear, "api/chat/send": send, "api/chat/stop": quiet, "api/chat/part": part,
             "api/chat/override": override, "api/chat/start": start,
-            "api/job/stop": stop, "api/job/answer": answer, "api/job/retry": retry, "api/job/handover": hand_over, "api/job/dismiss": dismiss}
-    ANYWHERE = ("api/project", "api/project/add")  # the ones that aren't about the project the page is showing
+            "api/job/stop": stop, "api/job/answer": answer, "api/job/retry": retry, "api/job/handover": hand_over, "api/job/stronger": stronger, "api/job/dismiss": dismiss}
+    ANYWHERE = ("api/project", "api/project/add", "api/background", "api/restart", "api/sounds", "api/sounds/hear")  # the ones that aren't about the project the page is showing
 
     def act(self, path, body):
         if path not in self.ANYWHERE and body.get("project") != self.project:
             raise No("This project was changed in another tab. Reload the page.")
         return self.ACTS[path](self, body) or {}
 
+    def details(self):
+        return str(background.log_file()) if self.behind else "The terminal running `baton app`"
+
     def post_reports(self):
         """Every second, page open or not: what became of the chats' jobs."""
         while True:
             try:
                 self.chats.tick()
+            except Exception:
+                traceback.print_exc()
+            time.sleep(1)
+
+    def listen(self):
+        """Every second, page open or not: what stopped, for the sounds and the page's notifications."""
+        while True:
+            try:
+                self.bell.tick()
             except Exception:
                 traceback.print_exc()
             time.sleep(1)
@@ -260,26 +448,33 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if not self.from_here(post=False):
             return self.refuse()
-        given = parse_qs(url.query).get("key", [""])[0]
+        if url.path in OPEN:
+            return self.open_file(url.path)
+        given = parse_qs(url.query).get("code", [""])[0]
         if url.path == "/" and given:
-            if not self.server.is_secret(given):
-                return self.refuse()
-            self.send_response(303)  # the secret moves from the address to a cookie no script can read
-            self.send_header("Set-Cookie", f"{self.server.cookie}={self.server.secret}; HttpOnly; SameSite=Strict; Path=/")
+            if not signin.use(given) and not self.signed_in():
+                return self.signed_out("That address was used already, or is older than a minute.")
+            self.send_response(303)  # from the address to a cookie no script can read
+            self.keep_signed_in()
             self.send_header("Location", "/")
             return self.finish_with(b"", "text/plain")
-        if not self.has_secret():
-            return self.refuse()
+        if not self.signed_in():
+            return self.signed_out()
         try:
             if url.path == "/":
-                return self.page(self.server.page, "frame-ancestors 'none'")
+                return self.page(self.server.page, "frame-ancestors 'none'", self.keep_signed_in)
             if url.path == "/dashboard":
                 return self.page(self.server.app.dashboard(), "frame-ancestors 'self'")
+            asked = {k: v[0] for k, v in parse_qs(url.query).items()}
+            if url.path == "/api/picture":
+                kind, data = self.server.app.picture(asked)
+                self.send_response(200)
+                return self.finish_with(data, kind)
             read = App.READS.get(url.path.lstrip("/"))
             if not read:
                 return self.json({"error": "There's nothing here."}, 404)
-            return self.json(read(self.server.app, {k: v[0] for k, v in parse_qs(url.query).items()}))
-        except No as e:
+            return self.json(read(self.server.app, asked))
+        except (No, NotAPicture) as e:
             return self.json({"error": str(e)}, 400)
         except (BrokenPipeError, ConnectionResetError):
             pass  # the page went away
@@ -287,9 +482,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.failed(e)
 
     def do_POST(self):
-        if not self.from_here(post=True) or not self.has_secret():
+        if not self.from_here(post=True):
             return self.refuse()
+        if not self.signed_in():
+            return self.signed_out()
         path = urlsplit(self.path).path.lstrip("/")
+        if path == "api/picture":
+            return self.upload()
         try:
             size = int(self.headers.get("Content-Length") or -1)
             if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json" or not 0 <= size <= BODY_MAX:
@@ -302,10 +501,36 @@ class Handler(BaseHTTPRequestHandler):
         if path not in App.ACTS:
             return self.json({"error": "There's nothing here."}, 404)
         try:
-            return self.json(self.server.app.act(path, body))
-        except (No, ConfigError) as e:
+            with self.server.app.at_work():
+                done = self.server.app.act(path, body)
+            return self.json(done)
+        except (No, ConfigError, NotAPicture) as e:
             return self.json({"error": str(e)}, 400)
         except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:
+            return self.failed(e)
+
+    def upload(self):
+        """One picture's bytes, with a limit of its own. Who may send it was checked already, like any other request."""
+        try:
+            size = int(self.headers.get("Content-Length") or -1)
+        except ValueError:
+            size = -1
+        if self.headers.get("Content-Type") != "application/octet-stream" or size < 0:
+            return self.json({"error": "That isn't what this page sends."}, 400)
+        if size > pictures.BYTES:
+            return self.json({"error": f"That picture is too big: {size / 1e6:.1f} MB, and the limit is {pictures.BYTES / 1e6:.1f} MB."}, 400)
+        try:
+            data = self.rfile.read(size)
+            if len(data) < size:
+                return self.json({"error": "That picture didn't arrive whole. Try again."}, 400)
+            with self.server.app.at_work():
+                done = self.server.app.upload({k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}, data)
+            return self.json(done)
+        except (No, NotAPicture) as e:
+            return self.json({"error": str(e)}, 400)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
         except Exception as e:
             return self.failed(e)
@@ -321,26 +546,50 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return self.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none")
 
-    def has_secret(self):
+    def signed_in(self):
         for part in (self.headers.get("Cookie") or "").split(";"):
             name, _, value = part.strip().partition("=")
-            if name == self.server.cookie and self.server.is_secret(value):
+            if name == self.server.cookie and signin.fits(value):
                 return True
         return False
 
+    def keep_signed_in(self):
+        self.send_header("Set-Cookie", f"{self.server.cookie}={signin.cookie()}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SIGNED_IN}")
+
     def refuse(self):
         self.send_response(403)
-        self.finish_with(b"This page belongs to one launch of baton. Run `baton app` to open it.\n", "text/plain; charset=utf-8")
+        self.finish_with(b"This request didn't come from baton's own page.\n", "text/plain; charset=utf-8")
+
+    def signed_out(self, why=""):
+        """The page itself says what to do, and looks again every few seconds, so it opens once you've signed in."""
+        if urlsplit(self.path).path != "/":
+            return self.json({"error": "You're signed out. Run `baton app` in Terminal to sign in again.", "signed_out": True}, 403)
+        self.send_response(403)
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+        self.finish_with(SIGNED_OUT.replace("__WHY__", why).encode(), "text/html; charset=utf-8")
 
     # What it gets
     def json(self, data, status=200):
         self.send_response(status)
         self.finish_with(json.dumps(data).encode(), "application/json")
 
-    def page(self, html, policy):
+    def page(self, html, policy, more=lambda: None):
         self.send_response(200)
+        more()
         self.send_header("Content-Security-Policy", policy)
         self.finish_with(html.encode(), "text/html; charset=utf-8")
+
+    def open_file(self, path):
+        """The manifest or one of the logo's files, by its exact name, so no other file can be asked for."""
+        if path == "/manifest.webmanifest":
+            data = json.dumps(MANIFEST).encode()
+        else:
+            try:
+                data = (LOGO / path.rpartition("/")[2]).read_bytes()
+            except OSError:
+                return self.json({"error": "There's nothing here."}, 404)
+        self.send_response(200)
+        self.finish_with(data, OPEN[path])
 
     def finish_with(self, body, kind):
         for name, value in (("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"),
@@ -352,7 +601,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def failed(self, e):
         traceback.print_exc()
-        self.json({"error": f"Baton hit a mistake of its own: {type(e).__name__}. The terminal running `baton app` has the details."}, 500)
+        self.json({"error": f"Baton hit a mistake of its own: {type(e).__name__}. {self.server.app.details()} has the details."}, 500)
 
     def log_message(self, *_):
         pass
@@ -362,70 +611,113 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, app):
-        self.app, self.secret = app, secrets.token_urlsafe(32)
-        try:
-            super().__init__(("127.0.0.1", PORT), Handler)
-        except OSError:
-            super().__init__(("127.0.0.1", 0), Handler)
-        self.host = f"127.0.0.1:{self.server_address[1]}"
-        self.cookie = f"baton-{self.server_address[1]}"  # cookies are shared by every port, so the name says which
+    def __init__(self):
+        super().__init__(("127.0.0.1", PORT), Handler)
+        self.app, self.port = None, self.server_address[1]
+        self.host = f"127.0.0.1:{self.port}"
+        self.cookie = f"baton-{self.port}"  # cookies are shared by every port, so the name says which
         self.page = page()
-
-    def is_secret(self, given):
-        return hmac.compare_digest(given.encode(), self.secret.encode())
-
-    @property
-    def address(self):
-        return f"http://{self.host}/?key={self.secret}"
 
     def handle_error(self, request, client_address):
         pass  # a browser that hung up
 
 
+SIGNED_OUT = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>baton</title>
+<meta http-equiv="refresh" content="5;url=/"><style>
+:root { color-scheme: light dark; } body { font: 15px/1.5 system-ui, sans-serif; display: grid; place-items: center; min-height: 90vh; margin: 0 24px; text-align: center; }
+h1 { font-size: 18px; margin: 0 0 6px; } p { margin: 0 0 6px; } code { font-family: ui-monospace, Menlo, monospace; }
+</style></head><body><main><h1>You're signed out</h1><p>Run <code>baton app</code> in Terminal to sign in.</p><p>__WHY__</p></main></body></html>
+"""
+
+
 def page():
-    """app.html, allowed to run its own script and nothing else (by its hash)."""
-    html = PAGE.read_text()
+    """app.html, allowed to run its own script and nothing else (by its hash), and knowing which code it belongs to."""
+    html = PAGE.read_text().replace("__CODE__", update.RUNNING, 1)
     return html.replace("__SCRIPT_HASH__", dashboard.script_hash(re.search(r"<script>(.*?)</script>", html, re.S).group(1)), 1)
 
 
-def serve(project):
-    """Run until Ctrl-C. A second `baton app` only asks the first to open its page again."""
-    lock = open(folder() / "lock", "a+")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        lock.seek(0)
-        try:
-            process = json.loads(lock.read())
-        except ValueError:
-            process = {}
-        if not jobs.alive(process):
-            print("baton: the app is just starting in another window. Try again in a moment.")
-            return 1
-        os.kill(process["pid"], signal.SIGUSR1)
-        print("baton: the app is already running, so its page was opened again.")
-        return 0
-    app = App(project)
-    server = Server(app)
-    told = {"end": False, "open": True}  # set by signals, read below: a handler must not take a lock
+def serve(project, behind=False):
+    """Be the running app, until Ctrl-C or until launchd says so. Only one can be; behind is the background one, which waits its turn."""
+    told = {"end": False}  # set by signals, read below: a handler must not take a lock
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: told.update(end=True))
-    signal.signal(signal.SIGUSR1, lambda *_: told.update(open=True))
-    lock.seek(0)
-    lock.truncate()
-    lock.write(json.dumps({"pid": os.getpid(), "started": runs.started_at(os.getpid())}))
-    lock.flush()
-    for work in (server.serve_forever, app.keep_grok_fresh, app.post_reports):
-        threading.Thread(target=work, daemon=True).start()
-    print(f"baton app: {server.address}\nPress Ctrl-C to stop the page. Jobs keep running without it.", flush=True)
+    again = "BATON_APP_LOCK" in os.environ  # restarted for an update: the page is open and comes back by itself
+    lock, other = launch.take_lock(behind, told)
+    if not lock:
+        return 0 if told["end"] else launch.join(other)
+    if again:
+        adopt()
+    about = {"background": behind}
+
+    def tell(**more):
+        about.update(more)
+        launch.write_lock(lock, **about)
+    server = listening(behind, told, tell)
+    if not server:
+        return 0 if told["end"] else 1
+    signin.key(make=True)
+    app = server.app = App(project, behind)
+    if behind and background.is_on():
+        background.put_starter()
+    tell(port=server.port, waiting=None)
+    work = [server.serve_forever, app.keep_grok_fresh, app.post_reports, app.listen]
+    for one in work + ([lambda: app.keep_access(tell), keep_log_short] if behind else []):
+        threading.Thread(target=one, daemon=True).start()
+    print(f"baton app: http://{server.host}/" + ("" if behind else "\nPress Ctrl-C to stop the page. Jobs keep running without it."), flush=True)
+    if not behind and not again:
+        launch.open_page(server.port)
     while not told["end"]:
-        if told["open"]:
-            told["open"] = False
-            if not webbrowser.open(server.address):
-                print("baton: couldn't open a browser. Open the address above yourself.", flush=True)
+        if app.may_restart() and not told["end"]:
+            server.shutdown()
+            server.server_close()
+            print("baton: restarting with the new code.", flush=True)
+            os.set_inheritable(lock.fileno(), True)  # it's never let go of, so no other app gets in between
+            os.environ["BATON_APP_LOCK"] = str(lock.fileno())
+            os.execv(update.COMMAND[0], [*update.COMMAND, *sys.argv[1:]])  # the same process carries on with the new code, so its jobs and launchd notice nothing
         time.sleep(0.2)
     server.shutdown()
     app.chats.close()
-    print("\nbaton: the page is closed. Jobs keep running; `baton app` shows them again.")
+    print("\nbaton: the page is closed. Jobs keep running; `baton app` shows them again.", flush=True)
     return 0
+
+
+def listening(patient, told, tell):
+    """The server on its one port, or None. When another program has it, say so; a patient one tries until it's free."""
+    said = False
+    while not told["end"]:
+        try:
+            return Server()
+        except OSError as e:
+            if e.errno != errno.EADDRINUSE:
+                raise
+        if not said:
+            why = f"Baton always uses port {PORT}, and {launch.port_user(PORT)} has it now. Quit that program, then run `baton app` again."
+            tell(waiting=why)
+            print(f"baton: {why}", flush=True)
+            said = True
+        if not patient:
+            return None
+        time.sleep(2)
+    return None
+
+
+def adopt():
+    """See off the jobs started before a restart, once each ends. They're still this process's children."""
+    listed = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout
+    for pid, parent in (map(int, row.split()) for row in listed.splitlines() if len(row.split()) == 2):
+        if parent == os.getpid():
+            threading.Thread(target=see_off, args=(pid,), daemon=True).start()
+
+
+def see_off(pid):
+    try:
+        os.waitpid(pid, 0)
+    except ChildProcessError:
+        pass
+
+
+def keep_log_short():
+    while True:
+        starter.trim(background.log_file())
+        time.sleep(LOOK_AGAIN)

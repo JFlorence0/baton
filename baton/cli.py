@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import app, areas, balance, config, dashboard, engine, jobs, overview, proof, router, runs, tools, usage
+from . import app, areas, balance, config, dashboard, engine, jobs, launch, overview, pictures, proof, router, runs, tools, usage
 from .config import ConfigError, describe, plan
 
 
@@ -26,7 +26,7 @@ def main(argv=None):
         if args.command in ("run", "continue"):
             jobs.listen_for_stop()
         code = COMMANDS[args.command](args, project, cfg)
-    except (ConfigError, tools.ToolMissing) as e:
+    except (ConfigError, tools.ToolMissing, pictures.NotAPicture) as e:
         print(f"baton: {e}")
         code = 2
     except KeyboardInterrupt:
@@ -71,6 +71,7 @@ def parser():
     run.add_argument("--route", help="use this route instead of sorting")
     run.add_argument("--plan", help="a file with a detailed plan or spec for the worker to follow")
     run.add_argument("--area", action="append", help="the area of the project it's about, instead of baton finding it (repeatable)")
+    run.add_argument("--picture", action="append", help="a PNG, JPEG, WebP or GIF file for the worker to look at (repeatable)")
     run.add_argument("--dry-run", action="store_true", help="show the route and commands, start nothing")
     run.add_argument("--no-balance", action="store_true", help="start on the first choice whatever the plans' usage")
     run.add_argument("--background", action="store_true", help="start and return at once; `baton wait` shows the result")
@@ -79,7 +80,9 @@ def parser():
     cont = sub.add_parser("continue", help="pick up the latest unfinished run here, or a given one")
     cont.add_argument("run_id", nargs="?", help="a run id, or the first 6 or more characters of one; otherwise your answer")
     cont.add_argument("answer", nargs="?", help="your answer, if the run is waiting for a decision (- reads it from stdin)")
+    cont.add_argument("--picture", action="append", help="a picture that goes with your answer (repeatable)")
     cont.add_argument("--switch", action="store_true", help="hand the run to the route's next choice instead")
+    cont.add_argument("--stronger", action="store_true", help="hand the run to the route's stronger model ('escalate') instead")
     cont.add_argument("--background", action="store_true", help="start and return at once; `baton wait` shows the result")
     end = sub.add_parser("stop", help="stop a running run and its worker; `baton continue` picks it up again")
     end.add_argument("run_id", nargs="?", help="a run id, or the first 6 or more characters of one; not needed when only one is running here")
@@ -98,7 +101,11 @@ def parser():
     hide.add_argument("run_ids", nargs="+", metavar="run_id", help="run ids, or the first 6 or more characters of each")
     hide.add_argument("--undo", action="store_true", help="bring dismissed runs back")
     sub.add_parser("areas",help="the project's map: where each area lives, and entries that no longer exist")
-    sub.add_parser("app", help="a page on this computer to chat, start jobs and watch them live")
+    page = sub.add_parser("app", help="a page on this computer to chat, start jobs and watch them live")
+    one = page.add_mutually_exclusive_group()
+    one.add_argument("--background", choices=("on", "off", "status"), help="on a Mac: start it when you log in and again if it crashes, or stop doing that")
+    one.add_argument("--sign-out", action="store_true", help="sign out every browser that has opened the page")
+    one.add_argument("--in-background", action="store_true", help=argparse.SUPPRESS)  # how launchd starts it
     sub.add_parser("dashboard", help="one page with plan usage, runs and their proof, saved in ~/.baton and opened in your browser")
     return p
 
@@ -111,7 +118,8 @@ def cmd_run(args, project, cfg):
         except (OSError, UnicodeDecodeError) as e:
             raise ConfigError(f"can't read the plan file '{args.plan}': {getattr(e, 'strerror', None) or e}")
     areas.named(args.area or [], cfg)  # a typo stops here, before any model is asked
-    choice = router.choose(args.task, cfg, args.route, context=plan_text[:2000], reviewed=args.reviewed, plan=plan_text)
+    loaded = pictures.load(args.picture or [])  # so does one that isn't a picture
+    choice = router.choose(args.task, cfg, args.route, context=plan_text[:2000], reviewed=args.reviewed, plan=plan_text, pictures=len(loaded))
     if choice["refuse"]:
         print(refusal_text(choice))
         return 3
@@ -149,7 +157,7 @@ def cmd_run(args, project, cfg):
         if "escalate" in route:
             print(f"after {cfg['failed_checks_before_escalate']} failed checks: {describe(plan(route['escalate'], cfg))}")
         return 0
-    return engine.start(cfg, project, choice, plan_text, balanced)
+    return engine.start(cfg, project, choice, plan_text, balanced, loaded)
 
 
 def refusal_text(choice):
@@ -167,7 +175,7 @@ def refusal_text(choice):
 
 
 def cmd_continue(args, project, cfg):
-    run, answer = None, args.answer
+    run, answer, loaded = None, args.answer, pictures.load(args.picture or [])
     if args.run_id:
         run = overview.find(args.run_id, project)
         if not run and args.answer:
@@ -190,10 +198,13 @@ def cmd_continue(args, project, cfg):
     if state == "done":
         print(f"baton: run {run.id} already finished.")
         return 1
+    if loaded and (state != "needs_decision" or not answer or args.switch or args.stronger):
+        print("baton: --picture goes with an answer to a run that is waiting for one.")
+        return 2
     if args.background:
-        again = ["continue"] + (["--switch"] if args.switch else []) + ["--", run.id] + ([answer] if answer else [])
+        again = ["continue"] + (["--switch"] if args.switch else []) + (["--stronger"] if args.stronger else []) + picture_flags(args) + ["--", run.id] + ([answer] if answer else [])
         return background(again, run.id)
-    return engine.resume(cfg, run, answer, args.switch)
+    return engine.resume(cfg, run, answer, args.switch, loaded, args.stronger)
 
 
 def cmd_stop(args, project, cfg):
@@ -266,8 +277,12 @@ def run_argv(args):
     flags = (["--route", args.route] if args.route else []) + (["--plan", str(Path(args.plan).resolve())] if args.plan else [])
     flags += (["--dry-run"] if args.dry_run else []) + (["--no-balance"] if args.no_balance else [])
     flags += [x for name in args.area or [] for x in ("--area", name)]
-    flags += ["--reviewed"] if args.reviewed else []
+    flags += (["--reviewed"] if args.reviewed else []) + picture_flags(args)
     return ["run"] + flags + ["--", args.task]
+
+
+def picture_flags(args):
+    return [x for path in args.picture or [] for x in ("--picture", str(Path(path).resolve()))]
 
 
 def background(argv, job):
@@ -333,7 +348,11 @@ def cmd_dashboard(args, project, cfg):
 
 
 def cmd_app(args, project, cfg):
-    return app.serve(project)
+    if args.background:
+        return launch.switch(args.background)
+    if args.sign_out:
+        return launch.sign_out()
+    return app.serve(project, behind=True) if args.in_background else launch.start(project)
 
 
 def cmd_show(args, project, cfg):

@@ -39,7 +39,7 @@ worker's first turn bigger, not smaller: 40,670 tokens against 34,718. A coding 
 use for artifacts, so `claude_denied_tools` blocks those three as well, which brought the same
 run down to 27,379. A project with its own `claude_denied_tools` should list them too.
 
-Python 3 standard library only, about 5,200 lines, plus one HTML page for `baton app` and one for the dashboard.
+Python 3 standard library only, about 8,500 lines, plus one HTML page for `baton app` and one for the dashboard.
 
 ## What you need
 
@@ -78,6 +78,8 @@ Everything baton saves goes in `~/.baton/`, never in your project:
 - `runs/<id>/`: each run's task, the full prompt each worker was given (including your
   CLAUDE.md or AGENTS.md), every raw event the workers printed (which includes what they read and
   the output of commands they ran), baton's handoff note and the worker's own note.
+- `runs/<id>/start/`, `changes.json` and `changes.diff.json`: private copies of the files that had uncommitted changes when
+  the run started (up to 2 MB each and 60 MB in all, never hidden or ignored files), and the lines the run changed since.
 - `jobs/`: the output of background runs. `limits.jsonl`: every usage-limit message seen.
 - `grok.lock`: which run has Grok's turn, while a Grok worker runs.
 - `checks.jsonl`: every usage check baton made before balancing (one tiny Claude call each) and
@@ -88,6 +90,8 @@ Everything baton saves goes in `~/.baton/`, never in your project:
 - `chats/<id>.json`: each chat in `baton app`, with its jobs' reports. `app/`: the app's settings, and the last
   plan usage Claude reported in a chat. Claude Code and Codex also keep the chat's sessions in their own folders,
   like any other session.
+- `chats/<id>/`: the pictures you added to that chat. `chats/waiting/`: ones whose message wasn't sent yet, cleared when the
+  app starts. `runs/<id>/pictures/`: a job's own copies.
 - `dashboard.html`: the page `baton dashboard` last built. It holds the tasks, answers and proof
   of the last 30 days' runs, so it is private like the rest (600).
 
@@ -129,8 +133,8 @@ work to baton and answers quick questions itself. If a chat dies, open the other
 
 | Command | What it does |
 |---|---|
-| `baton run "<task>" [--route NAME] [--plan FILE] [--area NAME] [--dry-run] [--no-balance] [--background] [--reviewed]` | Route and run a task. `-` as the task reads it from stdin. `--plan` gives the worker a spec or plan to follow. `--area` names the part of the project it's about (see [Areas](#areas)). `--no-balance` starts on the first choice whatever the plans' usage. `--reviewed` runs a task baton refused, for that one run, once you've checked it only mentions the action (see [Refusals](#refusals)). |
-| `baton continue [RUN] ["answer"] [--switch] [--background]` | Resume the latest unfinished run here (or RUN). Give an answer if it is waiting for a decision; `-` reads it from stdin. RUN is a full run id or its first 6 or more characters, from this project; anything else is taken as your answer. `--switch` hands it to the route's other choice, or to the next one when it has three. |
+| `baton run "<task>" [--route NAME] [--plan FILE] [--picture FILE] [--area NAME] [--dry-run] [--no-balance] [--background] [--reviewed]` | Route and run a task. `-` as the task reads it from stdin. `--plan` gives the worker a spec or plan to follow. `--picture` gives it a picture, and can be repeated. `--area` names the part of the project it's about (see [Areas](#areas)). `--no-balance` starts on the first choice whatever the plans' usage. `--reviewed` runs a task baton refused, for that one run, once you've checked it only mentions the action (see [Refusals](#refusals)). |
+| `baton continue [RUN] ["answer"] [--switch \| --stronger] [--background]` | Resume the latest unfinished run here (or RUN). Give an answer if it is waiting for a decision; `-` reads it from stdin. RUN is a full run id or its first 6 or more characters, from this project; anything else is taken as your answer. `--switch` hands it to the route's other choice, or to the next one when it has three. `--stronger` hands it to the route's own stronger model (`escalate`), if it has one. |
 | `baton stop [RUN]` | Stop a running run and its worker, and save it so `baton continue` picks it up where it left off. Without RUN it stops the one running here. It only ever stops processes baton started. |
 | `baton wait [RUN]` | Wait for a `--background` run (up to 9 minutes per call) and print its report. |
 | `baton status [--all]` | Recent runs in this project. |
@@ -140,6 +144,8 @@ work to baton and answers quick questions itself. If a chat dies, open the other
 | `baton dismiss RUN... [--undo]` | Take runs off the dashboard's "Needs you" box and the "waiting for you" reminder in `baton status`, for one that a later run finished, say. They stay in the history with their real status, and `baton show` and the dashboard say they were dismissed. RUN is a full run id or its first 6 or more characters. A run that is running or finished normally can't be dismissed, and one bad id dismisses none. A plain `baton continue` skips dismissed runs; `baton continue RUN` still works and clears the dismissal. `--undo` brings runs back. |
 | `baton areas` | Your project's map: each area's files, entries that no longer exist, and files earlier runs changed. Read-only. |
 | `baton app` | A page on your own computer to chat, start jobs and watch them live. See [The app](#the-app). |
+| `baton app --background on` | On a Mac: start it when you log in, and again if it crashes. `off` stops and removes that, `status` says how it is. |
+| `baton app --sign-out` | Sign out every browser that has opened the page. |
 | `baton dashboard` | One page with the same numbers as `baton usage` and every run's `baton show`, saved as `~/.baton/dashboard.html` and opened in your browser. Read-only. |
 
 ## Check that it's working
@@ -235,34 +241,94 @@ baton app
 opens a page in your browser where you chat about a project, start jobs and watch them, instead of waiting in an
 editor. Ctrl-C closes it. Jobs carry on without it, and the next `baton app` shows everything as it is by then.
 
+- **As an app.** "Install app" at the bottom left gives it a window and a Dock icon of its own, in Chrome. In Safari it's File > Add to
+  Dock. It always uses port 8377; if another program has it, `baton app` says which. Nothing is kept for offline use.
+- **Always ready, on a Mac.** "Start when I log in", under App > Settings at the bottom left, or `baton app --background on`. It's off until you
+  turn it on. It then runs without a Terminal window and `baton app` only opens it. Its log is `~/.baton/app/log.txt`, 1 MB at most.
+  - It uses the PATH from when you turned it on, and nothing else your shell sets except the language and where Claude and Codex keep their
+    settings. If a tool moves, turn it off and on again from a Terminal.
+  - macOS protects Desktop, Documents and Downloads. If your projects or baton are there, it asks whether `python3` may use
+    them, which counts for anything run in the background with that same Python. If it's not allowed, baton says which setting to change.
+  - Turning the switch off leaves the running one alone until you log out; `baton app --background off` stops it at once.
+- **Updates.** When baton's code on this computer changes, the page says "Update ready". Restart it when you like: it first checks that the new
+  code starts, waits for a chat's reply or a job that's starting, and then comes back with your open chat and what you hadn't sent.
+  Jobs aren't touched. It never looks online for a newer version.
 - **Projects.** One at a time, picked at the top and remembered. "Add folder" takes any folder with a `.baton.json`.
   A small count says when a job in another project needs you.
 - **The chat** runs on your plans, like the workers: `chat` in the config, `sonnet medium` first and `gpt-6.2-sol medium`
   as backup. When the first hits its limit, the backup carries on from the saved conversation, until the
-  time Claude gave for its reset, or for 5 hours. The chat can read the project's files. It has no tool that
-  changes files, runs commands or goes online, and it doesn't load your skills, hooks or connectors.
-- **While it answers**, you see each file it reads and each search it makes. The answer itself arrives in one piece.
+  time Claude gave for its reset, or for 5 hours. The chat can read the project's files and look at its git. It
+  has no tool that changes files or git, runs your commands or goes online, and it doesn't load your skills,
+  hooks or connectors.
+- **Pictures.** Drop them on the chat, paste with Cmd+V, or press "Add pictures": PNG, JPEG, WebP or GIF, up to 8 per
+  message, with or without words. They also go with "Send straight to baton" and with your answer to a job's question. The page
+  shrinks large ones to 2000 pixels on the long side (a GIF that is shrunk becomes a still picture). Click one to see it full size.
+  - Each chat model gets a picture once per session. When a backup or a new session takes over, it gets the chat's latest 8,
+    and is told which older ones were left out.
+  - The chat can attach its own pictures to a job. The job keeps copies, so a handoff, a retry or an answer still has them. The
+    sorter is only told that there are some.
+  - A model that can't see pictures is skipped for that job, and the report says so. Codex's own list says which of its models can.
+    Grok opens the files itself, so baton checks that it opened each one before its first edit.
+- **Talking.** Press "Talk" next to the message box or a job's answer box, or Control+Shift+L, and your words appear at the
+  cursor as you say them, lighter until the browser is sure of them. You can edit meanwhile, and nothing is sent until you send it.
+  Press it again or Escape to stop. It also stops when you send, switch chat, job, project or view, or after a minute of silence.
+  - The browser does the listening, on this computer. Baton never gets, saves or logs sound. The first time, the browser may have
+    to download a language pack; the page asks you before that.
+  - If it can't be done on this computer, the page says who would get the sound of your voice online and asks. That's off until you say yes. The
+    choice and the language are under "Voice" at the bottom left, and are kept in that browser.
+  - It needs a browser with speech recognition, such as Chrome. Elsewhere there's no button, and the page points to the Mac's own Dictation.
+- **While it answers**, you see each file it reads, each search it makes and each git lookup. The answer itself
+  arrives in one piece.
 - **Starting a job.** The chat writes a request, and baton starts it as an ordinary background run, with every refusal,
   route and limit. The chat can't pick the route. Several jobs start together only if they touch different parts of the project.
   Otherwise the first one starts, and the next waits for your click. "Send straight to baton" skips the chat model.
 - **Refusals.** Only you can override one, with the button under it. The chat has no way to.
-- **Reports.** When a job finishes, stops or needs you, its report is put in the chat that started it, without asking a
-  model. The chat reads it with your next message.
-- **A job's card** in the chat shows its model, why baton picked its route, and why the model changed, if it did.
-- **A job's page** shows that too, with the plan usage balancing went by, its time, files, commands, tests, handoffs and messages live. You can answer its question,
-  stop it, retry it, or hand it to the route's next model. After 3 minutes without activity it says so; that can be normal.
+- **A job's card** is in the chat that started it and on top of the job's page. It shows how the job is going, its tasks, the
+  files and lines it changed, its tests, and what you have to do yourself, if anything. You can stop it, try it again, hand it
+  to another model or answer its question there. The chat reads the job's report with your next message.
+  - The title, summary and tasks are the worker's words. Files, lines, tests, time and model are what baton saw. If a test
+    still failed when baton last saw it run, the job is "Not finished", with one exception. When every task is done and the worker
+    reports that each failing test was failing before the job, the card says "Done, check a test" and names them. Baton
+    didn't see that itself, so look at those tests. It doesn't take the worker's word if it saw the test pass earlier in the job.
+  - Lines are compared with how each file was when the job started, so earlier changes don't count. "Count unknown" means a binary,
+    hidden, ignored or very big file, or a project without git. "Shared" means another job changed that file at the same time.
+  - Older jobs have no task list or line counts, so their cards leave those out.
+- **A job's page** also has the changes themselves, the full report (route, plan usage, blocked commands, the worker's whole
+  answer, proof) and all activity live. After 3 minutes without activity it says so; that can be normal.
+- **Bigger work.** When it takes several jobs, the chat keeps a checklist of its parts at the top. Baton marks each part from its
+  job. The chat can only add and rename parts; you can tick, untick or remove any. The small arrow folds it away.
 - **Jobs started elsewhere**, such as from VS Code, are under "Other jobs" with the same buttons.
-- **Notifications**, if you allow them, while the page is open. Browsers slow down a hidden tab, so one can be
+- **Sounds**, on by default: one when a job finishes or a chat reply is ready, another when a job needs you, stops on a
+  problem or didn't start, or the chat couldn't answer. They cover every project and jobs started elsewhere, and on a Mac they play even with
+  the page closed, as long as `baton app` runs. What stops within 2 seconds makes one sound, and "needs me" wins. A job you
+  stop or dismiss, or a change of model, makes none. Turn them off, set the volume or pick other built-in sounds at the bottom
+  left. On other systems the open page plays a simple tone, after you've clicked in it once.
+- **Notifications**, if you allow them, while the page is open. Each says which chat the job belongs to and how many of its
+  jobs still run, and opens the job when you click it. Browsers slow down a hidden tab, so one can be
   up to a minute late.
 
-**Who can use the page.** It listens on 127.0.0.1 only, and every launch makes a new secret that your browser keeps in a
-cookie no script can read. A request without it, from another website, or for another host name gets nothing. Text
+**Who can use the page.** It listens on 127.0.0.1 only. `baton app` opens it with a code that works once, for a minute, and your browser
+then keeps a cookie no script can read, until you run `baton app --sign-out`. The key behind it is in `~/.baton/app/key`, for you alone. A
+request without the cookie gets nothing but the logo and the app's name, and one from another website or for another host name gets nothing at all. Text
 from models, files and commands is only ever shown as text, and the page loads nothing from the internet. It isn't made for
 other devices, and any program running as you could already read `~/.baton`.
 
 **What the chat can read** is the selected project, after links are followed, so none leads outside it. `.git`, `.env` files
 (except `.env.example` and `.env.sample`) and key files are left out. What it reads goes to the model, as in any chat. A file could hold text
 written to mislead it. The worst that can do is a job you didn't ask for, with a worker's usual limits, and you'd see it start.
+
+**What the chat can see of git**, read only: whether the folder is clean and which files are staged, changed or new;
+the branch and how far ahead of or behind the remote it was at the last fetch, and when that was; commits, for all or
+one file or folder; what a commit changed and what isn't committed; branches and worktrees. It never fetches, so it
+doesn't know what happened online since. It needs git 2.31 or newer.
+
+- Diffs leave out hidden files, and any file that has had a hidden file's content or was renamed to or from one. A
+  copy that was also edited before git first saw it can't be recognised.
+- In a project that is one folder of a bigger repo, only that folder's files and commits are shown. Branch names,
+  ahead/behind and worktree folder names are the whole repo's, and a commit message is shown whole.
+- The repo's own settings can't make it run a program (filters, text conversion, external diff, hooks, fsmonitor are
+  turned off). So a file that only a filter would call unchanged, as with Git LFS, may show as changed.
+- Changes inside a submodule aren't looked at. Author emails are left out. Long answers are cut, and say so.
 
 ## Dashboard
 
@@ -722,11 +788,23 @@ one run that balancing started on Codex (with temporary low thresholds). Not yet
   Codex's session file on one Mac, but nobody has yet compared either line with `/usage` or
   Codex's usage page by eye.
 - **Two runs editing the same files** at once (they will clash).
+- **The background start under the real macOS.** Its tests use a pretend launchd and a throwaway home folder. A real login, a real crash, the
+  questions macOS asks about Desktop, and Claude, Codex and Grok finding their logins there are yet to be seen.
 - **`baton app` for a whole day's work.** Run for real, with tiny calls: both chat models read a throwaway project, were
   refused a file outside it, had no way to edit or run a command, resumed their session and wrote a correct job request.
   One real Claude job was started from the page, stopped partway and picked up in the same session. Not yet proven with
   real models: the backup taking over a chat after a real limit, long chats, stopping a real Codex or Grok worker, and
   the browser's notifications. Those are tested with pretend tools, except the notifications, which nobody has checked.
+- **Job cards on long jobs.** Run for real, four tiny jobs: Claude (twice), Codex and Grok each wrote a title, tasks and a
+  summary, and baton's line counts were right. One Claude job ticked its tasks as it went, and marked one as failed. Not yet proven
+  with real models: ticking along the way in Codex and Grok, the list through a real handoff, and a chat model writing a checklist.
+- **Talking in `baton app` with a real microphone.** Its tests use a pretend recognizer. When the browser stops listening by
+  itself, the page starts it again at once, but a word said in that moment could be missed.
+- **Pictures in `baton app` beyond a word in a test picture.** Run for real, once each: Claude and Codex read words in all four
+  kinds in a new chat, then a new picture in the resumed one while still knowing the old ones; Claude and Grok read them as
+  workers. Those calls used baton's commands, not the page. Not yet proven with real models: a Codex worker, a message without
+  pictures in a session that began with some, a real handoff or retry with pictures, a chat model attaching the right ones to a
+  job, and many large pictures at once.
 - **Linux and Windows.**
 
 With Grok, run for real: nine small coding tasks by a separate test script with the same command and settings (all
@@ -762,7 +840,7 @@ test. It makes about 40 small calls per model on your plans, using invented task
 ```sh
 BATON_LIVE_JUDGE=both python3 -m unittest discover -s tests -p test_refusals_live.py   # or first, or backup
 ```
-Two dashboard tests and one of `baton app` open the page in headless Chrome or Chromium to check what it shows; without
+Some tests of the dashboard and `baton app` open the page in headless Chrome or Chromium to check what it shows; without
 one installed they're skipped (set `BATON_TEST_CHROME` to its path if it isn't found). To look at
 the page with invented data, run `python3 tests/fakes/dashboard_sample.py sample.html`.
 See [HOW-IT-WORKS.md](HOW-IT-WORKS.md) for a walk through the code.

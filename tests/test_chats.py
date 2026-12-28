@@ -23,8 +23,11 @@ class ChatTest(AppTest):
         """Send a message like the page does. Returns the chat's id, once it's answered."""
         chat = self.post("chat/send", chat=chat, text=text, direct=direct)["chat"]
         if settle:
-            wait_for(lambda: not self.get(f"chat?id={chat}")["busy"], what="the answer")
+            self.settled(chat)
         return chat
+
+    def settled(self, chat):
+        wait_for(lambda: not self.get(f"chat?id={chat}")["busy"], what="the answer")
 
     def messages(self, chat, *kinds):
         return [m for m in self.get(f"chat?id={chat}")["messages"] if not kinds or m["kind"] in kinds]
@@ -286,6 +289,16 @@ class TheCommand(unittest.TestCase):
             self.assertEqual(read["mcp_servers.project"]["args"][2], "/work/rec\"ipes é😀")
             self.assertEqual({cmd[i + 1] for i, a in enumerate(cmd) if a == "--disable"}, set(tools.CHAT_OFF))
             self.assertIn("--ignore-user-config", cmd)
+
+    def test_git_lookups_are_allowed_and_said_in_plain_words(self):
+        asked = [("git_status", {}), ("git_log", {"path": "src"}), ("git_show", {"commit": "HEAD~1"}), ("git_diff", {}), ("git_branches", {})]
+        event = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": f"mcp__project__{n}", "input": a} for n, a in asked]}}
+        self.assertEqual(chats.looking_at(event), ["Checking what's changed in git", "Looking at the latest commits for src",
+                                                   "Looking at commit HEAD~1", "Looking at uncommitted changes", "Looking at branches and worktrees"])
+        start = {"type": "system", "subtype": "init", "tools": [f"mcp__project__{n}" for n in tools.READER_TOOLS]}
+        self.assertFalse(chats.more_than_reading(start))
+        for extra in ("Bash", "mcp__project__git_push"):
+            self.assertTrue(chats.more_than_reading(dict(start, tools=start["tools"] + [extra])))
 
     def test_where_jobs_overlap(self):
         for a, b, want in ((["src/a.py"], ["src/"], True), (["src/a"], ["src/ab"], False), ([], ["x"], True), (["."], ["x"], True),

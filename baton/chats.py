@@ -17,7 +17,7 @@ import threading
 import time
 import traceback
 
-from . import config, jobs, limits, prompts, runs, tools, watch, workers
+from . import checklist, config, jobs, limits, pictures, prompts, runs, tools, watch, workers
 
 NEWS_MAX = 60000     # characters of earlier conversation a session is given
 REPLY_SECONDS = 900  # for one answer
@@ -26,7 +26,7 @@ READING_SHOWN = 5    # the last things the chat looked at, while it answers
 AT_ONCE = 5          # jobs one answer may start
 TEXT_MAX = 100000    # characters in one message or task: it's handed to baton as an argument, and those have a limit
 REQUEST = re.compile(r"^[ \t]*```[ \t]*baton-job[ \t]*\n(.*?)^[ \t]*```[ \t]*$\n?", re.M | re.S)
-UNFINISHED = re.compile(r"^[ \t]*```[ \t]*baton-job\b.*\Z", re.M | re.S)
+UNFINISHED = re.compile(r"^[ \t]*```[ \t]*baton-(?:job|parts)\b.*\Z", re.M | re.S)
 LOST = re.compile(r"no conversation found|no rollout found|thread not found", re.I)
 
 
@@ -38,10 +38,12 @@ class Chats:
     def __init__(self, seen):
         self.lock = threading.RLock()
         self.watch = seen
+        self.heard = lambda chat, what: None  # told when an answer ends; see sounds.py
         self.moving = set()  # jobs the page is stopping or picking up right now, so what they were isn't news
         self.talking = {}  # chat id -> {"proc", "stopped", "reading"} while its model answers
         self.folder = runs.home() / "chats"
         self.folder.mkdir(parents=True, exist_ok=True)
+        self.waiting = pictures.Waiting(self.folder / "waiting")
         self.all = {}
         for path in self.folder.glob("*.json"):
             try:
@@ -95,11 +97,33 @@ class Chats:
             hidden = ("flags", "by", "tell")
             reading = self.talking.get(chat_id, {}).get("reading", [])
             return {"id": chat["id"], "title": chat["title"], "busy": chat["busy"], "looked": len(reading), "reading": reading[-READING_SHOWN:], "model": models["backup" if away else "first"],
-                    "model_why": f"{models['first']} hit its limit" if away else "",
+                    "model_why": f"{models['first']} hit its limit" if away else "", "parts": checklist.shown(chat, self.watch),
                     "messages": [{k: v for k, v in m.items() if k not in hidden} for m in chat["messages"]]}
 
+    # Pictures
+    def keep(self, chat, loaded):
+        """Put uploaded pictures in the chat's own folder, under names baton makes. Returns the names."""
+        names = []
+        for kind, data in loaded:
+            chat["pictures"] = chat.get("pictures", 0) + 1
+            names.append(pictures.new_name(chat["pictures"], kind))
+            pictures.save(pictures.private_folder(self.folder / chat["id"]) / names[-1], data)
+        return names
+
+    def files(self, chat, names):
+        return [self.folder / chat["id"] / name for name in names]
+
+    def picture(self, project, chat_id, name):
+        """The file of one picture in this chat. A name from anywhere else is just a name nobody knows."""
+        with self.lock:
+            chat = self.get(project, chat_id)
+            if name not in known(chat):
+                raise No("That picture isn't in this chat.")
+            return self.files(chat, [name])[0]
+
     # What you send
-    def send(self, project, chat_id, text, direct):
+    def send(self, project, chat_id, text, direct, tickets=()):
+        """tickets name pictures the page uploaded for this message."""
         if not project:
             raise No("Pick a project first.")
         self.watch.config(project)  # a mistake in the settings is said before anything is saved
@@ -107,14 +131,17 @@ class Chats:
             chat = self.get(project, chat_id) if chat_id else None
             if chat and chat["busy"] and not direct:
                 raise No("The chat is still answering your last message.")
+            loaded = [pictures.read(path) for path in self.waiting.paths(tickets or [], ("chat", project, chat_id or ""))]
             if not chat:
                 now = time.time()
-                chat = {"id": runs.new_id(), "project": project, "title": short(text, 70), "created": now, "updated": now, "count": 0,
+                chat = {"id": runs.new_id(), "project": project, "title": short(text, 70) or counted(loaded).capitalize(), "created": now, "updated": now, "count": 0,
                         "messages": [], "sessions": {}, "reported": {}, "busy": None, "first_back": 0}
                 self.all[chat["id"]] = chat
-            self.add(chat, "you", text=text, direct=direct)
+            names = self.keep(chat, loaded)
+            self.waiting.drop(tickets)
+            self.add(chat, "you", text=text, direct=direct, **with_some(pictures=names))
             if direct:
-                self.launch(chat, text)
+                self.launch(chat, text or f"The task is in the attached {'picture' if len(names) == 1 else 'pictures'}.", attached=names)
             else:
                 chat["busy"] = time.time()
                 self.save(chat)
@@ -143,12 +170,21 @@ class Chats:
             if not m or m.get("done"):
                 raise No("That was already started." if m else "There's nothing to start there.")
             m["done"] = time.time()
-            self.launch(chat, m["task"], m["touches"], m["flags"])
+            self.launch(chat, m["task"], m["touches"], m["flags"], m.get("attached", ()), m.get("part"))
+
+    def part(self, project, chat_id, key, what):
+        """You ticked, unticked or removed a part of the checklist. Only the page can ask for this."""
+        with self.lock:
+            chat = self.get(project, chat_id)
+            if not checklist.press(chat, key, what):
+                raise No("That part isn't on the list any more.")
+            self.save(chat)
 
     # The chat model's answer
     def reply(self, chat):
+        ended = "no_reply"
         try:
-            self.answer(chat)
+            ended = self.answer(chat)
         except Exception as e:
             traceback.print_exc()
             self.add(chat, "note", text=f"The chat couldn't answer: {e if isinstance(e, (config.ConfigError, tools.ToolMissing)) else type(e).__name__}.")
@@ -157,9 +193,12 @@ class Chats:
                 self.talking.pop(chat["id"], None)
                 chat["busy"] = None
                 self.save(chat)
+            if ended:
+                self.heard(chat, ended)
 
     def answer(self, chat):
-        """Ask the first choice, or the backup while the first is out. A limit moves on to the other one, once."""
+        """Ask the first choice, or the backup while the first is out. A limit moves on to the other one, once.
+        Returns what you should hear: 'reply', 'not_started' or 'no_reply', or None when a job is on its way or you stopped it."""
         cfg = self.watch.config(chat["project"])
         key, out = "backup" if chat["first_back"] > time.time() else "first", {}
         while True:
@@ -168,20 +207,25 @@ class Chats:
             missing = tools.missing(plan["tool"])
             got = {"how": "limit", "why": f"can't run here ({missing})"} if missing else self.ask(chat, key, plan, name, cfg)
             if got["how"] == "said":
+                if got["older"]:
+                    self.add(chat, "note", text=f"{name} was given this chat's latest {pictures.MOST} pictures. Older ones left out: {', '.join(got['older'])}.")
                 return self.said(chat, got["text"], name, got["session"])
             if got["how"] == "stopped":
-                return self.add(chat, "note", text="You stopped the answer.")
+                self.add(chat, "note", text="You stopped the answer.")
+                return None
             with self.lock:
                 chat["sessions"].pop(key, None)  # after any trouble, the next message starts from what's saved here
             if got["how"] == "lost":
                 continue
             if got["how"] == "error":
-                return self.add(chat, "note", text=f"{name} couldn't answer: {got['why']}. Send a message to try again.")
+                self.add(chat, "note", text=f"{name} couldn't answer: {got['why']}. Send a message to try again.")
+                return "no_reply"
             out[key] = f"{name} {got['why']}"
-            if key == "first":
+            if key == "first" and got["how"] != "blind":
                 chat["first_back"] = got.get("back") or time.time() + AWAY
             if other in out:
-                return self.add(chat, "note", text=f"No chat model can answer now: {out['first']}, and {out['backup']}. Your message is saved; send another to try again.")
+                self.add(chat, "note", text=f"No chat model can answer now: {out['first']}, and {out['backup']}. Your message is saved; send another to try again.")
+                return "no_reply"
             self.add(chat, "note", text=f"{out[key]}, so {cfg['chat'][other]} carries on from here.")
             key = other
 
@@ -190,7 +234,14 @@ class Chats:
             known = chat["sessions"].get(key) or {}
             known = known if known.get("plan") == name else {}  # the setting changed, so it's a new conversation for this model
             session, last = known.get("id"), chat["messages"][-1]["n"]
-            prompt = message_for(chat, session, known.get("seen", 0))
+            given, older = pictures_due(chat, known.get("seen", 0))
+            if given and not tools.sees(plan):
+                return {"how": "blind", "why": "can't see pictures"}
+            gone = [path.name for path in self.files(chat, given) if not path.is_file()]
+            given = [name for name in given if name not in gone]
+            files = self.files(chat, given)
+            prompt = message_for(chat, session, known.get("seen", 0), about_pictures(given, older, gone), checklist.told(chat, self.watch))
+            sent = tools.stdin_for(plan, prompt, files)
             talk = self.talking[chat["id"]]
             talk["reading"] = []  # the backup starts looking for itself
         att = {"tokens": {"input": 0, "output": 0, "cached": 0}, "files": [], "tests": [], "messages": [], "errors": [], "blocked": [],
@@ -204,13 +255,13 @@ class Chats:
                 if talk["stopped"]:
                     return {"how": "stopped"}
                 proc = talk["proc"] = subprocess.Popen(
-                    tools.chat_command(plan, chat["project"], prompts.chat(chat["project"]), session), cwd=desk, env=tools.clean_env(),
+                    tools.chat_command(plan, chat["project"], prompts.chat(chat["project"]), session, files), cwd=desk, env=tools.clean_env(),
                     umask=tools.USER_UMASK, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True, errors="replace", start_new_session=True)
             timer = threading.Timer(REPLY_SECONDS, lambda: (late.set(), end(proc)))
             timer.start()
             try:
                 try:
-                    proc.stdin.write(prompt)
+                    proc.stdin.write(sent)
                     proc.stdin.close()
                 except OSError:
                     pass  # it stopped before reading; its error output says why
@@ -255,25 +306,36 @@ class Chats:
         session = events.session or session
         with self.lock:
             chat["sessions"][key] = {"id": session, "plan": name, "seen": last}
-        return {"how": "said", "text": att["messages"][-1], "session": session}
+        return {"how": "said", "text": att["messages"][-1], "session": session, "older": older}
 
     def said(self, chat, text, name, session):
-        words, asked, wrong = requests(text, self.watch.config(chat["project"])["routes"])
+        text, lists, unlisted = checklist.wanted(text)
+        words, asked, wrong = requests(text, self.watch.config(chat["project"])["routes"], known(chat))
+        left = bool(wrong)  # whether a job it asked for wasn't started
         with self.lock:
             if words:
                 self.add(chat, "chat", text=words, model=name, by=session)
+            unlisted += [why for why in (checklist.change(chat, ask, self.watch) for ask in lists) if why]
+            self.save(chat)
+            for why in unlisted:
+                self.add(chat, "note", text=f"The chat changed its checklist in a way baton doesn't accept ({why}), so that was left out.")
             for why in wrong:
                 self.add(chat, "note", text=f"The chat asked for a job in a way baton doesn't accept ({why}), so that one wasn't started.")
             going = self.going(chat["project"])
             for n, ask in enumerate(asked):
+                part = checklist.named(chat, ask["part"]) if ask.get("part") else None
+                if ask.get("part") and not part:
+                    self.add(chat, "note", text=f"The chat said a job is for “{short(ask['part'], 80)}”, which isn't on the checklist, so the job doesn't count for any part.")
                 clash = next((g for g in going if overlap(g["touches"], ask["touches"])), None)
                 if clash or n >= AT_ONCE:
                     why = (f"Comes after “{short(clash['task'], 80)}”. Both may change the same files, so baton doesn't run them together. "
                            "Start it when that one is done." if clash else f"Baton starts at most {AT_ONCE} jobs at once.")
-                    self.add(chat, "held", task=ask["task"], touches=ask["touches"], flags=[], text=why)
+                    self.add(chat, "held", task=ask["task"], touches=ask["touches"], flags=[], text=why, **with_some(attached=ask.get("attached"), part=part))
+                    left = True
                 else:
-                    self.launch(chat, ask["task"], ask["touches"])
+                    self.launch(chat, ask["task"], ask["touches"], attached=ask.get("attached", ()), part=part)
                     going.append(ask)
+        return "not_started" if left else None if asked else "reply"
 
     # Jobs
     def going(self, project):
@@ -286,15 +348,37 @@ class Chats:
                     out.append(m)
         return out
 
-    def launch(self, chat, task, touches=(), flags=()):
-        """Start one ordinary background run. flags come from this file only, never from the page or a model."""
+    def of_job(self, job):
+        """The chat that asked for a job, also when it never started."""
+        with self.lock:
+            return next((c for c in self.all.values() if job and any(m.get("job") == job for m in c["messages"])), None)
+
+    def task_of(self, chat, job):
+        with self.lock:
+            return next((m["task"] for m in chat["messages"] if m.get("job") == job), "")
+
+    def still_going(self, chat, found, stopped):
+        """How many of a chat's jobs are running or about to, besides the ones that just stopped."""
+        with self.lock:
+            return sum(watch.status_of(found[m["job"]]) == "running" if m["job"] in found else m["starting"]
+                       for m in chat["messages"] if m["kind"] == "job" and m["job"] not in stopped)
+
+    def needing(self, chat, found):
+        """Whether any of a chat's jobs needs you."""
+        with self.lock:
+            return any(watch.needs_you(found[m["job"]], watch.status_of(found[m["job"]])) for m in chat["messages"] if m["kind"] == "job" and m["job"] in found)
+
+    def launch(self, chat, task, touches=(), flags=(), attached=(), part=None):
+        """Start one ordinary background run. flags come from this file only, never from the page or a model.
+        attached names pictures of this chat, which the run copies into its own folder."""
         project = chat["project"]
         if str(config.find_project(project)) != project:
             raise No("Baton would start this job in another folder, because this one has no .baton.json of its own. Add one first.")
         with self.lock:
             job = runs.new_id()
-            self.add(chat, "job", job=job, task=task, touches=list(touches), flags=list(flags), starting=True)
-            child = jobs.spawn(["run", *flags, "--", task], job, cwd=project)
+            checklist.started(chat, part, job, time.time())
+            self.add(chat, "job", job=job, task=task, touches=list(touches), flags=list(flags), starting=True, **with_some(attached=list(attached), part=part))
+            child = jobs.spawn(["run", *flags, *picture_flags(self.files(chat, attached)), "--", task], job, cwd=project)
         threading.Thread(target=child.wait, daemon=True).start()
 
     def tick(self):
@@ -320,7 +404,7 @@ class Chats:
         if run.id in self.moving or chat["reported"].get(run.id) == mark or (status == "interrupted" and jobs.outcome(run.id)[0]):
             return
         chat["reported"][run.id] = mark
-        self.add(chat, "report", job=run.id, status=status, task=m["task"], text=watch.report(run))
+        self.add(chat, "report", job=run.id, status=status, task=m["task"], text=watch.report(run), **with_some(unproven="check" if status == "done" and s.get("check") else ""))
 
     def not_started(self, chat, m):
         """A job whose baton ended before it made a run: refused, held back, or something was wrong."""
@@ -328,7 +412,7 @@ class Chats:
         if going or (runs.home() / "runs" / m["job"]).exists():
             return
         chat["messages"].remove(m)
-        same = {k: m[k] for k in ("task", "touches", "flags")}
+        same = {k: m[k] for k in ("job", "task", "touches", "flags", "attached", "part") if k in m}
         if code == 3:
             same["flags"] = m["flags"] + ["--reviewed"]
             self.add(chat, "refused", **same, text=text.split(" If the task only mentions them")[0])
@@ -377,7 +461,19 @@ def looking_at(event):
         given = given if isinstance(given, dict) else {}
         where = short(str(given.get("folder") or ""), 80)
         where = "" if where in (".", "./", "/") else where
-        if tool == "read_file":
+        path = short(str(given.get("path") or ""), 120)
+        path = "" if path in (".", "./") else path
+        if tool == "git_status":
+            out.append("Checking what's changed in git")
+        elif tool == "git_log":
+            out.append("Looking at the latest commits" + (f" for {path}" if path else ""))
+        elif tool == "git_show":
+            out.append(f"Looking at commit {short(str(given.get('commit')), 60)}" + (f", only {path}" if path else ""))
+        elif tool == "git_diff":
+            out.append("Looking at uncommitted changes" + (f" in {path}" if path else ""))
+        elif tool == "git_branches":
+            out.append("Looking at branches and worktrees")
+        elif tool == "read_file":
             out.append(f"Reading {short(str(given.get('path')), 120)}")
         elif tool == "list_files":
             out.append(f"Looking through {where or 'the project'}")
@@ -393,9 +489,42 @@ def back_at(att):
     return max(full, default=None)
 
 
+# Pictures
+def with_some(**some):
+    """Only what isn't empty, so a message without pictures is saved as it always was."""
+    return {k: v for k, v in some.items() if v}
+
+
+def counted(names):
+    return "a picture" if len(names) == 1 else f"{len(names)} pictures"
+
+
+def picture_flags(files):
+    return [x for path in files for x in ("--picture", str(path))]
+
+
+def known(chat):
+    """The names of every picture you added to this chat, with a message or a job's answer, oldest first."""
+    return [name for m in chat["messages"] for name in m.get("pictures", [])]
+
+
+def pictures_due(chat, seen):
+    """(the pictures a session that knows the messages up to `seen` still has to get, older ones it won't get)."""
+    due = [name for m in chat["messages"] if m["n"] > seen for name in m.get("pictures", [])]
+    return due[-pictures.MOST:], due[:-pictures.MOST]
+
+
+def about_pictures(given, older, gone):
+    lines = [f"Pictures attached here, in this order: {', '.join(given)}."] if given else []
+    lines += [f"Older pictures that were left out, so you haven't seen them: {', '.join(older)}."] if older else []
+    lines += [f"Pictures whose files are gone, so you can't see them: {', '.join(gone)}."] if gone else []
+    return "\n".join(lines)
+
+
 # Job requests
-def requests(text, routes=()):
-    """(the answer without its requests, [{"task", "touches"}], [what's wrong with the others])."""
+def requests(text, routes=(), names=()):
+    """(the answer without its requests, [{"task", "touches", "attached" if any}], [what's wrong with the others]).
+    names are the chat's own pictures, the only ones a request can ask for."""
     good, wrong = [], []
     for block in REQUEST.findall(text):
         try:
@@ -403,16 +532,23 @@ def requests(text, routes=()):
         except ValueError:
             wrong.append("it isn't valid JSON")
             continue
-        if not isinstance(ask, dict) or set(ask) - {"task", "touches"}:
-            wrong.append("only a task and what it touches can be given")
+        if not isinstance(ask, dict) or set(ask) - {"task", "touches", "pictures", "part"}:
+            wrong.append("only a task, what it touches, its pictures and its part can be given")
         elif not isinstance(ask.get("task"), str) or not ask["task"].strip():
             wrong.append("there's no task in it")
         elif len(ask["task"]) > TEXT_MAX:
             wrong.append("its task is too long")
         elif not isinstance(ask.get("touches", []), list) or not all(isinstance(t, str) for t in ask.get("touches", [])):
             wrong.append("'touches' should be a list of paths")
+        elif not isinstance(ask.get("pictures", []), list) or not all(isinstance(p, str) and p in names for p in ask.get("pictures", [])):
+            wrong.append("it names a picture that isn't in this chat")
+        elif not isinstance(ask.get("part", ""), str):
+            wrong.append("'part' should be one part's id or name")
+        elif len(set(ask.get("pictures", []))) > pictures.MOST:
+            wrong.append(f"it has more than {pictures.MOST} pictures")
         else:
-            good.append({"task": without_route(ask["task"].replace("\0", "").strip(), routes), "touches": ask.get("touches", [])})
+            good.append({"task": without_route(ask["task"].replace("\0", "").strip(), routes), "touches": ask.get("touches", []),
+                         **with_some(attached=list(dict.fromkeys(ask.get("pictures", []))), part=ask.get("part", "").strip())})
     rest = REQUEST.sub("", text)
     if UNFINISHED.search(rest):
         wrong.append("it was cut off")
@@ -447,10 +583,11 @@ def overlap(a, b):
 
 
 # What a session is told
-def message_for(chat, session, seen):
-    """The prompt for a chat's latest message: what this session hasn't seen, then your words."""
+def message_for(chat, session, seen, about="", parts=""):
+    """The prompt for a chat's latest message: what this session hasn't seen, then your words. about says which
+    pictures come with it, and parts is the checklist as it stands."""
     asked = next(m for m in reversed(chat["messages"]) if m["kind"] == "you" and not m["direct"])
-    lines, room, left_out = [], NEWS_MAX, False
+    lines, room, left_out = [parts] if parts else [], NEWS_MAX, False
     for m in reversed(chat["messages"]):
         if m is asked or m["n"] <= seen or (session and m.get("by") == session):
             continue
@@ -464,17 +601,22 @@ def message_for(chat, session, seen):
         lines.append("(Earlier messages are left out.)")
     news = "\n\n".join(reversed(lines))
     why = "Another model may have written the chat's part."
-    return prompts.chat_message(asked["text"], news, not session, f"=== {secrets.token_hex(4)} ===", why)
+    return (about + "\n\n" if about else "") + prompts.chat_message(words(asked), news, not session, f"=== {secrets.token_hex(4)} ===", why)
+
+
+def words(m, key="pictures"):
+    """A message's text, and the names of the pictures that came with it."""
+    return "\n".join(x for x in (m.get("text", "") if key == "pictures" else m["task"], f"[With {', '.join(m[key])}]" if m.get(key) else "") if x)
 
 
 def told(m):
     kind, text = m["kind"], m.get("text", "")
     if kind == "you":
-        return ("The person sent this straight to baton as a job: " if m["direct"] else "The person: ") + text
+        return ("The person sent this straight to baton as a job: " if m["direct"] else "The person: ") + words(m)
     if kind == "chat":
         return "The chat: " + text
     if kind == "job":
-        return (f"Baton started job {m['job']}" + (", because the person overrode the refusal" if "--reviewed" in m["flags"] else "") + f": {m['task']}")
+        return (f"Baton started job {m['job']}" + (", because the person overrode the refusal" if "--reviewed" in m["flags"] else "") + (f", for part {m['part'].split('/')[1]}" if m.get("part") else "") + f": {words(m, 'attached')}")
     if kind == "report":
         return f"Job {m['job']} ended ({m['status']}). Its report:\n{text}"
     if kind == "refused":
@@ -483,7 +625,7 @@ def told(m):
         return f"Not started: {m['task']}\n{text}"
     if kind == "failed":
         return f"This job couldn't start: {m['task']}\n{text}"
-    return "Baton: " + (m.get("tell") or text)
+    return "Baton: " + words(dict(m, text=m.get("tell") or text))
 
 
 def short(text, width):

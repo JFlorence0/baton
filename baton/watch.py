@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import config, dashboard, engine, proof, runs, usage
+from . import card, config, dashboard, engine, proof, runs, testruns, usage
 from .overview import status_of
 from .workers import answer_text
 
@@ -22,6 +22,8 @@ class Watch:
         self.saved = {}       # run folder -> (state.json's time and size, Run)
         self.configs = {}     # project -> (its files' times, config or ConfigError)
         self.plans_read = {}  # project -> (when, cards)
+        self.cards = {}       # run id -> (what it was made from, its card)
+        self.unproven = {}    # run id -> (its Run, "" or what a test that still failed makes of a job that ended as done)
         self.ended = {}       # run id -> (its Run and config, what its page shows): a long run's proof takes a while
 
     def runs(self):
@@ -82,6 +84,29 @@ class Watch:
                 self.plans_read[project] = (time.time(), cards)
         return cards, dashboard.thresholds(cfg)
 
+    def card(self, run):
+        """A job's card. Made again only when something it's made from changed; the counting itself is done by the job's own baton."""
+        status, cfg = status_of(run), self.config_or_example(run.state["project"])
+        mark = (run, cfg, status, _mtime(run.dir / "changes.json"))
+        old = self.cards.get(run.id)
+        if old and all(a is b or (a == b and i > 1) for i, (a, b) in enumerate(zip(old[0], mark))):
+            made = old[1]
+        else:
+            made = dict(card.of(run, status, cfg), next=next_plan(cfg, run.state) if status != "done" else None, can=can_do(cfg, run, status), stronger=stronger(cfg, run, status))
+            with self.lock:
+                self.cards[run.id] = (mark, made)
+        return dict(brief(run, status), **made)
+
+    def brief(self, run, status):
+        """One job in the list, with whether a job that ended as done has a test that still failed: baton ended those as done once."""
+        if status != "done":
+            return brief(run, status)
+        old = self.unproven.get(run.id)
+        if not old or old[0] is not run:
+            pattern = self.config_or_example(run.state["project"])["test_command_pattern"]
+            old = self.unproven[run.id] = (run, self.doubt(run, pattern))
+        return dict(brief(run, status), unproven=old[1])
+
     def detail(self, run):
         """Everything one job's page shows."""
         status, cfg = status_of(run), self.config_or_example(run.state["project"])
@@ -92,6 +117,11 @@ class Watch:
         if status != "running":
             self.ended[run.id] = (run, cfg, shown)
         return shown
+
+    @staticmethod
+    def doubt(run, pattern):
+        tests = testruns.result(run, pattern)
+        return "" if tests["state"] != "failed" else "check" if engine.to_check(run, tests) else "unfinished"
 
     def _detail(self, run, status, cfg):
         s = run.state
@@ -105,14 +135,11 @@ class Watch:
         for path in run.files_touched():  # from runs saved before edits had a time
             files.setdefault(path, {"path": path, "count": 0, "t": 0})
         ended = status != "running"
-        onward = next_plan(cfg, s) if status != "done" else None
-        can = [] if status == "done" else ["stop"] if not ended else (["answer"] if status == "needs_decision" else ["retry"])
-        can += ["handover"] if onward else []
-        can += ["dismiss"] if needs_you(run, status) else []
-        return dict(brief(run, status), reason=s["reason"], plans=plans_said(s), model_id=atts[-1].get("model_id") if atts else None,
+        onward, can = next_plan(cfg, s) if status != "done" else None, can_do(cfg, run, status)
+        return dict(brief(run, status), reason=s["reason"], pictures=s.get("pictures", []), plans=plans_said(s), model_id=atts[-1].get("model_id") if atts else None,
                     last_what=events[-1]["what"] if events else "starting", files=list(files.values()), tests=usage.tests_result(run),
                     handoffs=sum(usage.changes(atts)), events=events, next=onward, can=can,
-                    question=re.sub(r"\s*NEEDS_DECISION:\s*", "\n\n", engine.last_message(s) or s.get("decision") or "").strip() if status == "needs_decision" else "",
+                    question=card.question(s) if status == "needs_decision" else "", card=self.card(run), full=card.full(run),
                     report=report(run) if ended else "", proof=proof.show(run, cfg) if ended else "")
 
 
@@ -168,12 +195,29 @@ def plans_said(s):
     return re.sub(r"\Abalance: ", "", (s.get("balance") or {}).get("line") or "")
 
 
+def can_do(cfg, run, status):
+    """The buttons a job has now."""
+    if status == "done":
+        return []
+    can = ["stop"] if status == "running" else ["answer"] if status == "needs_decision" else ["retry"]
+    return can + (["stronger"] if stronger(cfg, run, status) else []) + (["handover"] if next_plan(cfg, run.state) else []) + (["dismiss"] if needs_you(run, status) else [])
+
+
+def stronger(cfg, run, status):
+    """The route's stronger model, when this job can go to it now. Else None."""
+    try:
+        up = None if status in ("running", "done") else engine.stronger_plan(cfg, run.state)
+        return up and f"{up['model']} {up['effort']}"
+    except config.ConfigError:
+        return None
+
+
 def next_plan(cfg, s):
     """The model `baton continue --switch` would hand it to, or None when the route never switches."""
     try:
         route = cfg["routes"][s["route"]]
-        target = config.plan(route[engine.switch_to(cfg, route, s["current"], s["out"])], cfg)
-        return target and f"{target['model']} {target['effort']}"
+        target = config.plan(route[engine.switch_to(cfg, route, s["current"], s["out"], s)], cfg)
+        return target and not engine.blind(target, s) and f"{target['model']} {target['effort']}" or None
     except (KeyError, config.ConfigError):
         return None  # the route is gone from the config, or has a mistake
 

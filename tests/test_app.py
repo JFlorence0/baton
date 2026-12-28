@@ -5,9 +5,15 @@ import re
 import signal
 import socket
 import stat
+import struct
+import sys
 import unittest
 
 from app_helpers import AppTest, wait_for
+from helpers import ROOT
+
+sys.path.insert(0, str(ROOT))
+from baton import app  # noqa: E402
 
 
 class WhoMayAsk(AppTest):
@@ -15,32 +21,17 @@ class WhoMayAsk(AppTest):
         super().setUp()
         self.open_app()
 
-    def test_only_this_launchs_secret_opens_anything(self):
-        for path in ("/", "/dashboard", "/api/state", "/api/job?id=x", "/?key=wrong", "/api/state?key=" + self.key):
+    def test_only_a_signed_in_browser_gets_anything(self):
+        value = self.cookie.split("=")[1]
+        for path in ("/", "/dashboard", "/api/state", "/api/job?id=x", "/?code=wrong", "/?key=" + value, "/api/state?code=" + self.sign_in_code()):
             status, headers, text = self.ask("GET", path, secret=False)
             self.assertEqual(status, 403, path)
             self.assertNotIn("Set-Cookie", headers)
             self.assertNotIn(str(self.project), text)
-        for cookie in ("baton-1=" + self.key, self.cookie + "x", self.cookie.split("=")[0] + "="):
+        for cookie in ("baton-1=" + value, self.cookie + "x", self.cookie.split("=")[0] + "="):
             self.assertEqual(self.ask("GET", "/api/state", headers={"Cookie": cookie})[0], 403, cookie)
         self.assertEqual(self.ask("POST", "/api/project", {"path": "x"}, secret=False)[0], 403)
         self.assertEqual(self.ask("GET", "/")[0], 200)
-
-    def test_a_new_launch_has_a_new_secret(self):
-        old, key = self.cookie, self.key
-        self.close_app()
-        self.open_app()
-        self.assertNotEqual(self.key, key)
-        self.assertEqual(self.ask("GET", "/api/state", headers={"Cookie": f"baton-{self.port}={old.split('=')[1]}"})[0], 403)
-
-    def test_the_secret_moves_to_a_cookie_no_script_or_other_site_gets(self):
-        status, headers, _ = self.ask("GET", f"/?key={self.key}", secret=False)
-        self.assertEqual((status, headers["Location"]), (303, "/"))
-        for flag in ("HttpOnly", "SameSite=Strict"):
-            self.assertIn(flag, headers["Set-Cookie"])
-        for f in self.home.rglob("*"):  # and it's never written down
-            if f.is_file():
-                self.assertNotIn(self.key.encode(), f.read_bytes(), f)
 
     def test_another_name_for_this_computer_is_refused(self):
         for host in (f"localhost:{self.port}", f"evil.test:{self.port}", "127.0.0.1", "127.0.0.1:1", None):
@@ -69,13 +60,38 @@ class WhoMayAsk(AppTest):
                 s.settimeout(2)
                 self.assertNotEqual(s.connect_ex(address), 0, address)
 
-    def test_the_page_runs_only_its_own_script_and_loads_nothing(self):
+    def test_the_manifest_and_icons_need_no_sign_in_and_nothing_else_comes_with_them(self):
+        self.assertEqual(sorted(app.OPEN), ["/logo/baton-icon-192.png", "/logo/baton-icon-512.png", "/logo/baton-icon.png",
+                                            "/logo/baton-logo-dark-slate.svg", "/logo/baton-logo-light-slate.svg", "/manifest.webmanifest"])
+        for path, kind in app.OPEN.items():
+            status, headers, _ = self.ask("GET", path, secret=False)
+            self.assertEqual((status, headers["Content-Type"], headers["Cache-Control"]), (200, kind, "no-store"), path)
+            self.assertEqual(self.ask("GET", path, secret=False, headers={"Sec-Fetch-Site": "cross-site"})[0], 403)
+            self.assertEqual(self.ask("GET", path, secret=False, headers={"Host": "evil.test"})[0], 403)
+        for path in ("", "../dashboard.png", "%2e%2e/dashboard.png", "/etc/hosts", "nope.svg", "baton-logo-dark-plum.svg"):
+            self.assertEqual(self.ask("GET", "/logo/" + path, secret=False)[0], 403, path)
+            self.assertEqual(self.ask("GET", "/logo/" + path)[0], 404, path)
+
+    def test_the_manifests_icons_are_the_sizes_it_says(self):
+        manifest = json.loads(self.ask("GET", "/manifest.webmanifest", secret=False)[2])
+        self.assertEqual((manifest["name"], manifest["display"], manifest["start_url"]), ("Baton", "standalone", "/"))
+        self.assertEqual([i["sizes"] for i in manifest["icons"]], ["192x192", "512x512", "1024x1024"])
+        for icon in manifest["icons"]:
+            data = (app.LOGO / icon["src"].rpartition("/")[2]).read_bytes()
+            self.assertEqual("{}x{}".format(*struct.unpack(">II", data[16:24])), icon["sizes"])
+
+    def test_the_page_runs_only_its_own_script_and_loads_only_its_logo(self):
         _, headers, html = self.ask("GET", "/")
         self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
         self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
         policy = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', html).group(1)
         self.assertRegex(policy, r"default-src 'none'.*script-src 'sha256-[^']+';.*connect-src 'self'")
         self.assertEqual(html.count("<script"), 1)
+        self.assertIn("img-src 'self'", policy)
+        logo = r'(?:href|src|srcset)="/logo/([^"]+)"'
+        self.assertEqual(set(re.findall(logo, html)), set(app.LOGO_FILES) - {"baton-icon-192.png", "baton-icon-512.png"})
+        html = html.replace('<link rel="manifest" href="/manifest.webmanifest">', "", 1)
+        html = re.sub(r'<link rel="[a-z-]+"(?: type="image/svg\+xml")? LOGO(?: media="[^"]+")?>', "", re.sub(logo, "LOGO", html))
         for loads in ("http://", "https://", "src=", "<link", "@import", "url(", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "Function("):
             self.assertNotIn(loads, html)
 
@@ -94,6 +110,7 @@ class Projects(AppTest):
         s = self.get("state")
         self.assertEqual((s["project"], [j["id"] for j in s["other"]]), (here, [mine]))
         self.assertEqual({p["name"]: p["needs"] for p in s["projects"]}, {"project": 1, "planner": 1})  # the count for the other one
+        self.assertEqual({p["name"]: p["running"] for p in s["projects"]}, {"project": 0, "planner": 0})
         self.assertNotIn("last week", json.dumps(s))
         self.assertIn("isn't in this project", self.get(f"job?id={theirs}", 400)["error"])
         self.post("project", path=str(planner.resolve()))
@@ -135,7 +152,7 @@ class LiveJobs(AppTest):
         self.assertLess(d["last"] - d["since"], 30)
         self.baton("stop", run_id)
         d = self.get(f"job?id={run_id}")
-        self.assertEqual((d["status"], d["can"], d["next"]), ("stopped", ["retry", "handover"], "gpt-6.2-sol medium"))
+        self.assertEqual((d["status"], d["can"], d["next"]), ("stopped", ["retry", "stronger", "handover"], "gpt-6.2-sol medium"))
         self.assertIn("You stopped it", d["report"])
 
     def test_everything_that_happened_is_there_in_order(self):
@@ -175,7 +192,7 @@ class LiveJobs(AppTest):
         os.kill(self.saved(run_id)["pid"], signal.SIGKILL)
         self.open_app()
         d = wait_for(lambda: self.get(f"job?id={run_id}"), what="the job")
-        self.assertEqual((d["status"], d["can"]), ("interrupted", ["retry", "handover", "dismiss"]))
+        self.assertEqual((d["status"], d["can"]), ("interrupted", ["retry", "stronger", "handover", "dismiss"]))
         self.assertIn("Baton ended before the job did", d["report"])
 
 
@@ -183,9 +200,9 @@ class StartingAndClosing(AppTest):
     def test_it_opens_the_browser_and_keeps_its_files_private(self):
         self.open_app()
         address = wait_for(lambda: self.opened.exists() and self.opened.read_text().strip(), what="the browser")
-        self.assertEqual(address, f"http://{self.host}/?key={self.key}")
-        for f in (self.home / "app").iterdir():
-            self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o600, f)
+        self.assertRegex(address, rf"^http://{self.host}/\?code=[\w-]{{32}}$")
+        for f in (self.home / "app").rglob("*"):
+            self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o700 if f.is_dir() else 0o600, f)
         self.assertEqual(stat.S_IMODE((self.home / "app").stat().st_mode), 0o700)
 
     def test_a_second_one_only_opens_the_first_ones_page_again(self):
@@ -194,7 +211,10 @@ class StartingAndClosing(AppTest):
         code, out = self.baton("app", env=self.app_env())
         self.assertEqual(code, 0, out)
         self.assertIn("already running", out)
-        wait_for(lambda: len(set(self.opened.read_text().split())) == 1 and len(self.opened.read_text().split()) == 2, what="the page to open again")
+        first, second = self.opened.read_text().split()
+        self.assertEqual(first.split("?")[0], second.split("?")[0])
+        self.assertNotEqual(first, second)  # each with a code of its own
+        self.assertEqual(self.ask("GET", second.partition(self.host)[2], secret=False)[0], 303)
 
     def test_closing_it_leaves_jobs_running_and_reopening_shows_them(self):
         self.scenario(claude=["hangs"])

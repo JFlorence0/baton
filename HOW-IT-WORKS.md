@@ -90,6 +90,9 @@ A plain walk through one run, then where each part lives.
    tests to run). It writes it before the first edit and updates it after a decision or a finished
    stage. Baton's handoff marks the note as behind and lists the files changed since.
 
+   It keeps `tasks.md` too, for the job's card in the app: a title and 2 to 7 tasks, ticked as they finish. Baton copies what it
+   says into `state.json`, and writes it again if a worker loses it, so it lasts through handoffs, retries and answers.
+
 9. **When the worker stops, baton decides what happens next** (`engine.py`):
    - **Done:** report.
    - **Usage limit** (recognised from `limits.json`, only in error output): note it, then start
@@ -110,6 +113,11 @@ A plain walk through one run, then where each part lives.
    - **Not finished:** the worker says so on its `RESULT:` line. Baton moves the work up once, with the
      handoff: to the route's `escalate` plan, or else to a stronger route's first choice. A route whose
      backup is `stop` and has no `escalate` stops instead, and `baton continue` can pick it up.
+   - **"Finished", but it isn't:** if a test that baton saw fail wasn't seen to pass since, or the worker marked a task as failed,
+     the run ends as not finished, with exit code 1. Baton doesn't retry it by itself. Failures seen before the first edit don't count
+     (`testruns.py` decides which commands are tests, and which later run covers which earlier one). If every task is done and the
+     worker's `ALREADY_FAILING:` lines account for every failure, the run is done and the report says which tests to check. That
+     needs the failing test or file to be known, and baton not to have seen it pass earlier in the run.
    - **Checks failed:** judged on the worker's final `CHECKS:` line, or else its last test run. A
      test that failed midway and later passed is fine; a test that already failed before any edit
      is reported separately and not counted; `CAUSE_NOT_FOUND` counts as a failure. A test that
@@ -138,6 +146,8 @@ It never balances again: a run stays on the tool it's on.
 out or can't run. That's for when a worker was cut
 off, or when a real limit wasn't recognised because the wording changed.
 
+`--stronger` hands it to the route's `escalate` plan instead, if there is one that can run now.
+
 `baton dismiss <run-id>` notes `dismissed` in the run's `state.json` and changes nothing else: the
 status, `updated` time and history stay. The dashboard leaves dismissed runs out of "Needs you",
 `baton status` leaves them out of its "waiting for you" reminder (they stay in its list),
@@ -157,23 +167,58 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 `baton app` is one small web server (`app.py`) and one page (`app.html`), which asks it for news every 1.5 seconds.
 
 - **Every request** is checked before anything else: its Host must be the server's own `127.0.0.1:port`, a POST must name
-  the page itself as its Origin, and the cookie must hold this launch's secret. The secret is never written to a
-  file. A second `baton app` asks the first to open its page again.
+  the page itself as its Origin, and the cookie must be the one made from the key in `~/.baton/app/key` (`signin.py`). Only the manifest and the
+  logo's files, by exact name, are given without it.
+- **Signing in.** `baton app` leaves the hash of a random code as an empty file and opens the page with that code. Using it deletes the file, so it works once.
+- **Only one** (`launch.py`): the running app holds a lock and notes its port there. Another `baton app` finds that and only opens the page.
+- **In the background** (`background.py`) launchd starts `~/.baton/app/start.py`, a copy of `starter.py`, which starts baton. It's outside baton's
+  folder so that it can still say so when macOS doesn't let it into that folder. The app then tries reading and writing the selected project from a process of its own, as a worker would.
+- **Updating** (`update.py`): the page's look at the app also compares baton's files with those it started with. "Restart" starts the new code
+  once with an empty home folder. If that works and nothing is in progress, the app replaces itself in the same process (`exec`), keeping the lock,
+  so its jobs and launchd notice nothing. The page sees another version answer, keeps the unsent words and pictures in the browser, and reloads.
 - **Watching** (`watch.py`) only reads run folders, so a job shows up the same way wherever it was started. It reads a
   `state.json` again only when it changed.
+- **A job's card** (`card.py`) is made from `state.json` and `changes.json`, and made again only when one of them changed. The page's
+  server never runs git for it. The run's own baton counts (`changes.py`), on a thread of its own, a few seconds after an edit and once at the
+  end: it compares each file its workers touched with the commit noted at the start, or with the copy it made of a file that
+  already had changes. Files the chat's reader would hide are neither copied nor compared.
+- **The checklist** (`checklist.py`) is saved in the chat. The model writes a `baton-parts` block, and names the part in a job
+  request. A part's state is worked out from its jobs each time it's shown: a job that began after another ended replaces it, and jobs that
+  ran side by side all count. The model gets the list as it stands with every message.
 - **A chat** (`chats.py`) is one file, `~/.baton/chats/<id>.json`. Your message goes to `claude -p` or `codex exec`
   with every built-in tool turned off and one small server of baton's own (`reader.py`), which lists, reads and
-  searches files in that one project. `BATON_WORKER=1` is set as for workers. If a tool ever reports that it has
-  or used anything else, baton stops it. That the real programs obey this was checked with real calls to both.
+  searches files in that one project, and looks at its git. `BATON_WORKER=1` is set as for workers. If a tool ever
+  reports that it has or used anything else, baton stops it. That the real programs obey this was checked with real
+  calls to both, when the reader only had its file tools.
+- **Git in the chat** is five fixed tools. No command or option comes from the model: a commit is checked and turned
+  into its hash, and a path goes after `--` as a literal. Git runs without optional locks, with every transport
+  blocked, and with hooks, fsmonitor, filters, pager, external diff and text conversion off. Diffs come from
+  `diff-tree`, `diff-index` and `diff-files`, which don't rewrite the index. Before showing one, the history, index
+  and hidden files on disk are checked for content or renames that tie a file to a hidden name; if that check can't
+  finish, no diff is shown.
 - **Sessions.** Each model resumes its own session, and gets only what it hasn't seen: reports, refusals, and what the other
   model said. A lost or broken session, or the backup's first message, gets the conversation so far (the newest 60,000 characters).
-- **A job request** is a fenced block marked `baton-job` holding JSON with `task` and `touches`, and nothing else. A
+- **Pictures** (`pictures.py`). The page shrinks them and uploads each to `/api/picture`, the one route with a limit of its own
+  (2.5 MB; everything else keeps 1 MB) and the same checks as the rest. The server reads the bytes to see what they are, names the file, and gives
+  the page a ticket that only works for that chat or job. Claude gets image blocks with `--input-format stream-json`, Codex gets
+  `--image`. Without new pictures both commands are what they always were. A job is started with `--picture <file>`, and its run
+  copies them. `state.json` notes which attempt was given which, and which models couldn't see them (`blind`). A worker
+  that can't see one ends with `CANT_SEE_PICTURES`. For Grok, baton looks for the picture itself in the answer to its `read_file`,
+  and stops it if it edits first. Either way the attempt counts for nothing and the route's next model starts over.
+- **Talking** is all in `app.html`, on the browser's own `SpeechRecognition`, so the server has no part in it. It's set to `processLocally`
+  unless you allowed online and this computer can't do it. Each time the browser ends a session the page starts another, and takes
+  words only from the current one. Words that may still change are in the box itself, and are replaced where they stand.
+- **A job request** is a fenced block marked `baton-job` holding JSON with `task`, `touches` and maybe `pictures`, by name, and nothing else. A
   request with any other key is dropped, and the page says so. A route name in front of the task is removed. Baton then compares `touches` with the jobs
   this project's chats have running; not knowing counts as overlapping. The job is started with
   `baton run -- <task>` in its own session, so nothing that ends the app ends it.
 - **Reports.** Once a second the app looks at the jobs its chats started. One that ended gets its report posted once, also
   if it ended while the app was closed. One that never became a run is shown as refused, held back or
   failed, from baton's exit code and words. `--reviewed` is added only by your button, and only to a task baton refused in that chat.
+- **Sounds and notifications** (`sounds.py`). Once a second the server compares every run, and every background job that never
+  became one, with how it was a second before. How things were when the app started is the starting point, so nothing older is heard.
+  What stopped is held for 2 seconds, then told together. The server plays it with `afplay`; without that, the page makes a tone.
+  A run whose baton seems gone is looked at twice, as it may just be saving its end. The page can only send a sound's name from a fixed list.
 - **Answer, retry and hand over** are `baton continue` in the background, and the page waits until it's going or says why not.
 
 ## The files
@@ -197,11 +242,20 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/proof.py` | `baton show`: one run's models asked for and reported, sessions, files, tests and handoffs. |
 | `baton/dashboard.py`, `baton/dashboard.html` | `baton dashboard`: the same data as `baton usage` and `baton show` in one page, saved as `~/.baton/dashboard.html` (600). |
 | `baton/app.py`, `baton/app.html` | `baton app`: the local server, who may ask, the project picker, the buttons, and its page. |
+| `baton/card.py` | What a job's card says: the worker's title, summary and tasks, and baton's own facts. |
+| `baton/changes.py` | The lines a run changed, compared with how the project was when it started. |
+| `baton/testruns.py` | Which commands ran tests, what came of them, and which failures are still open. |
+| `baton/checklist.py` | The checklist of bigger work on top of a chat. |
 | `baton/chats.py` | The app's chats: asking the model, job requests, the backup, reports. |
-| `baton/reader.py` | The chat's only tool: list, read and search one project's files. |
+| `baton/pictures.py` | Pictures: what counts as one, their names, and uploads waiting for their message. |
+| `baton/reader.py` | The chat's only tool: list, read and search one project's files, and look at its git. |
+| `baton/launch.py`, `baton/signin.py` | Only one app at a time and opening its page; the key, the cookie and the codes. |
+| `baton/background.py`, `baton/starter.py`, `baton/update.py` | Starting at login on a Mac, what macOS allows, and restarting with new code. |
+| `baton/sounds.py` | The app's sounds, and what its notifications say. |
 | `baton/watch.py` | What the app shows about runs: the list, one job's timeline, what you can do to it. |
 | `baton/jobs.py` | Background jobs: starting one detached, and stopping a run with its worker. |
 | `baton/limits.json`, `limits.py` | The usage-limit wording for each tool, Grok's "too many requests" wording, and the code that matches them. |
+| `docs/logo/` | The logo in four colors. The app uses slate: the logo with no background, for light and dark, as the tab icon and in the header, and `baton-icon.png` for the Dock, with two smaller sizes made from it. |
 | `skills/` | The Claude Code and Codex skills that make chats hand work to baton. |
 | `tests/` | Tests, and the pretend `claude`, `codex` and `grok` they run against. `test_refusals_live.py` is the one exception: when you set `BATON_LIVE_JUDGE`, it asks the real sorter models about invented tasks. |
 
@@ -212,6 +266,10 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
   state.json             everything baton knows, rewritten as events arrive
   handoff.md             what a backup model is given
   note.md                the worker's own note
+  tasks.md               the worker's task list, for the job's card
+  start/                 the commit it started from, and copies of files that already had changes
+  changes.json           the files it changed, with line counts (the lines are in changes.diff.json)
+  pictures/              the pictures that came with the task or an answer, if any
   events.jsonl           every raw event from every attempt
   attempt-1.prompt.txt   exactly what each attempt was told
   attempt-1.stderr

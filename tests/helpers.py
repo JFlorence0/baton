@@ -25,6 +25,8 @@ PROJECT_CONFIG = {
 
 
 class BatonTest(unittest.TestCase):
+    launcher = BATON  # a test that changes baton's code runs a copy of it
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="baton-test-"))
         self.project = self.tmp / "project"
@@ -45,12 +47,13 @@ class BatonTest(unittest.TestCase):
         env.update(BATON_CLAUDE=str(FAKES / "claude"), BATON_CODEX=str(FAKES / "codex"),
                    BATON_GROK=str(FAKES / "grok"), BATON_GROK_WAIT="0.1",
                    FAKE_DIR=str(self.fake), BATON_HOME=str(self.home), HOME=str(self.tmp / "user"),
+                   BATON_LAUNCHCTL="/usr/bin/false",  # never this Mac's real launchd
                    CODEX_HOME=str(self.tmp / "user" / ".codex"),
                    ANTHROPIC_API_KEY="sk-test", ANTHROPIC_AUTH_TOKEN="t", OPENAI_API_KEY="sk-test", CODEX_API_KEY="c")
         return env
 
     def baton(self, *args, wait=True, env=None, stdin=None, cwd=None):
-        cmd = [sys.executable, str(BATON), *args]  # the Python running the tests runs baton too
+        cmd = [sys.executable, str(self.launcher), *args]  # the Python running the tests runs baton too
         full_env = dict(self.env(), **(env or {}))
         if not wait:
             return subprocess.Popen(cmd, cwd=cwd or self.project, env=full_env, stdout=subprocess.PIPE,

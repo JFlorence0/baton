@@ -29,6 +29,7 @@ def show(run, cfg):
              f"project: {s['project']}",
              "task: " + s["task"].replace("\n", "\n      "),
              f"route: {s['route']}, because {s['reason']}"] + [
+             f"picture: {run.picture(name)}" for name in s.get("pictures", [])] + [
              "refusal check: " + n.removeprefix("baton → ") for n in s.get("refusal_check", [])] + area_lines(s) + balance_lines(s) + [
              f"started {s['started']}, last update {s['updated']}",
              "attempts:"] + (body or ["  none"])
@@ -119,6 +120,8 @@ def takeover_reason(atts, i, s=None):
         return f"moved up from {describe(before)} {after}, starting from the handoff note"
     if before.get("outcome") == "limit":
         return f"handoff: took over from {describe(before)} when its usage limit ran out"
+    if before.get("outcome") == "cant_see":
+        return f"handoff: took over from {describe(before)}, which couldn't see the pictures"
     if before.get("outcome") == "too_many_requests":
         return f"handoff: took over from {describe(before)} when it still said too many requests after waiting (not a used-up plan)"
     return f"handoff: took over from {describe(before)} with `baton continue --switch`"

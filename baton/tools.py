@@ -1,4 +1,5 @@
 """How to call Claude Code, Codex and Grok Build: where they are, a clean environment, and the exact commands."""
+import base64
 import glob
 import json
 import os
@@ -12,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import limits
+from . import limits, pictures
 
 # Removed from every worker's environment so runs use your plans, not API billing.
 API_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY")
@@ -25,6 +26,9 @@ GROK_ENV = {"GROK_DISABLE_API_KEY_AUTH": "1", "GROK_MEMORY": "0", "GROK_WORKFLOW
             **{f"GROK_{who}_{what}_ENABLED": "0" for who in ("CLAUDE", "CURSOR")
                for what in ("SKILLS", "RULES", "AGENTS", "MCPS", "HOOKS")}}
 
+# How Claude is told that its stdin holds pictures too. Without any, it reads plain text, as ever.
+CLAUDE_PICTURES = ("--input-format", "stream-json")
+
 # Baton keeps its own files private (umask 077); workers get the umask you started with.
 USER_UMASK = -1
 
@@ -33,15 +37,15 @@ class ToolMissing(Exception):
     pass
 
 
-def binary(tool):
-    """BATON_CLAUDE / BATON_CODEX / BATON_GROK if set (tests use this), else PATH, else the VS Code extension's codex."""
+def binary(tool, path=None):
+    """BATON_CLAUDE / BATON_CODEX / BATON_GROK if set (tests use this), else PATH (or the one given), else the VS Code extension's codex."""
     variable = f"BATON_{tool.upper()}"
     if os.environ.get(variable):
         chosen = os.environ[variable]
         if not (os.path.isfile(chosen) and os.access(chosen, os.X_OK)):
             raise ToolMissing(f"{variable} is set to {chosen}, which isn't a program it can run")
         return chosen
-    chosen = shutil.which(tool)
+    chosen = shutil.which(tool, path=path)
     if not chosen and tool == "codex":
         bundled = glob.glob(os.path.expanduser("~/.vscode/extensions/openai.chatgpt-*/bin/*/codex"))
         chosen = max(bundled, key=os.path.getmtime) if bundled else None
@@ -77,11 +81,43 @@ def shell_commands(cfg, key="claude_allowed_tools"):
     return [re.sub(r"( \*|:\*)$", "", t[5:-1]) for t in cfg[key] if t.startswith("Bash(") and t.endswith(")")]
 
 
-def worker_command(plan, project, run_dir, cfg, session=None):
-    """The command for one worker step. The prompt goes in on stdin."""
+def sees(plan):
+    """False when this model can't look at pictures, by Codex's own list of its models. Every Claude and Grok model
+    takes them so far; whether Grok really looked is checked while it works (GrokEvents)."""
+    if plan["tool"] != "codex":
+        return True
+    listed = os.path.join(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"), "models_cache.json")
+    try:
+        with open(listed) as f:
+            takes = next((m.get("input_modalities") for m in json.load(f)["models"] if m.get("slug") == plan["model"]), None)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return True  # no list to go by; a worker that can't see one is told to say so
+    return not isinstance(takes, list) or "image" in takes
+
+
+def with_images(shown):
+    """Codex's flags for these picture files. Another flag has to come after them: words there would count as a picture."""
+    return [x for path in shown for x in ("--image", str(path))]
+
+
+def stdin_for(plan, prompt, shown):
+    """What the tool reads on stdin: the prompt, and for Claude the pictures in front of it, each under its name.
+    Codex gets them with --image, and Grok opens the files itself."""
+    if plan["tool"] != "claude" or not shown:
+        return prompt
+    parts = []
+    for path in shown:
+        _, data = pictures.read(path)
+        parts += [{"type": "text", "text": f"{os.path.basename(path)}:"},
+                  {"type": "image", "source": {"type": "base64", "media_type": pictures.media_type(path), "data": base64.b64encode(data).decode()}}]
+    return json.dumps({"type": "user", "message": {"role": "user", "content": parts + [{"type": "text", "text": prompt}]}}) + "\n"
+
+
+def worker_command(plan, project, run_dir, cfg, session=None, shown=()):
+    """The command for one worker step. The prompt goes in on stdin. shown is the picture files to give it now."""
     model, effort = plan["model"], plan["effort"]
     if plan["tool"] == "claude":
-        cmd = [binary("claude"), "-p", "--output-format", "stream-json", "--verbose",
+        cmd = [binary("claude"), "-p", *CLAUDE_PICTURES[:2 * bool(shown)], "--output-format", "stream-json", "--verbose",
                "--model", model, "--effort", effort, *no_connectors(cfg),
                "--permission-mode", "acceptEdits", "--permission-prompts", "none",
                "--add-dir", str(run_dir),
@@ -102,7 +138,7 @@ def worker_command(plan, project, run_dir, cfg, session=None):
             for command in shell_commands(cfg, key):
                 cmd += [flag, f"Bash({command})", flag, f"Bash({command} *)"]
         return cmd + (["-r", session] if session else [])
-    common = ["--json", "--model", model, "--effort", effort, "--skip-git-repo-check"]
+    common = [*with_images(shown), "--json", "--model", model, "--effort", effort, "--skip-git-repo-check"]
     if session:  # resume has no --sandbox/--add-dir flags, so set the same things as config
         return [binary("codex"), "exec", "resume", *common,
                 "-c", 'sandbox_mode="workspace-write"',
@@ -117,16 +153,16 @@ CHAT_OFF = ("shell_tool", "unified_exec", "apps", "plugins", "view_image", "imag
             "browser_use", "browser_use_external", "computer_use", "in_app_browser", "hooks", "goals", "tool_suggest",
             "sleep_tool", "shell_snapshot", "skill_mcp_dependency_install", "workspace_dependencies", "memories", "remote_plugin")
 READER = Path(__file__).with_name("reader.py")
-READER_TOOLS = ("list_files", "read_file", "search")
+READER_TOOLS = ("list_files", "read_file", "search", "git_status", "git_log", "git_show", "git_diff", "git_branches")
 
 
-def chat_command(plan, project, instructions, session=None):
-    """The command for one reply in `baton app`. The message goes in on stdin. It has no tools of its own: only
-    reader.py, which reads files in this one project. Your settings, skills, hooks and connectors stay out."""
+def chat_command(plan, project, instructions, session=None, shown=()):
+    """The command for one reply in `baton app`. The message goes in on stdin, and shown is the pictures that go with it. It has no tools of its own: only
+    reader.py, which reads files and git in this one project. Your settings, skills, hooks and connectors stay out."""
     reads = [sys.executable, "-I", str(READER), str(project)]
     if plan["tool"] == "claude":
         server = {"mcpServers": {"project": {"command": reads[0], "args": reads[1:]}}}
-        return [binary("claude"), "-p", "--output-format", "stream-json", "--verbose", "--model", plan["model"], "--effort", plan["effort"],
+        return [binary("claude"), "-p", *CLAUDE_PICTURES[:2 * bool(shown)], "--output-format", "stream-json", "--verbose", "--model", plan["model"], "--effort", plan["effort"],
                 "--tools", "", "--allowedTools", *(f"mcp__project__{t}" for t in READER_TOOLS),
                 "--strict-mcp-config", "--mcp-config", json.dumps(server), "--permission-mode", "dontAsk", "--permission-prompts", "none",
                 "--setting-sources", "", "--disable-slash-commands", "--system-prompt", instructions, *(["--resume", session] if session else [])]
@@ -137,7 +173,7 @@ def chat_command(plan, project, instructions, session=None):
     settings = ['approval_policy="never"', 'sandbox_mode="read-only"', "skills.include_instructions=false", "include_permissions_instructions=false",
                 "include_apps_instructions=false", f"developer_instructions={toml(instructions)}", f"mcp_servers.project={server}"]
     return [binary("codex"), "exec", *(["resume"] if session else ["--sandbox", "read-only", "--no-subagents", "--color", "never"]),
-            "--json", "--model", plan["model"], "--effort", plan["effort"], "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+            *with_images(shown), "--json", "--model", plan["model"], "--effort", plan["effort"], "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
             "--web-search", "disabled", *(x for name in CHAT_OFF for x in ("--disable", name)), *(x for s in settings for x in ("-c", s)),
             *([session] if session else []), "-"]
 

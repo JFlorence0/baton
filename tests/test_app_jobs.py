@@ -28,7 +28,7 @@ class JobButtons(ChatTest):
         chat, job = self.started()
         [asked] = self.until(chat, "report")
         d = self.get(f"job?id={job}")
-        self.assertEqual((asked["status"], d["can"]), ("needs_decision", ["answer", "handover", "dismiss"]))
+        self.assertEqual((asked["status"], d["can"]), ("needs_decision", ["answer", "stronger", "handover", "dismiss"]))
         self.assertIn("Which colour", d["question"])
         self.post("job/retry", 400, job=job)
         self.post("job/answer", 400, job=job, text="  ")
@@ -117,7 +117,7 @@ class JobButtons(ChatTest):
 class InABrowser(ChatTest):
     def seen(self, where):
         return subprocess.run([CHROME, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={self.tmp / 'chrome'}", "--virtual-time-budget=4000",
-                               "--dump-dom", f"http://{self.host}/?key={self.key}#{where}"], capture_output=True, text=True, timeout=60).stdout
+                               "--dump-dom", self.link(where)], capture_output=True, text=True, timeout=60).stdout
 
     def test_hostile_text_shows_as_text_in_a_chat_and_a_job(self):
         self.scenario(chat=[NASTY_ANSWER + "\n" + request(NASTY)], codex=["sort:feature"], claude=[{"do": "ok", "answer": NASTY_ANSWER}])
@@ -127,10 +127,23 @@ class InABrowser(ChatTest):
         for where in (f"chat/{chat}", f"job/{report['job']}"):
             page = self.seen(where)
             body = page[page.index("<body"):page.rindex("<script")]
+            body = body.replace('<img src="/logo/baton-logo-light-slate.svg" alt="">', "", 1)  # the page's own
             self.assertIn("&lt;img src=x onerror=alert(1)&gt;", body, where)
             self.assertIn("&lt;b onclick=", body, where)
             for made in ("<img", "<script", "<b onclick"):
                 self.assertNotIn(made, body, where)
+
+    def test_a_running_job_shows_a_live_dot_on_the_job_and_its_project(self):
+        self.scenario(claude=["hangs"])
+        self.start_outside("feature: add a timer")
+        self.open_app()
+        wait_for(lambda: any(p["running"] for p in self.get("state")["projects"]))
+        self.assertEqual([p["running"] for p in self.get("state")["projects"]], [1])
+        page = self.seen("")
+        picker, jobs = page[page.index('id="pick-dots"'):], page[page.index('id="list"'):]
+        for part in (picker[:picker.index("</button>")], jobs[:jobs.index('id="notify"')]):
+            self.assertIn('class="dot live"', part)
+            self.assertNotIn('class="dot asks"', part)
 
 
 del ChatTest

@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import background, card, chats, checklist, config, dashboard, jobs, launch, pictures, runs, signin, sounds, starter, update, usage, watch
+from . import background, card, chats, checklist, config, copied, dashboard, jobs, launch, pictures, runs, signin, sounds, starter, update, usage, watch
 from .chats import No
 from .config import ConfigError
 from .pictures import NotAPicture
@@ -170,6 +170,22 @@ class App:
         found = {r.id: r for r in self.watch.runs() if r.state["project"] == self.project}
         jobs_here = dict.fromkeys(m["job"] for m in shown["messages"] if m.get("job") in found)
         return dict(shown, cards={job: self.watch.card(found[job]) for job in jobs_here})
+
+    def copy(self, query):
+        """The text the copy icon of a job, a plan or an old report copies. A job is read as it stands at the click."""
+        if query.get("message"):
+            m = next((m for m in self.chats.get(self.project, query.get("chat"))["messages"] if m["id"] == query["message"]), None)
+            make = {"plan": copied.plan, "report": copied.report}.get(m and m["kind"])
+            if not make:
+                raise No("There's nothing to copy there.")
+            return {"text": make(m)}
+        chat = self.chats.jobs().get(query.get("job"))
+        if chat and chat["project"] == self.project and not self.watch.run(query["job"], self.project):
+            m = next(m for m in chat["messages"] if m["kind"] == "job" and m["job"] == query["job"])
+            if m["starting"]:
+                return {"text": copied.starting(m)}
+        run = self.run(query.get("job"))
+        return {"text": copied.job(run, self.watch.card(run))}
 
     # Chatting
     def send(self, body):
@@ -394,7 +410,7 @@ class App:
             while time.time() < until and self.project == project:
                 time.sleep(0.5)
 
-    READS = {"api/state": state, "api/job": job, "api/job/changes": changes, "api/chat": chat, "api/chat/carry": carry}
+    READS = {"api/state": state, "api/job": job, "api/job/changes": changes, "api/chat": chat, "api/chat/carry": carry, "api/copy": copy}
     ACTS = {"api/project": choose, "api/project/add": add, "api/background": set_login, "api/restart": restart, "api/sounds": set_sounds, "api/sounds/hear": hear, "api/chat/send": send, "api/chat/stop": quiet, "api/chat/part": part,
             "api/chat/override": override, "api/chat/start": start,
             "api/job/stop": stop, "api/job/answer": answer, "api/job/retry": retry, "api/job/handover": hand_over, "api/job/stronger": stronger, "api/job/dismiss": dismiss}

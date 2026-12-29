@@ -309,6 +309,9 @@ editor. Ctrl-C closes it. Jobs carry on without it, and the next `baton app` sho
   - Lines are compared with how each file was when the job started, so earlier changes don't count. "Count unknown" means a binary,
     hidden, ignored or very big file, or a project without git. "Shared" means another job changed that file at the same time.
   - Older jobs have no task list or line counts, so their cards leave those out.
+- **Copying.** The small icon at the bottom left of a reply, a plan or a job's card copies all of it as Markdown, to paste into another
+  AI. A reply is copied exactly as written. A job's copy has everything its card shows or folds away, and the worker's full answer.
+  Baton's run id and log path are left out, and your home folder is `~`. The worker's own words stay as they are.
 - **A job's page** also has the changes themselves, the full report (route, plan usage, blocked commands, the worker's whole
   answer, proof) and all activity live. After 3 minutes without activity it says so; that can be normal.
 - **Bigger work.** When it takes several jobs, the chat keeps a checklist of its parts at the top. Baton marks each part from its

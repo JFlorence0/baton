@@ -170,6 +170,14 @@ details[open] > :not(summary) { animation: appear .25s ease-out; }
 .code-tools .btn { padding: 2px 8px; font-size: 12px; }
 .said .code-block pre { margin: 0; border: 0; background: none; }
 .by { color: var(--ink-2); font-size: 12px; margin-bottom: 3px; }
+/* Copies a whole reply, job or plan. Quiet until you're at it. */
+.copier { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); } .copier .bad { color: var(--critical-text); }
+.reply > .copier { margin-top: 4px; } .plan-shown > .copier { margin-top: 8px; }
+.copier button { display: grid; place-items: center; width: 24px; height: 24px; margin-left: -5px; padding: 0; border: 0; border-radius: 6px; background: none; color: inherit; transition: background-color .15s, color .15s; }
+.copier button:hover { background: var(--track); color: var(--ink); }
+.copier svg { grid-area: 1 / 1; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.copier svg + svg, .copier.copied svg { visibility: hidden; } .copier.copied svg + svg { visibility: visible; color: var(--good-text); }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .note-line { text-align: center; color: var(--ink-2); font-size: 12.5px; }
 .looking { font-size: 13px; padding: 2px 0 0 12px; overflow-wrap: anywhere; } .looking.now { color: var(--ink); }
 /* A job's card, the same in its chat and on top of its page. Its columns go under each other when it is narrow itself. */
@@ -425,6 +433,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     <div id="drop-here" hidden>Drop pictures here</div>
   </main>
 </div>
+<template id="copy-icons"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7 5.5h5A1.5 1.5 0 0 1 13.5 7v5a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 12V7A1.5 1.5 0 0 1 7 5.5zM3.5 10.5A1 1 0 0 1 2.5 9.5V4A1.5 1.5 0 0 1 4 2.5h5.5a1 1 0 0 1 1 1"/></svg><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.25 3.25L13 4.75"/></svg></template>
 <template id="mic-icons"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a2.25 2.25 0 0 0-2.25 2.25v4a2.25 2.25 0 0 0 4.5 0v-4A2.25 2.25 0 0 0 8 1.5zM3.75 7.5a4.25 4.25 0 0 0 8.5 0M8 11.75v2.75M5.75 14.5h4.5"/></svg><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4h8v8H4z"/></svg></template>
 <dialog id="full" aria-label="Picture, full size"></dialog>
 <div id="dash-box" hidden><div class="empty">Reading your runs…</div><iframe id="dash" title="baton dashboard"></iframe></div>
@@ -547,7 +556,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     var x = a.firstChild, words = false;
     for (var y = b.firstChild; y; y = y.nextSibling, x = x && x.nextSibling) {
       if (y.nodeType !== 1) words = words || !x || x.nodeType === 1 || x.data !== y.data;
-      else if (!x || x.nodeType !== 1 || x.tagName !== y.tagName || x.className !== y.className) fade(y);
+      else if (!x || x.nodeType !== 1 || x.tagName !== y.tagName || x.getAttribute("class") !== y.getAttribute("class")) fade(y);
       else if (y.classList.contains("fill")) { if (x.style.width !== y.style.width) play(y, [{ width: x.style.width }, { width: y.style.width }], 600); }
       else if (!y.hasAttribute("data-live")) soften(x, y);
     }
@@ -668,6 +677,40 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       }
     }
     return out;
+  }
+
+  // The icon that copies a whole response. A reply is copied as it was written; the text of a job, a plan or an old report comes
+  // from the server, which makes it from what's saved. What came of it is kept here, since the card may be drawn anew meanwhile.
+  var copies = {};  // key -> {says, reset}
+  function copier(key, get) {  // get gives the words, or a promise of them
+    var box = h("div", { class: "copier", "data-copier": key }, h("button", { type: "button", title: "Copy", "aria-label": "Copy", "data-k": "copy-" + key, click: function () {
+      toClipboard(get).then(function () { return "Copied"; }, function () { return "Copy failed"; }).then(function (says) {
+        if (copies[key]) clearTimeout(copies[key].reset);
+        copies[key] = { says: says, reset: setTimeout(function () { delete copies[key]; paint(); }, 2000) };
+        paint();
+      });
+    } }, $("copy-icons").content.cloneNode(true)), h("span", { role: "status" }));
+    function paint() { document.querySelectorAll('[data-copier="' + CSS.escape(key) + '"]').forEach(function (el) { copyState(el, key); }); }
+    copyState(box, key);
+    return box;
+  }
+  function copyState(box, key) {
+    var says = copies[key] ? copies[key].says : "", status = box.lastChild;
+    box.classList.toggle("copied", says === "Copied");
+    status.className = says === "Copy failed" ? "bad" : "unseen";
+    if (status.textContent !== says) status.textContent = says;
+  }
+  async function toClipboard(get) {
+    var words = get();
+    if (typeof words === "string") return navigator.clipboard.writeText(words);
+    // Safari only lets a page copy right at the click, so it's given the promise rather than the words once they're here.
+    if (window.ClipboardItem && navigator.clipboard.write) return navigator.clipboard.write([new ClipboardItem({ "text/plain": words.then(function (t) { return new Blob([t], { type: "text/plain" }); }) })]);
+    return navigator.clipboard.writeText(await words);
+  }
+  function textOf(query) { return function () { return call("api/copy?" + query).then(function (d) { return d.text; }); }; }
+  function messageCopier(m) {
+    var from = view.chat;
+    return copier("message-" + from + "-" + m.id, m.kind === "chat" ? function () { return m.text; } : textOf("chat=" + encodeURIComponent(from) + "&message=" + encodeURIComponent(m.id)));
   }
 
   // Talking to baton
@@ -1216,7 +1259,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     pressed = pressed.filter(Boolean);
     var more = [c.state !== "working" && c.changes ? to("changes", "See the changes") : null, c.state !== "working" ? to("full", "Full report") : null,
       chatty && !soon && !(over && pressed.length) ? to("", "Open job") : null].filter(Boolean);
-    return pressed.length || more.length ? h("div", { class: "jc-links" + (over && pressed.length ? " pressed" : "") }, pressed, more) : null;
+    return h("div", { class: "jc-links" + (over && pressed.length ? " pressed" : "") }, copier("job-" + c.id, textOf("job=" + encodeURIComponent(c.id))), pressed, more);
   }
   // To a job's page, or a part of it. It's opened and scrolled to once the page is there.
   var aim = null;
@@ -1252,11 +1295,13 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       var seen = shots(m.pictures, "chat=" + encodeURIComponent(view.chat));
       if (m.kind === "you") return h("div", { class: "you" }, m.direct ? h("div", { class: "by", text: "Straight to baton" }) : null, seen ? [m.text ? h("div", { class: "words", text: m.text }) : null, seen] : m.text);
       if (m.kind === "note" && seen) return h("div", {}, h("div", { class: "note-line words", text: m.text }), seen);
-      if (m.kind === "chat") return h("div", { class: "said" }, h("div", { class: "by", text: m.model }), markdown(m.text, true));
+      if (m.kind === "chat") return h("div", { class: "reply" }, h("div", { class: "said" }, h("div", { class: "by", text: m.model }), markdown(m.text, true)), messageCopier(m));
       if (m.kind === "note") return h("div", { class: "note-line", text: m.text });
       if (m.kind === "plan") return h("section", { class: "card plan-shown" }, h("div", { class: "by", text: m.job ? "The plan. Nothing has been changed yet." : "The plan from the earlier chat" }), markdown(m.text, true),
-        h("div", { class: "sub", text: "No part starts until you've answered. Say in the chat to go ahead, or what should be different." }));
-      if (m.kind === "report") return h("details", { class: "before" }, h("summary", {}, badge(m), " · " + (c ? titleOf(c) : oneLine(m.task)) + " · " + brief(m.at)), h("div", { class: "words", text: m.text }));
+        h("div", { class: "sub", text: "No part starts until you've answered. Say in the chat to go ahead, or what should be different." }), messageCopier(m));
+      var report = m.kind === "report" && h("details", { class: "before" }, h("summary", {}, badge(m), " · " + (c ? titleOf(c) : oneLine(m.task)) + " · " + brief(m.at)), h("div", { class: "words", text: m.text }));
+      if (m.kind === "report" && !c) return h("div", { class: "reply" }, report, messageCopier(m));  // its folder is gone, so this is all there is
+      if (m.kind === "report") return report;
       if (m.kind === "refused") return h("section", { class: "card attention bad-edge" },
         h("div", { class: "report-head" }, h("span", { class: "bad", text: "✕ refused" }), h("b", { text: oneLine(m.task) })),
         h("div", { class: "words", text: m.text }),
@@ -1637,10 +1682,13 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   }
   function hints(r) {
     if (plain || !window.SpeechRecognitionPhrase || !("phrases" in r)) return;
-    var here = S.projects.filter(function (p) { return p.path === S.project; })[0];
-    try {
-      r.phrases = ["Baton", "Claude", "Codex", "Grok"].concat(here ? here.name : []).map(function (w) { return new SpeechRecognitionPhrase(w, 5); })
-        .concat((S.routes || []).map(function (w) { return new SpeechRecognitionPhrase(w, 2); }));  // these are often everyday words
+    var here = S.projects.filter(function (p) { return p.path === S.project; })[0], had = {};
+    function hint(boost) {
+      return function (w) { var k = w.toLowerCase(), again = had[k]; had[k] = true; return again ? [] : new SpeechRecognitionPhrase(w, boost); };
+    }
+    try {  // keep these low: from about 3 on, Chrome writes the names over and over in the pauses, without anyone saying them
+      r.phrases = ["Baton", "Claude", "Codex", "Grok"].concat(here ? here.name : []).flatMap(hint(1))
+        .concat((S.routes || []).flatMap(hint(0.5)));  // these are often everyday words
     } catch (e) { plain = true; }
   }
   function run(t) {

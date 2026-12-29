@@ -74,7 +74,11 @@ def for_you(run):
 
 
 def question(s):
-    return re.sub(r"\s*NEEDS_DECISION:\s*", "\n\n", engine.last_message(s) or s.get("decision") or "").strip()
+    return plain_question(engine.last_message(s) or s.get("decision") or "")
+
+
+def plain_question(text):
+    return re.sub(r"\s*NEEDS_DECISION:\s*", "\n\n", text).strip()
 
 
 def reason(s, status):

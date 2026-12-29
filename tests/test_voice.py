@@ -114,6 +114,15 @@ class Voice(ChatTest):
         self.text("Fix the button. Then run the tests.")
         self.assertEqual((page.js("Mic.made.length"), self.get("state")["chats"]), (1, []))  # it never sends by itself
 
+    def test_the_hints_are_gentle_and_never_double(self):  # else Chrome writes the names by itself in the pauses
+        config = json.loads((self.project / ".baton.json").read_text())
+        config["routes"]["codex"] = next(iter(config["routes"].values()))
+        (self.project / ".baton.json").write_text(json.dumps(config))
+        page = self.talk()
+        words = page.js("Mic.now.phrases.map(function (p) { return p.phrase.toLowerCase(); })")
+        self.assertEqual((words.count("codex"), len(words)), (1, len(set(words))))
+        self.assertLessEqual(page.js("Math.max.apply(null, Mic.now.phrases.map(function (p) { return p.boost; }))"), 1)
+
     def test_it_adds_at_the_cursor_and_you_can_edit_around_it(self):
         page = self.browse()
         page.js(f"{TEXT} = 'Hello world'")

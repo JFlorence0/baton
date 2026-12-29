@@ -265,6 +265,7 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/dashboard.py`, `baton/dashboard.html` | `baton dashboard`: the same data as `baton usage` and `baton show` in one page, saved as `~/.baton/dashboard.html` (600). |
 | `baton/app.py`, `baton/app.html` | `baton app`: the local server, who may ask, the project picker, the buttons, and its page. |
 | `baton/card.py` | What a job's card says: the worker's title, summary and tasks, and baton's own facts. |
+| `baton/copied.py` | What the copy icon copies: a job, a plan or an old report as Markdown, made from what is saved. |
 | `baton/changes.py` | The lines a run changed, compared with how the project was when it started. |
 | `baton/testruns.py` | Which commands ran tests, what came of them, and which failures are still open. |
 | `baton/checklist.py` | The checklist of bigger work on top of a chat. |

@@ -71,7 +71,7 @@ h3 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
 .fades.away { opacity: 0; transform: translateY(6px); pointer-events: none; transition-duration: .12s; }
 #body, #dash-box { animation: appear .22s ease-out; }
 details[open] > :not(summary) { animation: appear .25s ease-out; }
-#list, #all-list, #notify, #chat-head, #messages, #job, .feed, #project-rows, #usage, #pick-dots { position: relative; }  /* what leaves fades out in place */
+#list, #all-list, #notify, #chat-head, #messages, #job, .feed, #project-rows, #project-tabs, #usage, #pick-dots, #pick-other { position: relative; }  /* what leaves fades out in place */
 .btn { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 5px 12px; font-size: 13px; white-space: nowrap; }
 .btn:hover { background: var(--track); }
 .btn.main { background: var(--ink); color: var(--surface); border-color: var(--ink); font-weight: 600; }
@@ -92,10 +92,9 @@ details[open] > :not(summary) { animation: appear .25s ease-out; }
 #pick { display: flex; align-items: center; gap: 8px; font-weight: 600; max-width: 240px; }
 #pick .label { overflow: hidden; text-overflow: ellipsis; }
 #pick .caret-down { transition: transform .2s; } #pick[aria-expanded="true"] .caret-down { transform: rotate(180deg); }
-.elsewhere { font-size: 12.5px; background: none; border: 0; padding: 4px 0; white-space: nowrap; overflow: hidden; max-width: 0; margin-right: -12px; opacity: 0;
-  visibility: hidden; transition: max-width .3s ease-out, margin .3s ease-out, opacity .25s, visibility 0s .3s; }
-.elsewhere.on { max-width: 280px; margin-right: 0; opacity: 1; visibility: visible; transition-delay: 0s; }
-.elsewhere:hover { text-decoration: underline; }
+#pick .dot, #project-tabs .dot { margin-right: 0; vertical-align: baseline; } #pick-dots, #pick-other { display: flex; gap: 6px; } #pick-dots:empty, #pick-other:empty { display: none; }
+#project-tabs { flex-wrap: nowrap; min-width: 0; }
+#project-tabs button { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 170px; } #project-tabs .label { overflow: hidden; text-overflow: ellipsis; }
 .panel { position: absolute; top: calc(100% + 6px); left: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
   box-shadow: 0 6px 24px rgba(0,0,0,.14); padding: 6px; z-index: 10; transform-origin: top; opacity: 0; transform: translateY(-6px) scale(.985);
   visibility: hidden; transition: opacity .18s ease-out, transform .18s ease-out, visibility 0s .18s; }
@@ -103,7 +102,10 @@ details[open] > :not(summary) { animation: appear .25s ease-out; }
 #projects { width: 340px; }
 .pick-row { display: grid; grid-template-columns: 18px 1fr auto; gap: 0 6px; width: 100%; text-align: left; background: none; border: 0; border-radius: 6px; padding: 7px 8px; }
 .pick-row:hover { background: var(--track); }
-.pick-row .path { grid-column: 2 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-row .path, .pick-row .why { grid-column: 2 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-row .box { width: 14px; height: 14px; margin-top: 3px; border: 1px solid var(--axis); border-radius: 4px; background: var(--surface); font: 700 10px/12px system-ui, -apple-system, "Segoe UI", sans-serif; text-align: center; }
+.pick-row[aria-checked="true"] .box { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pick-row:disabled { cursor: default; } .pick-row:disabled:hover { background: none; } .pick-row.full > .box, .pick-row.full > .name, .pick-row.full > .path { opacity: .45; }
 .add-folder { border-top: 1px solid var(--border); margin-top: 6px; padding: 10px 8px 6px; }
 .add-folder label { display: block; font-weight: 600; font-size: 13px; }
 .add-folder .line { display: flex; gap: 6px; margin-top: 6px; }
@@ -414,9 +416,9 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   <button type="button" class="btn" id="show-list" aria-expanded="false">List</button>
   <span class="name"><picture><source srcset="/logo/baton-logo-dark-slate.svg" media="(prefers-color-scheme: dark)"><img src="/logo/baton-logo-light-slate.svg" alt=""></picture><span>baton</span></span>
   <div class="menu-box">
-    <button type="button" class="btn fades away" id="pick" aria-expanded="false" aria-controls="projects"><span id="pick-dots"></span><span class="label" id="pick-name"></span><span class="dim caret-down" aria-hidden="true">▾</span></button>
+    <button type="button" class="btn fades away" id="pick" aria-expanded="false" aria-controls="projects"><span id="pick-dots"></span><span class="label" id="pick-name"></span><span id="pick-other"></span><span class="dim caret-down" aria-hidden="true">▾</span></button>
     <div class="panel" id="projects" inert>
-      <div id="project-rows"></div>
+      <div id="project-rows" role="group" aria-label="Projects with a tab"></div>
       <form class="add-folder" id="add-folder">
         <label for="folder">Add folder</label>
         <div class="sub">The full path of a folder that has a .baton.json.</div>
@@ -425,8 +427,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       </form>
     </div>
   </div>
-  <button type="button" class="elsewhere wait" id="else-asks"><span class="dot asks" aria-hidden="true"></span><span></span></button>
-  <button type="button" class="elsewhere dim" id="else-live"><span class="dot live" aria-hidden="true"></span><span></span></button>
+  <div class="seg" id="project-tabs" role="group" aria-label="Project" hidden></div>
   <div class="seg" id="tabs" role="group" aria-label="View">
     <button type="button" data-tab="work">Chats</button><button type="button" data-tab="dashboard">Dashboard</button>
   </div>
@@ -541,6 +542,10 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   var view = { tab: "work", chat: null, job: null, all: false };  // all: the list of all chats is in the middle
   var chat = null, job = null;       // the open one, in full
   var opened = {}, filter = "all", drafts = {}, heard = null, chimed = null, sending = false;
+  // at: the project the page shows, or is on its way to; until the server says so too (S.project), nothing can be sent. The ids of chats and
+  // jobs are their own in every project, but a chat that hasn't begun has none, so what's kept for it goes by its project.
+  var at = null;
+  function draftOf(id) { return id || (at ? "new " + at : ""); }  // under which name unsent words are kept, and after "chat/" the pictures
 
   function $(id) { return document.getElementById(id); }
   function h(tag, attrs) {
@@ -681,6 +686,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       held = []; calm = true; render(); calm = false;
       if (back.indexOf("scroll") >= 0) $("scroll").scrollTop = view.chat ? $("scroll").scrollHeight : 0;
       if (back.indexOf("all") >= 0 && view.all) $("all-scroll").scrollTop = allAt;
+      takePlace();
       grow($("text"));
       back.forEach(function (id) { $(id).classList.remove("away"); });
       aimed(); landed();
@@ -818,7 +824,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     return fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ project: S && S.project }, body)) } : {}).then(told);
   }
 
-  // Pictures. Each draft keeps its own until it's sent: "chat/<id>" ("chat/" is the new chat) or "job/<id>" for an answer.
+  // Pictures. Each draft keeps its own until it's sent: "chat/<id>" ("chat/new <project>" is the new chat) or "job/<id>" for an answer.
   // They're checked and shrunk here, and the server looks at the bytes again.
   var MOST = 8, SIDE = 2000, BYTES = 2500000;
   var pics = {}, says = {}, reading = 0, picking = null, serial = 0;
@@ -828,7 +834,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     var asking = el && el.closest && el.closest("[data-ask]");
     if (asking) return "job/" + asking.getAttribute("data-ask");  // a question in a chat has a box of its own
     if (view.job) return job && job.status === "needs_decision" && job.can.indexOf("answer") >= 0 ? "job/" + job.id : null;
-    return "chat/" + (view.chat || "");
+    return "chat/" + draftOf(view.chat);
   }
   function kindOf(bytes) {
     var s = String.fromCharCode.apply(null, bytes);
@@ -941,26 +947,36 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   function banner(id, text) { $(id).classList.toggle("on", !!text); $(id).inert = !text; if (text && $(id + "-says").textContent !== text) $(id + "-says").textContent = text; }
   function trouble(text) { banner("trouble", text); }
   var lost = false;
+  var era = 0;  // goes up when you switch project: an answer to what was asked before that is about the other one
   function refresh() {
-    var c = view.chat, j = view.job, n = done.open && done.n;
+    var mine = era, c = view.chat, j = view.job, n = done.open && done.n;
     return Promise.all([call("api/state"), c ? call("api/chat?id=" + encodeURIComponent(c)) : null, j ? call("api/job?id=" + encodeURIComponent(j)) : null, n ? call("api/done?n=" + n) : null]).then(function (got) {
+      if (mine !== era) return;
       if (lost) { lost = false; trouble(""); }
       goneAt = 0;
       if (got[0].code && got[0].code !== document.body.getAttribute("data-code") && renew()) return;
+      if (at === null) settleIn(got[0].project);
+      else if (got[0].project !== at) { moveTo(got[0].project, null, null, true); return; }  // another window switched it
       S = got[0];
       if (c === view.chat) chat = got[1];
       if (j === view.job) job = got[2];
-      if (listed !== null && listed !== S.project) startOver(); else if (got[3] && done.open && n === done.n) done.jobs = got[3].jobs;
-      listed = S.project;
+      if (got[3] && done.open && n === done.n) done.jobs = got[3].jobs;
       ["side", "all"].forEach(function (where) { if (hunts[where].q && hunts[where].seen !== newest()) seek(where); });
       tell();
       render();
     }, function (e) {
       var gone = e instanceof TypeError;  // no answer at all, rather than a no
+      if (mine !== era) return;
       if (gone && S && S.update && S.update.asked && Date.now() - (goneAt = goneAt || Date.now()) < 30000) return;  // as asked: it's back in a moment
-      if (!gone && !e.out) view.chat = view.job = chat = job = null;  // it may belong to a project you've left
-      lost = true;
-      trouble(gone ? "Can't reach baton. Your jobs carry on without this page. Run `baton app` to start it again." : e.message);
+      function wrong() { lost = true; trouble(gone ? "Can't reach baton. Your jobs carry on without this page. Run `baton app` to start it again." : e.message); }
+      if (gone || e.out || at === null) { if (!gone && !e.out) view.chat = view.job = chat = job = null; return wrong(); }
+      return call("api/state").then(function (s) {  // the open chat or job isn't in the server's project, maybe because another window switched it
+        if (mine !== era) return;
+        if (s.project !== at) { moveTo(s.project, null, null, true); return; }
+        S = s;
+        view.chat = view.job = chat = job = null;
+        wrong();
+      }, wrong);
     });
   }
   // Another version of baton answers now, so this page is loaded again. What you haven't sent yet comes along: the words in
@@ -968,15 +984,14 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   var goneAt = 0, renewing = false, answers = {};
   function renew() {  // whether it's on its way
     if (renewing) return true;
-    if (sending || reading) return false;  // with the next look
+    if (sending || reading || (S && at !== S.project)) return false;  // with the next look
     renewing = true;
-    cut();
-    if (view.chat || !view.job) drafts[view.chat || ""] = $("text").value;
+    park();
     Object.keys(asks).forEach(function (id) { answers[id] = asks[id]._area.value; });
     var mine = String(Date.now()) + Math.random(), on = document.activeElement, some = {}, any = false;
     Object.keys(pics).forEach(function (key) { if (pics[key].length) { any = true; some[key] = pics[key].map(function (p) { return { blob: p.blob, small: p.small }; }); } });
     (any ? store("readwrite", function (s) { return s.put({ at: Date.now(), pics: some }, mine); }) : Promise.resolve()).then(function () {
-      sessionStorage.setItem("renew", JSON.stringify({ id: any ? mine : null, drafts: drafts, answers: answers, carried: carried, direct: $("direct").checked, tab: view.tab, lists: { few: few, done: done.open && done.n, find: hunts.side.on ? $("search").value : null, all: $("all-search").value }, typing: on === $("text") ? [on.selectionStart, on.selectionEnd] : null }));
+      sessionStorage.setItem("renew", JSON.stringify({ id: any ? mine : null, at: at, bags: bags, drafts: drafts, answers: answers, halves: halves, carried: carried, direct: $("direct").checked, tab: view.tab, lists: { few: few, done: done.open && done.n, find: hunts.side.on ? $("search").value : null, all: $("all-search").value }, typing: on === $("text") ? [on.selectionStart, on.selectionEnd] : null }));
       location.reload();
     }).catch(function () { trouble("Baton was updated, but this browser couldn't keep what you haven't sent. Copy or send it, then reload this page."); });
     return true;
@@ -997,6 +1012,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     var kept = null;
     try { kept = JSON.parse(sessionStorage.getItem("renew")); sessionStorage.removeItem("renew"); } catch (e) { /* no storage, so nothing was kept */ }
     if (!kept) return Promise.resolve(false);
+    at = kept.at || null; bags = kept.bags || {}; halves = kept.halves || {}; resume = at && bags[at] ? bags[at].place : null;
     drafts = kept.drafts; answers = kept.answers; carried = kept.carried || null; showCarried();
     $("direct").checked = kept.direct;
     if (kept.lists) {
@@ -1004,7 +1020,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       if (kept.lists.find !== null) { findBox(true); $("search").value = kept.lists.find; hunts.side.q = kept.lists.find.trim(); }
       $("all-search").value = kept.lists.all; hunts.all.q = kept.lists.all.trim(); $("all-clear").hidden = !kept.lists.all;
     }
-    $("text").value = drafts[view.chat || ""] || "";
+    $("text").value = drafts[draftOf(view.chat)] || "";
     if (kept.typing) { $("text").focus(); $("text").setSelectionRange(kept.typing[0], kept.typing[1]); }
     if (kept.tab === "dashboard") { view.tab = kept.tab; freshDash(); }
     if (!kept.id) return Promise.resolve(true);
@@ -1061,10 +1077,11 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       (where === "job" && S && S.chats.some(function (c) { return c.id === view.chat && c.jobs.some(function (j) { return j.id === id; }); })));
     cut();
     if (from && view.tab === "work") allAt = $("all-scroll").scrollTop;
-    if (view.chat || !view.job) drafts[view.chat || ""] = $("text").value;
+    stash();
+    resume = null;
     view = { tab: "work", chat: where === "chat" ? id : null, job: where === "job" ? id : null, all: where === "all" };
     chat = job = diffs = null; filter = "all"; unfolded = {}; if (aim) unfolded[aim] = true;
-    $("text").value = drafts[view.chat || ""] || "";
+    $("text").value = drafts[draftOf(view.chat)] || "";
     sidebar(false);
     if (!travel) history[from !== view.all ? "pushState" : "replaceState"](!view.all && (from || here) ? { list: true } : null, "", "#" + (view.all ? "chats" : id ? where + "/" + id : ""));
   }
@@ -1089,6 +1106,93 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     for (var i = 1; i < arguments.length; i++) { var el = document.querySelector(arguments[i]); if (el) { el.focus({ preventScroll: true }); return; } }
   }
 
+  // The projects. The server knows one selected project, and everything here is about that one. What you leave behind in another, this page
+  // keeps until you're back: its open chat, where you had scrolled to, its lists and its carried note in bags; unsent words and pictures in
+  // drafts and pics, as for any chat.
+  var bags = {}, resume = null, blank = false, moves = 0;  // resume: a place still to go back to, once it's drawn. blank: a project not opened here before: its newest chat opens
+  var posting = Promise.resolve();  // what is being sent. A switch waits for it, or it would arrive in the other project
+  function alsoPosting(what) { posting = Promise.all([posting, what]).then(function () {}, function () {}); return what; }
+  function stash() { if (view.chat || !view.job) drafts[draftOf(view.chat)] = $("text").value; }
+  function place() {  // main: null is the end of a chat, also when that has moved on by the time you're back
+    var room = $("scroll");
+    return resume || { main: !shown("scroll") || (view.chat && room.scrollHeight - room.scrollTop - room.clientHeight < 60) ? null : room.scrollTop,
+      list: hunts.side.drawn ? hunts.side.at || 0 : $("list").scrollTop, all: $("all-scroll").scrollTop };
+  }
+  function takePlace() {
+    var to = resume;
+    if (!to || view.tab !== "work" || held.length) return;
+    resume = null;
+    $("scroll").scrollTop = to.main === null ? view.chat ? $("scroll").scrollHeight : 0 : to.main;
+    $("list").scrollTop = to.list;
+    if (view.all) $("all-scroll").scrollTop = to.all;
+  }
+  function settleIn(project) {  // the first answer says which project this is, so what was kept for its new chat gets that name
+    at = project;
+    if (!at) return;
+    [[drafts, ""], [pics, "chat/"], [says, "chat/"]].forEach(function (k) { if (k[1] in k[0]) { k[0][k[1] + draftOf(null)] = k[0][k[1]]; delete k[0][k[1]]; } });
+  }
+  function park() {
+    cut(); stash();
+    var here = place();
+    if (at) bags[at] = { view: view, place: here, allAt: view.all ? here.all : allAt, picked: picked, few: few, done: { open: done.open, n: done.n, jobs: [] }, carried: carried, blank: blank, listed: !!(history.state && history.state.list) };
+  }
+  function bring(path, where, id) {
+    var b = bags[path] || { view: {}, place: { main: null, list: 0, all: 0 }, blank: true }, v = id ? {} : b.view;
+    if (id) v[where] = id;
+    at = path;
+    view = { tab: id ? "work" : view.tab, chat: v.chat || null, job: v.job || null, all: !!v.all };
+    chat = job = diffs = target = null; filter = "all"; unfolded = {};
+    few = b.few || NEWEST; done = b.done || { open: false, n: 40, jobs: [] }; allAt = b.allAt || 0; picked = b.picked || null; carried = b.carried || null; blank = !id && b.blank;
+    showCarried();
+    resume = id ? { main: null, list: b.place.list, all: 0 } : b.place;
+    findBox(false); $("all-search").value = ""; hunt("all");
+    $("text").value = drafts[draftOf(view.chat)] || "";
+    sidebar(false);
+    history.replaceState(!id && b.listed ? { list: true } : null, "", "#" + (view.all ? "chats" : view.job ? "job/" + view.job : view.chat ? "chat/" + view.chat : ""));
+  }
+  function moveTo(path, where, id, there) {  // there: the server is at that project already
+    var mine = ++moves;
+    return posting.then(function () {
+      if (mine !== moves || path === at) return;
+      var left = at, bad = "";
+      park();
+      return turn(["list", "all", "scroll", "composer"], function () {
+        era++;
+        bring(path, where, id);
+        return (there ? Promise.resolve() : alsoPosting(call("api/project", { path: path }))).catch(function (e) {
+          bad = e instanceof TypeError ? "" : e.message;
+          if (mine === moves) bring(left);
+        }).then(function () {
+          if (mine !== moves) return;
+          era++;
+          if (view.tab === "dashboard") freshDash();
+          return refresh();
+        }).then(function () {
+          if (bad) trouble(bad);
+          if (mine !== moves || !blank || !S || S.project !== at) return;
+          blank = false;
+          if (view.chat || view.job || view.all || !S.chats.length) return;
+          var to = view.tab, first = resume;
+          look("chat", S.chats[0].id);
+          view.tab = to; resume = first;
+          return refresh();
+        });
+      });
+    });
+  }
+  function choose(path, where, id) {
+    menu(null);
+    if (path !== at) return moveTo(path, where, id);
+    moves++;  // you're staying after all
+    return id ? go(where, id) : Promise.resolve();
+  }
+  function tickOne(p, on) {  // ticking only adds a tab. Unticking the open one opens its neighbour
+    var n = S.picked.indexOf(p.path), next = S.picked[n ? n - 1 : 1];
+    if (on && !at) return moveTo(p.path);
+    if (on || p.path !== at) return act("api/project/pick", { path: p.path, on: on });
+    return moveTo(next).then(function () { if (at === next && S.project === next) return act("api/project/pick", { path: p.path, on: false }); });
+  }
+
   // Notifications and sounds: the server notices what stopped, in every project. What it told before this page opened is old news.
   function tell() {
     var last = S.chime ? S.chime.n : 0;
@@ -1100,7 +1204,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   function pop(e) {
     if (!window.Notification || Notification.permission !== "granted") return;
     var n = new Notification(e.title, { body: e.body, tag: e.tag });
-    n.onclick = function () { window.focus(); n.close(); if (e.job) show(e.project, "job", e.job); else if (e.chat) show(e.project, "chat", e.chat); };
+    n.onclick = function () { window.focus(); n.close(); if (e.job) choose(e.project, "job", e.job); else if (e.chat) choose(e.project, "chat", e.chat); };
   }
   function first(n) {  // with the page open twice, only one of them plays it
     try { if (+localStorage.getItem("chimed") >= n) return false; localStorage.setItem("chimed", n); } catch (e) { /* no storage: play it */ }
@@ -1196,22 +1300,29 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   }
   function needing(n) { return n + (n === 1 ? " needs you" : " need you"); }
   function renderTop() {
-    var here = S.projects.filter(function (p) { return p.path === S.project; })[0], others = S.projects.filter(function (p) { return p.path !== S.project; });
-    function elsewhere(id, what, words) {
-      var some = others.filter(function (p) { return p[what]; }), n = some.reduce(function (t, p) { return t + p[what]; }, 0);
-      $(id).classList.toggle("on", !!n);
-      if (n) say($(id).lastChild, words(n) + " in " + (some.length === 1 ? some[0].name : "other projects"));
-    }
-    say($("pick-name"), here ? here.name : "Pick a project");
+    var tabs = S.picked.map(function (path) { return S.projects.filter(function (p) { return p.path === path; })[0]; }).filter(Boolean), many = tabs.length > 1;
+    var here = !many && S.projects.filter(function (p) { return p.path === at; })[0];  // the only one, so its name is on the button
+    var asking = S.projects.filter(function (p) { return tabs.indexOf(p) < 0 && p.dot && p.dot.kind === "asks"; }).map(function (p) { return p.name; });
+    var other = asking.length ? asking.join(", ") + (asking.length === 1 ? " needs you" : " need you") : "";
+    say($("pick-name"), many ? "Projects" : here ? here.name : "Pick a project");
     sync($("pick-dots"), [here && here.running && { key: "live", make: function () { return dot("live"); } }, here && here.needs && { key: "asks", make: function () { return dot("asks"); } }]);
-    $("pick").title = here ? [here.running ? here.running + " active" : "", here.needs ? needing(here.needs) : ""].filter(Boolean).join(", ") : "";
-    elsewhere("else-asks", "needs", needing);
-    elsewhere("else-live", "running", function (n) { return n + " active"; });
+    sync($("pick-other"), [other && { key: "other", sig: other, make: function () { return statusDot({ kind: "asks" }, other); } }]);
+    $("pick").title = [here && here.running ? here.running + " active" : "", here && here.needs ? needing(here.needs) : "", other].filter(Boolean).join(", ");
+    $("project-tabs").hidden = !many;
+    sync($("project-tabs"), !many ? [] : tabs.map(function (p) {
+      var words = p.dot && projectWords(p);
+      return { key: p.path, sig: [p.name, looks(p.dot), words], mark: function (node) { node.setAttribute("aria-pressed", p.path === at ? "true" : "false"); }, make: function () {
+        return h("button", { type: "button", "data-k": "tab-" + p.path, title: p.path, click: function () { choose(p.path); } }, statusDot(p.dot, words), h("span", { class: "label", text: p.name }));
+      } };
+    }));
     sync($("project-rows"), S.projects.map(function (p) {
-      return { key: p.path, sig: [p, p.path === S.project], make: function () {
-        return h("button", { type: "button", class: "pick-row", "aria-current": p.path === S.project ? "true" : null, click: function () { choose(p.path); } },
-          h("span", { text: p.path === S.project ? "✓" : "" }), h("span", { text: p.name }),
-          h("span", { class: "sub" }, p.running ? h("span", {}, dot("live"), p.running + " active") : null, p.running && p.needs ? "  " : null, p.needs ? h("span", { class: "wait" }, dot("asks"), needing(p.needs)) : null), h("span", { class: "path sub", text: p.path }));
+      var on = tabs.indexOf(p) >= 0, full = !on && tabs.length >= S.picks, only = on && !many;
+      return { key: p.path, sig: [p, on, full, only], make: function () {
+        return h("button", { type: "button", class: "pick-row" + (full ? " full" : ""), role: "checkbox", "aria-checked": on ? "true" : "false", "data-k": "pick-" + p.path, disabled: full || only ? "" : null,
+            title: only ? "At least one project stays picked." : null, click: function () { tickOne(p, !on); } },
+          h("span", { class: "box", "aria-hidden": "true", text: on ? "✓" : "" }), h("span", { class: "name", text: p.name }),
+          h("span", { class: "sub" }, p.running ? h("span", {}, dot("live"), p.running + " active") : null, p.running && p.needs ? "  " : null, p.needs ? h("span", { class: "wait" }, dot("asks"), needing(p.needs)) : null), h("span", { class: "path sub", text: p.path }),
+          full ? h("span", { class: "why sub", text: S.picks + " is the most. Untick one first." }) : null);
       } };
     }));
     sync($("usage"), S.plans.map(function (p) {
@@ -1243,27 +1354,11 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
         h("b", { text: w.word || round(w.used) + "% used" })), m, h("div", { class: "sub", text: text }));
     }), h("div", { class: "foot sub", text: p.report ? "Reported " + ago(p.report.at) + " in " + p.report.where + "." : "No report yet." }));
   }
-  function show(path, where, id) { if (path === S.project) go(where, id); else choose(path, where, id); }
-  function choose(path, where, id) {
-    menu(null);
-    if (path === S.project) return;
-    look("chat", null);
-    turn(["list", "scroll", "composer"], function () {
-      return act("api/project", { path: path }).then(function () {
-        if (id && S.project === path) look(where, id); else look("chat", S.chats.length ? S.chats[0].id : null);
-        return refresh();
-      });
-    });
-  }
 
   // What you've unfolded and are looking for. Only you change it: the news that comes in is drawn into it as it stands.
   var NEWEST = 5, few = NEWEST, done = { open: false, n: 40, jobs: [] };  // done: the jobs behind "Show done", as many as you've asked for
   var hunts = { side: { box: "search", q: "", got: null, turn: 0 }, all: { box: "all-search", q: "", got: null, turn: 0 } };  // the two search boxes
-  var listed = null, allAt = 0, picked = null, target = null;  // the project the lists are of; where All chats was left, at which chat; the message a result is about
-  function startOver() {  // another project
-    few = NEWEST; done = { open: false, n: 40, jobs: [] }; allAt = 0; picked = null;
-    findBox(false); $("all-search").value = ""; hunt("all");
-  }
+  var allAt = 0, picked = null, target = null;  // where All chats was left, at which chat; the message a result is about
   function newest() { return JSON.stringify([S.project, S.chats.length, S.chats.length && S.chats[0].updated]); }
   function hunt(where) {  // you typed in one of the boxes
     var u = hunts[where];

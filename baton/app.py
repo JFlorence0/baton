@@ -27,6 +27,7 @@ from .pictures import NotAPicture
 # Always the same one: the installed app, the sign-in and the notification setting belong to it. Tests set another.
 PORT = int(os.environ.get("BATON_APP_PORT") or 8377)
 BODY_MAX = 1_000_000
+PICKS = 3         # projects with a tab, at most
 PICKED_UP = 20    # seconds for a job to be going again
 GROK_EVERY = 600  # seconds between asking Grok for its plan usage, if you use Grok
 LOOK_AGAIN = float(os.environ.get("BATON_LOOK_AGAIN") or 10)  # seconds between looks at a project macOS keeps it out of, and at the size of its log
@@ -61,15 +62,18 @@ class App:
             self.settings = json.loads(self.settings_file.read_text())
         except (OSError, ValueError):
             self.settings = {}
-        self.settings = {"project": self.settings.get("project"), "added": [p for p in self.settings.get("added") or [] if isinstance(p, str)],
+        self.settings = {"project": self.settings.get("project"), **{k: [p for p in self.settings.get(k) or [] if isinstance(p, str)] for k in ("picked", "added")},
                          "sounds": sounds.settings(self.settings.get("sounds")), "seen": dots.saved(self.settings.get("seen"))}
         self.bell = sounds.Bell(self.watch, self.chats, lambda: self.settings["sounds"])
         self.chats.heard = self.bell.replied
         if Path(started_in, config.PROJECT_FILE).exists() and str(started_in) not in self.settings["added"]:
             self.settings["added"].append(str(started_in))
         known = self.projects(self.watch.runs())
+        picked = self.picked(known)
         if self.settings["project"] not in known:
-            self.settings["project"] = str(started_in) if str(started_in) in known else (known[0] if known else None)
+            self.settings["project"] = picked[0] if picked else str(started_in) if str(started_in) in known else (known[0] if known else None)
+        if self.project and self.project not in picked:  # from before there were tabs
+            self.settings["picked"] = picked[:PICKS - 1] + [self.project]
         runs.save_private(self.settings_file, self.settings)
 
     # Projects
@@ -82,14 +86,53 @@ class App:
     def project(self):
         return self.settings["project"]
 
+    def picked(self, known):
+        """The projects with a tab, in the order you picked them."""
+        return [p for p in dict.fromkeys(self.settings["picked"]) if p in known][:PICKS]
+
     def choose(self, body):
+        """Open a project. One without a tab gets one, if there's room."""
         with self.lock:
-            path = text_of(body, "path")
-            if path not in self.projects(self.watch.runs()):
-                raise No("That project isn't in the list.")
+            path, picked = self.pickable(body)
+            if path not in picked:
+                self.settings["picked"] = self.with_one_more(picked, path)
             self.settings["project"] = path
             runs.save_private(self.settings_file, self.settings)
         return {}
+
+    def pick(self, body):
+        """Tick or untick a project in the list. The open one stays open, unless it's the one you untick."""
+        with self.lock:
+            path, picked = self.pickable(body)
+            if not isinstance(body.get("on"), bool):
+                raise No("Say whether to tick it or untick it.")
+            if body["on"] == (path in picked):
+                return {}
+            if body["on"]:
+                picked = self.with_one_more(picked, path)
+            else:
+                if len(picked) == 1:
+                    raise No("At least one project stays picked.")
+                n = picked.index(path)
+                picked.remove(path)
+                if path == self.project:
+                    self.settings["project"] = picked[max(0, n - 1)]
+            self.settings["picked"] = picked
+            if self.project not in picked:  # its folder is gone, or there was none yet
+                self.settings["project"] = picked[0]
+            runs.save_private(self.settings_file, self.settings)
+        return {}
+
+    def pickable(self, body):
+        path, known = text_of(body, "path"), self.projects(self.watch.runs())
+        if path not in known:
+            raise No("That project isn't in the list.")
+        return path, self.picked(known)
+
+    def with_one_more(self, picked, path):
+        if len(picked) >= PICKS:
+            raise No(f"{os.path.basename(path)} isn't one of your {PICKS} picked projects. Untick one in the project list first.")
+        return picked + [path]
 
     def add(self, body):
         given = text_of(body, "path")
@@ -187,13 +230,15 @@ class App:
             for j in c["jobs"]:
                 j.setdefault("dot", dots.of(j, False))  # one that's still choosing its route
             c["dot"] = dots.first(dots.of_chat_itself(c["asks"], c["busy"], c["going"]) + [j["dot"] for j in c["jobs"]])
+        known_projects = self.projects(every)
         return {"code": self.code.running, "update": self.news_of_update(every), "login": self.login(), "blocked": self.access.get(self.project),
                 "project": self.project, "problem": problem, "plans": plans, "thresholds": thresholds, "routes": routes,
                 "news": self.bell.news, "chime": self.bell.chime,
                 "sounds": dict(self.settings["sounds"], names=sounds.NAMES, by="server" if sounds.player() else "page"),
                 "chats": listed, "other": [j for j in others if in_sight(j)],
                 "done": {"count": len(rest), "failed": sum(j["status"] in watch.NEEDS_YOU and not j["dismissed"] for j in rest), "dot": dots.first(j["dot"] for j in rest)},
-                "projects": [{"path": p, "name": os.path.basename(p) or p, "needs": needs.get(p, 0), "running": going.get(p, 0), "dot": dots.first(shown.get(p, ()))} for p in self.projects(every)]}
+                "picked": self.picked(known_projects), "picks": PICKS,
+                "projects": [{"path": p, "name": os.path.basename(p) or p, "needs": needs.get(p, 0), "running": going.get(p, 0), "dot": dots.first(shown.get(p, ()))} for p in known_projects]}
 
     def done(self, query):
         """The jobs behind "Show done", newest first: as many as its page has room for, and how many there are."""
@@ -478,10 +523,10 @@ class App:
                 time.sleep(0.5)
 
     READS = {"api/state": state, "api/done": done, "api/search": search, "api/job": job, "api/job/changes": changes, "api/chat": chat, "api/chat/carry": carry, "api/copy": copy}
-    ACTS = {"api/project": choose, "api/project/add": add, "api/background": set_login, "api/restart": restart, "api/sounds": set_sounds, "api/sounds/hear": hear, "api/chat/send": send, "api/chat/stop": quiet, "api/chat/part": part,
+    ACTS = {"api/project": choose, "api/project/pick": pick, "api/project/add": add, "api/background": set_login, "api/restart": restart, "api/sounds": set_sounds, "api/sounds/hear": hear, "api/chat/send": send, "api/chat/stop": quiet, "api/chat/part": part,
             "api/chat/override": override, "api/chat/start": start, "api/chat/control": control, "api/chat/decide": decide, "api/chat/migrated": migrated, "api/seen": see,
             "api/job/stop": stop, "api/job/answer": answer, "api/job/retry": retry, "api/job/handover": hand_over, "api/job/stronger": stronger, "api/job/dismiss": dismiss}
-    ANYWHERE = ("api/project", "api/project/add", "api/background", "api/restart", "api/sounds", "api/sounds/hear")  # the ones that aren't about the project the page is showing
+    ANYWHERE = ("api/project", "api/project/pick", "api/project/add", "api/background", "api/restart", "api/sounds", "api/sounds/hear")  # the ones that aren't about the project the page is showing
 
     def act(self, path, body):
         if path not in self.ANYWHERE and body.get("project") != self.project:

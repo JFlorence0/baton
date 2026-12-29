@@ -299,6 +299,7 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/onward.py` | Keep going: what each part waits for, starting the next, repairs, migrations, decisions, pausing, and the summary. |
 | `baton/resets.py` | When a used-up plan is back, and which model a run goes on with. |
 | `baton/chats.py` | The app's chats: asking the model, job requests, the backup, reports. |
+| `baton/dots.py` | The status dot of a job, a chat and a project, and which finished jobs you've opened. |
 | `baton/search.py` | The app's search in saved chats: what matches, and the words around it. |
 | `baton/chatsize.py` | How much a chat re-reads, when to suggest a new one and why, and the averages in `baton stats`. |
 | `baton/carry.py` | The "Carried over" note a new chat starts with. |

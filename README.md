@@ -246,7 +246,9 @@ editor. Ctrl-C closes it. Jobs carry on without it, and the next `baton app` sho
 - **As an app.** "Install app", under Settings at the bottom left, gives it a window and a Dock icon of its own, in Chrome. In Safari it's File > Add to
   Dock. It always uses port 8377; if another program has it, `baton app` says which. Nothing is kept for offline use.
   - In Chrome, baton's header can take the place of the title bar: press the small arrow at the top right of the window once ("Hide title
-    bar"). Chrome keeps its own few buttons there, and the empty part of the header drags the window.
+    bar"). No arrow? Close the app's window and open it again. Chrome keeps its own few buttons there, and the empty part of the header drags the window.
+- **The top bar** has, from the left, the project tabs, the project list, Chats and Dashboard, and how much of each plan is used. The logo is there
+  only when the header is the title bar, just after the window's buttons. In a narrow window the project names get shorter first.
 - **The sidebar** has the 5 newest chats, and any other that runs or needs you. "Show more" gives 10 more, and "All chats" opens the whole list, with
   each chat's last activity, jobs and status. The search looks through this project's chat titles, messages and job titles as you type, on
   this computer only, without a model. The job count beside a chat, such as "3 jobs", opens and closes the list of its jobs.
@@ -266,8 +268,11 @@ editor. Ctrl-C closes it. Jobs carry on without it, and the next `baton app` sho
 - **Updates.** When baton's code on this computer changes, the page says "Update ready". Restart it when you like: it first checks that the new
   code starts, waits for a chat's reply or a job that's starting, and then comes back with your open chat and what you hadn't sent.
   Jobs aren't touched. It never looks online for a newer version.
-- **Projects.** One at a time, picked at the top and remembered. "Add folder" takes any folder with a `.baton.json`.
-  A small count says when a job in another project needs you.
+- **Projects.** Tick up to 3 in the project list, and each gets a tab to the left of it. Baton remembers them. With one ticked there are no tabs, and
+  the list's button has its name. "Add folder" takes any folder with a `.baton.json`. Chats, jobs and file reading stay inside the project whose tab is open.
+  - Each tab keeps its open chat, where you had scrolled to, and the words and pictures you haven't sent, until you close the page. An update
+    of baton keeps them too.
+  - A tab shows the most urgent dot of its project. An orange dot on the list's button means that a project without a tab needs you.
 - **The chat** runs on your plans, like the workers: `chat` in the config, `sonnet medium` first and `gpt-6.2-sol medium`
   as backup. When the first hits its limit, the backup carries on from the saved conversation, until the
   time Claude gave for its reset, or for 5 hours. The chat can read the project's files and look at its git. It

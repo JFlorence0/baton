@@ -192,6 +192,10 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 - **The sidebar.** The page gets every chat with its jobs, and of the jobs started elsewhere only those that run or wait for you, with a count of
   the rest. It asks for those (`/api/done`) while "Show done" is open. What you've unfolded, typed or scrolled to is the page's own, and news is drawn
   into it. All chats has its own place in the browser's history, so Back returns to it.
+- **The project tabs.** `picked` in the app's `settings.json` has up to 3 projects, in the order you ticked them, and `project` the open one. The server
+  still knows only that one: a request that names another is refused. What you leave behind in a tab is the page's own (`bags`, `drafts`, `pics`), by
+  project where a chat has no id yet. A switch waits until a message that's being sent has arrived, and answers to what was asked before it are
+  dropped, so nothing lands in the wrong project. When another window switches, this page follows the same way.
 - **The dots** (`dots.py`). The server works out one for each job, each chat of the selected project and every project, and `/api/state` gives it as
   `dot`: its kind and when it finished. The page only draws it, with `statusDot()`. What you've opened is `seen` in the app's `settings.json`: for each
   job, when it had finished, so one that's picked up again and finishes again is new again. `since` is when baton first kept this; nothing older is new. The page
@@ -199,7 +203,8 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 - **The search** (`search.py`) goes through the chats the app holds in memory, for the selected project, and the titles on their jobs' cards. It
   only looks at what the page shows, and gives the matching words as plain pieces of text.
 - **The title bar.** The manifest asks for `window-controls-overlay`. The page's rules for it count only while Chrome gives it that space, and read
-  from `env(titlebar-area-*)` what the window's own buttons take.
+  from `env(titlebar-area-*)` what the window's own buttons take. Only then is the logo shown. The tabs count as their narrowest when the browser breaks
+  the header into lines, and then grow to what they need, so names get shorter before anything moves to a line below.
 - **A job's card** (`card.py`) is made from `state.json` and `changes.json`, and made again only when one of them changed. The page's
   server never runs git for it. The run's own baton counts (`changes.py`), on a thread of its own, a few seconds after an edit and once at the
   end: it compares each file its workers touched with the commit noted at the start, or with the copy it made of a file that
@@ -311,7 +316,7 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/watch.py` | What the app shows about runs: the list, one job's timeline, what you can do to it. |
 | `baton/jobs.py` | Background jobs: starting one detached, and stopping a run with its worker. |
 | `baton/limits.json`, `limits.py` | The usage-limit wording for each tool, Grok's "too many requests" wording, and the code that matches them. |
-| `docs/logo/` | The logo in four colors. The app uses slate: the logo with no background, for light and dark, as the tab icon and in the header, and `baton-icon.png` for the Dock, with two smaller sizes made from it. |
+| `docs/logo/` | The logo in four colors. The app uses slate: the logo with no background, for light and dark, as the tab icon and in the header when that's the title bar, and `baton-icon.png` for the Dock, with two smaller sizes made from it. |
 | `skills/` | The Claude Code and Codex skills that make chats hand work to baton. |
 | `tests/` | Tests, and the pretend `claude`, `codex` and `grok` they run against. `test_refusals_live.py` is the one exception: when you set `BATON_LIVE_JUDGE`, it asks the real sorter models about invented tasks. |
 

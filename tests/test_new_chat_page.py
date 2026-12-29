@@ -142,13 +142,16 @@ class TheButton(InThePage):
         page.js(PRESS)
         page.wait(NEW)
         self.assertEqual(page.js("document.querySelectorAll('#carried img, #carried b').length"), 1)  # only the page's own heading
+        self.type("Use metric.", "carried-more")
         page.js("[...document.querySelectorAll('#project-rows button')].find(b => /planner/.test(b.textContent)).click()")
-        page.wait(READY + " && document.getElementById('pick-name').textContent === 'planner'")
+        tab = "document.querySelector('#project-tabs button[data-k$=\"planner\"]')"
+        page.wait("!!" + tab)
+        page.js(tab + ".click()")
+        page.wait(READY + f" && {tab}.getAttribute('aria-pressed') === 'true'")
         self.assertTrue(page.js("document.getElementById('carried').hidden"))
-        page.js("[...document.querySelectorAll('#project-rows button')].find(b => !/planner/.test(b.textContent)).click()")
-        page.wait(READY + " && document.getElementById('pick-name').textContent !== 'planner'")
-        page.js("document.getElementById('new-chat').click()")
+        page.js("[...document.querySelectorAll('#project-tabs button')].find(b => !/planner/.test(b.textContent)).click()")
         page.wait(NEW)
+        self.assertEqual(self.value("carried-more"), "Use metric.")
         self.assertNotEqual(page.js("document.title"), "owned")
 
 

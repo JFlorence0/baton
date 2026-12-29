@@ -2,7 +2,7 @@
 import json
 import subprocess
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 HOUR = 3600
 
@@ -53,3 +53,16 @@ class Made:
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"{chat_id}.json").write_text(json.dumps(dict(chat, **more)))
         return chat_id
+
+    def make_usage(self, claude=(42, 61), codex=(18, 83)):
+        """How much of each plan is used, (5-hour, weekly) in percent, saved where the tools leave it."""
+        now = time.time()
+        ends = (now + 2 * HOUR, now + 60 * HOUR)
+        folder = self.home / "app"
+        folder.mkdir(parents=True, exist_ok=True)
+        windows = {name: {"utilization": used / 100, "resetsAt": end} for name, used, end in zip(("five_hour", "seven_day"), claude, ends)}
+        (folder / "claude-usage.json").write_text(json.dumps({"at": now - 60, "info": {"unifiedWindows": windows}}))
+        folder = self.tmp / "user" / ".codex" / "sessions" / "2026" / "01" / "01"
+        folder.mkdir(parents=True, exist_ok=True)
+        limits = {name: {"window_minutes": minutes, "used_percent": used, "resets_at": end} for name, minutes, used, end in zip(("primary", "secondary"), (300, 10080), codex, ends)}
+        (folder / "rollout-made-up.jsonl").write_text(json.dumps({"timestamp": datetime.fromtimestamp(now - 60, timezone.utc).isoformat(), "payload": {"rate_limits": limits}}) + "\n")

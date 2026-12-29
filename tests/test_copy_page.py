@@ -67,7 +67,7 @@ Object.defineProperty(navigator, 'clipboard', { value: {
   }
 } });
 const summary = { id: 'example', title: 'Example', updated: 1, jobs: [] };
-const state = { project: '/example', projects: [], plans: [], other: [], news: [],
+const state = { project: '/example', projects: [], picked: [], picks: 3, plans: [], other: [], news: [],
                 chats: [summary], sounds: { names: [] } };
 window.reply = { ...summary, model: 'Test model', messages: [
   { id: 'reply', kind: 'chat', model: 'Test model', text: REPLY_TEXT }

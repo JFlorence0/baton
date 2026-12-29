@@ -356,7 +356,7 @@ class NarrowWindow(SidebarTest):
 
 class TitleBar(SidebarTest):
     LOOKS = "(function () { var s = getComputedStyle(document.getElementById('top')); return [s.padding, s.minHeight, s.getPropertyValue('app-region') || s.getPropertyValue('-webkit-app-region') || 'none', document.getElementById('top').offsetHeight]; })()"
-    BOXES = ("[...document.querySelectorAll('#top > *, #top button, #top .name')].filter(e => e.offsetWidth && getComputedStyle(e).visibility !== 'hidden' && !e.closest('.panel') && !e.classList.contains('gap'))"
+    BOXES = ("[...document.querySelectorAll('#top > *, #top button')].filter(e => e.offsetWidth && getComputedStyle(e).visibility !== 'hidden' && !e.closest('.panel') && !e.classList.contains('gap'))"
              ".map(e => { var r = e.getBoundingClientRect(); return [e.id || e.className || e.tagName, r.left, r.right, r.top, r.bottom]; })")
 
     def test_a_tab_or_a_window_without_the_overlay_looks_as_before(self):
@@ -370,7 +370,7 @@ class TitleBar(SidebarTest):
     def test_the_header_is_the_bar_clear_of_the_buttons_and_can_be_dragged(self):
         self.chats(1)
         page = self.browse()
-        self.assertEqual(page.js(overlay()), 3)
+        self.assertEqual(page.js(overlay()), 4)
         region = "getComputedStyle({}).getPropertyValue('app-region') || getComputedStyle({}).getPropertyValue('-webkit-app-region')"
         for width in (1200, 1000, 900, 800, 500):
             self.size(width)

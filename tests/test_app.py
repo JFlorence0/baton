@@ -121,6 +121,34 @@ class Projects(AppTest):
         self.open_app()
         self.assertEqual(self.get("state")["project"], str(planner.resolve()))
 
+    def test_up_to_three_are_picked_and_that_is_remembered(self):
+        self.open_app()
+        here = str(self.project.resolve())
+        self.post("project/add", path=here)
+        self.post("project", path=here)
+        a, b, c = (self.post("project/add", path=str(self.other_project(n)))["path"] for n in ("a", "b", "c"))
+        self.assertEqual((self.get("state")["picked"], self.get("state")["picks"]), ([here], 3))  # adding a folder only lists it
+        self.assertIn("At least one", self.post("project/pick", 400, path=here, on=False)["error"])
+        self.post("project/pick", path=b, on=True)
+        self.post("project", path=a)  # opening one picks it too
+        self.assertEqual((self.get("state")["picked"], self.get("state")["project"]), ([here, b, a], a))
+        for what, more in (("project/pick", {"on": True}), ("project", {})):
+            self.assertIn("Untick one", self.post(what, 400, path=c, **more)["error"])
+        for wrong in ({"path": c}, {"path": c, "on": "yes"}, {"path": str(self.tmp / "nowhere"), "on": True}, {"on": True}):
+            self.post("project/pick", 400, **wrong)
+        self.post("project/pick", path=a, on=False)  # the open one: the one before it opens
+        self.post("project/pick", path=c, on=True)
+        self.assertEqual((self.get("state")["picked"], self.get("state")["project"]), ([here, b, c], b))
+        self.close_app()
+        self.open_app()
+        self.assertEqual((self.get("state")["picked"], self.get("state")["project"]), ([here, b, c], b))
+        self.close_app()
+        settings = self.home / "app" / "settings.json"
+        old = {k: v for k, v in json.loads(settings.read_text()).items() if k != "picked"}
+        settings.write_text(json.dumps(dict(old, project=c)))  # as baton left it before there were tabs
+        self.open_app()
+        self.assertEqual((self.get("state")["picked"], self.get("state")["project"]), ([c], c))
+
     def test_add_folder_takes_only_a_folder_with_working_baton_settings(self):
         self.open_app()
         bare = self.tmp / "bare"

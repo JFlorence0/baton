@@ -139,6 +139,24 @@ class Updating(PageTest):
         page.js("Array.from(document.querySelectorAll('#list .item.chat .open'))[0].click()")
         page.wait("(document.querySelector('.answer-box textarea') || {}).value === 'Blue, I'")
 
+    def test_the_lists_and_the_search_stay_as_they_were(self):
+        self.scenario(chat=["One.", "Two."])
+        self.open_app()
+        self.post("project/add", path=str(self.project))
+        self.post("project", path=str(self.project.resolve()))
+        for text in ("First chat", "Second chat"):
+            self.post("chat/send", text=text)
+        page = self.browse(self.link("chats"))
+        page.js("document.getElementById('search-open').click()")
+        for box, text in (("search", "first"), ("all-search", "second")):
+            page.js(f"var b = document.getElementById('{box}'); b.value = '{text}'; b.dispatchEvent(new Event('input'))")
+        found = "[...document.querySelectorAll('#list .hit .title, #all-list .title')].map(e => e.textContent).join()"
+        page.wait(found + " === 'First chat,Second chat'")
+        self.change("app.html", "\n<!-- changed -->\n")
+        self.restart(page)
+        page.wait(found + " === 'First chat,Second chat'")
+        self.assertEqual(page.js("[location.hash, document.getElementById('search').value, document.getElementById('all-search').value]"), ["#chats", "first", "second"])
+
     def test_code_that_does_not_start_is_said_with_its_reason(self):
         self.open_app()
         page = self.browse()

@@ -11,7 +11,7 @@ from .overview import status_of
 from .workers import answer_text
 
 NEEDS_YOU = ("needs_decision",) + usage.FAILED
-OTHERS_SHOWN = 40  # older jobs from outside the page are in the dashboard
+DONE_SHOWN = 40  # jobs from outside the page that ended, given at a time
 EVENTS_SHOWN = 600
 PLANS_EVERY = 15   # seconds between reads of the tools' usage reports
 

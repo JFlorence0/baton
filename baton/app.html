@@ -22,7 +22,7 @@
   --track: #efefef; --hatch: rgba(11,11,11,0.16);
   --good-text: #006c10; --warning: #fbb315; --warning-text: #8a5a00; --critical: #dc3c3d; --critical-text: #b42324;
   --used-green: #4cd06a; --used-orange: #e26a0a; --used-red: #9f1d1d;
-  --accent: #4F6D8A; --accent-faint: #c3cfda; --chosen: #e6ecf1; --warning-faint: #fde9bd;
+  --accent: #4F6D8A; --accent-faint: #c3cfda; --chosen: #e6ecf1; --warning-faint: #fde9bd; --good: #1f9d3a; --good-faint: #bfe5c8;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -32,7 +32,7 @@
     --track: #262626; --hatch: rgba(255,255,255,0.16);
     --good-text: #53c556; --warning: #fbb315; --warning-text: #fbb315; --critical: #dc3c3d; --critical-text: #f07070;
     --used-green: #32b57d; --used-orange: #e16c10; --used-red: #a43144;
-    --accent: #6E8CA8; --accent-faint: #2f3e4c; --chosen: #26313b; --warning-faint: #5e450f;
+    --accent: #6E8CA8; --accent-faint: #2f3e4c; --chosen: #26313b; --warning-faint: #a87810; --good: #53c556; --good-faint: #1f4a26;
   }
 }
 * { box-sizing: border-box; }
@@ -54,18 +54,24 @@ h3 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
 .ok { color: var(--good-text); } .bad { color: var(--critical-text); } .wait { color: var(--warning-text); } .dim { color: var(--ink-2); }
 
 /* Motion. Anything that appears, moves or changes does it over a fifth of a second or so; see "Motion" in the script. */
-.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; flex: none; }
+.dot { display: inline-block; position: relative; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; flex: none; forced-color-adjust: none; }
 .dot, .jc-bar .now { animation: 2s ease-in-out infinite; }
 .dot.live, .jc-bar .now { background: var(--accent); animation-name: live; } .dot.asks { background: var(--warning); animation-name: asks; }
+.dot.new { background: var(--good); } .dot.new.fresh { animation-name: fresh; }
 @keyframes live { 50% { background: var(--accent-faint); } }
 @keyframes asks { 50% { background: var(--warning-faint); } }
+@keyframes fresh { 50% { background: var(--good-faint); } }
+.dot.asks { width: 12px; height: 12px; margin-right: 4px; vertical-align: -2px; }  /* room for its "!", which shows without color too */
+.dot.asks::after { content: "!"; position: absolute; inset: 0; text-align: center; font: 800 10px/12px system-ui, -apple-system, "Segoe UI", sans-serif; color: #191919; }
+.dot.seen, .dot.off { width: 6px; height: 6px; margin: 0 7px 1px 1px; background: var(--axis); } .dot.seen { background: color-mix(in srgb, var(--good) 60%, transparent); }
+.dot[title]::before { content: ""; position: absolute; inset: -6px; }  /* easier to point at */
 @keyframes appear { from { opacity: 0; } }
-.btn, .seg button, .item, .pick-row, .caret, .link { transition: background-color .15s, color .15s, opacity .15s, border-color .15s; }
+.btn, .seg button, .item, .pick-row, .jobs-of, .link { transition: background-color .15s, color .15s, opacity .15s, border-color .15s; }
 .fades { transition: opacity .22s ease-out, transform .22s ease-out, background-color .15s; }
 .fades.away { opacity: 0; transform: translateY(6px); pointer-events: none; transition-duration: .12s; }
 #body, #dash-box { animation: appear .22s ease-out; }
 details[open] > :not(summary) { animation: appear .25s ease-out; }
-#list, #notify, #chat-head, #messages, #job, .feed, #project-rows, #usage, #pick-dots { position: relative; }  /* what leaves fades out in place */
+#list, #all-list, #notify, #chat-head, #messages, #job, .feed, #project-rows, #usage, #pick-dots { position: relative; }  /* what leaves fades out in place */
 .btn { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 5px 12px; font-size: 13px; white-space: nowrap; }
 .btn:hover { background: var(--track); }
 .btn.main { background: var(--ink); color: var(--surface); border-color: var(--ink); font-weight: 600; }
@@ -122,11 +128,31 @@ details[open] > :not(summary) { animation: appear .25s ease-out; }
 
 /* Left */
 #body { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px minmax(0, 1fr); }
-#side { background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
-#side .new { margin: 12px 12px 4px; }
-#side .new .btn { width: 100%; padding: 7px 12px; }
-#list { flex: 1; overflow-y: auto; padding: 4px 8px 16px; }
+#side { background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; position: relative; }
+.ico { display: block; flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+#find { display: flex; gap: 8px; margin: 12px 12px 4px; }
+#find > .btn { padding: 7px 12px; } #new-chat { flex: 1; } #search-open { padding: 0 9px !important; }
+.search { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; background: var(--page); border: 1px solid var(--axis); border-radius: 8px; padding: 0 4px 0 10px; color: var(--ink-2); }
+.search:focus-within { border-color: var(--accent); }
+.search input { flex: 1; min-width: 0; border: 0; background: none; outline: 0; padding: 7px 0; font-size: 13px; line-height: 1.45; color: var(--ink); }
+.search button { flex: none; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; font-size: 17px; line-height: 1; color: inherit; } .search button:hover { background: var(--track); color: var(--ink); }
+#search-says { padding: 8px 20px 0; overflow-wrap: anywhere; } #search-says:empty, #all-says:empty { display: none; }
+#list, #all-scroll { flex: 1; overflow-y: auto; overflow-anchor: none; }  /* the script keeps your place in them, see steady() */
+#list { padding: 4px 8px 16px; }
+.more { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; padding: 6px 8px 2px; font-size: 13px; }
+mark { background: var(--accent-faint); color: inherit; border-radius: 3px; }
+.cut { font-size: 12px; color: var(--ink-2); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; } .cut mark { color: var(--ink); }
+.item.hit .title { white-space: normal; overflow-wrap: anywhere; font-size: 13px; }
 #side .bottom { border-top: 1px solid var(--border); padding: 8px 12px; }
+#notify .line { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+/* Settings opens above its row, inside the sidebar, and scrolls when the window is low. */
+#side #settings-box { position: static; padding: 6px 8px; }
+#settings-open { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: 0; border-radius: 8px; padding: 6px 8px; font-size: 13px; transition: background-color .15s; }
+#settings-open:hover, #settings-open[aria-expanded="true"] { background: var(--track); }
+#settings-dot { background: var(--warning); margin: 0; }
+#settings { top: auto; bottom: 46px; left: 8px; right: 8px; padding: 2px 0; max-height: calc(100% - 54px); overflow-y: auto; transform-origin: bottom; }
+#settings:not(.open) { transform: translateY(6px) scale(.985); }
+#settings .bottom:first-child { border-top: 0; }
 #sounds .line, #voice .line, #app .line { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
 .fold { display: grid; grid-template-rows: 0fr; opacity: 0; margin: 0 -4px; transition: grid-template-rows .22s ease, opacity .22s ease; }
 .fold.open { grid-template-rows: 1fr; opacity: 1; }
@@ -142,20 +168,31 @@ details[open] > :not(summary) { animation: appear .25s ease-out; }
 .item:hover { background: var(--track); }
 .item.here { background: var(--chosen); box-shadow: inset 3px 0 var(--accent); }
 .item.here .title { font-weight: 600; }
-.item.job { margin-left: 24px; }
+.item.job { margin-left: 16px; }
 .item .open { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 6px 8px; border-radius: 8px; }
-.item.chat .open { padding-left: 2px; }
+.item.chat { display: grid; grid-template-columns: minmax(0, 1fr) auto; } .item.chat .open { grid-area: 1 / 1 / 2 / 3; }  /* the whole row, with the count on its second line */
 .item .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item.job .title, .item.flat .title { font-size: 13px; }
 .item .state { font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.caret span { display: inline-block; transition: transform .2s ease-out; } .caret[aria-expanded="true"] span { transform: rotate(90deg); }
-.caret { width: 24px; background: none; border: 0; padding: 4px 0 0; color: var(--ink-2); font-size: 17px; line-height: 1.4; flex: none; border-radius: 6px; }
-.caret.none { visibility: hidden; }
+.item .state .dot { margin: 0 6px 0 2px; } .item .state .dot.asks { margin: 0 4px 0 0; } .item .state .dot.seen, .item .state .dot.off { margin: 0 7px 1px 3px; }  /* what follows them lines up */
+.jobs-of { grid-area: 1 / 2; align-self: end; margin: 0 6px 4px 0; padding: 1px 7px; font-size: 12px; line-height: 15px; color: var(--ink-2); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; white-space: nowrap; }
+.jobs-of:hover, .jobs-of[aria-expanded="true"] { background: var(--track); color: var(--ink); } .jobs-of[aria-expanded="true"] { border-color: var(--axis); }
 
 /* Middle */
 #main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 #scroll { flex: 1; overflow-y: auto; }
 .col { max-width: 860px; margin: 0 auto; padding: 20px 24px 28px; }
+#back { display: block; margin-bottom: 10px; font-size: 13px; }
+/* All chats */
+#all { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#all .col { width: 100%; } .all-head { padding-bottom: 12px !important; } #all-scroll { position: relative; } #all-scroll .col { padding-top: 0; }
+.all-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+#all .search { background: var(--surface); } #all-says { margin-top: 8px; }
+#all-list { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 5px; }
+.all-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 16px; align-items: baseline; width: 100%; text-align: left; background: none; border: 0; border-radius: 8px; padding: 8px 11px; transition: background-color .15s; }
+.all-row:hover { background: var(--track); } .all-row:focus-visible { outline-offset: -2px; }
+.all-row .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .all-row.hit .title { white-space: normal; overflow-wrap: anywhere; }
+.all-row > .cut, .all-row > .state { grid-column: 1 / -1; } .all-row .cut { font-size: 12.5px; }
 #chat-head { margin-bottom: 18px; }
 #messages > * { margin: 0 0 16px; }
 .you { margin-left: auto !important; width: fit-content; max-width: 84%; background: var(--track); border-radius: 10px; padding: 9px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -349,13 +386,33 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   .facts { grid-template-columns: 1fr 1fr; }
   .ev { grid-template-columns: 58px minmax(0, 1fr) auto; } .ev .c { grid-column: 1 / -1; grid-row: 2; }
 }
+/* The installed app with its title bar given to the page: the header is that bar. --bar-left and --bar-right are what the window's own
+   buttons take on each side. What isn't a button or a menu drags the window. Anywhere else none of this counts. */
+@media (display-mode: window-controls-overlay) {
+  :root { --bar-left: env(titlebar-area-x, 0px); --bar-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)); --bar-height: calc(env(titlebar-area-y, 0px) + env(titlebar-area-height, 38px)); }
+  #top { min-height: var(--bar-height); padding: 3px calc(var(--bar-right) + 12px) 3px calc(var(--bar-left) + 12px); -webkit-app-region: drag; app-region: drag; user-select: none; }
+  #top button, #top .panel { -webkit-app-region: no-drag; app-region: no-drag; } #top .panel { user-select: auto; }
+  body:has(dialog[open]) #top { -webkit-app-region: no-drag; app-region: no-drag; }
+  #top .btn, #top .seg button { padding-top: 3px; padding-bottom: 3px; } #top .add-folder .btn { padding: 5px 12px; }
+  #usage { padding-top: 0; padding-bottom: 0; } #top .name img { height: 20px; }
+  #top .gap { display: block; min-width: 40px; }  /* always a place to drag it by */
+  #usage-more { width: min(780px, calc(100vw - max(var(--bar-left), var(--bar-right)) - 28px)); }
+}
+@media (display-mode: window-controls-overlay) and (max-width: 1080px) {
+  #top { gap: 8px; } #top .name > span { display: none; } #top .menu-box:has(#pick) { min-width: 60px; } #pick { max-width: 100%; }
+  #usage { gap: 10px; padding-left: 4px; padding-right: 4px; } .plan { gap: 6px; white-space: nowrap; }
+}
+@media (display-mode: window-controls-overlay) and (max-width: 880px) {
+  #top { flex-wrap: wrap; row-gap: 2px; } #top .menu-box:has(#usage) { flex-basis: 100%; }
+  #pick { max-width: 130px; } #projects { width: min(340px, calc(100vw - var(--bar-left) - 112px)); }
+}
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body data-code="__CODE__">
 <header id="top">
   <button type="button" class="btn" id="show-list" aria-expanded="false">List</button>
-  <span class="name"><picture><source srcset="/logo/baton-logo-dark-slate.svg" media="(prefers-color-scheme: dark)"><img src="/logo/baton-logo-light-slate.svg" alt=""></picture>baton</span>
+  <span class="name"><picture><source srcset="/logo/baton-logo-dark-slate.svg" media="(prefers-color-scheme: dark)"><img src="/logo/baton-logo-light-slate.svg" alt=""></picture><span>baton</span></span>
   <div class="menu-box">
     <button type="button" class="btn fades away" id="pick" aria-expanded="false" aria-controls="projects"><span id="pick-dots"></span><span class="label" id="pick-name"></span><span class="dim caret-down" aria-hidden="true">▾</span></button>
     <div class="panel" id="projects" inert>
@@ -385,12 +442,20 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
 <div class="banner" id="problem" role="alert"><div><div class="inner"><span id="problem-says"></span></div></div></div>
 <div id="body">
   <nav id="side" aria-label="Chats and jobs">
-    <div class="new"><button type="button" class="btn" id="new-chat">New chat</button></div>
+    <div id="find">
+      <button type="button" class="btn" id="new-chat" title="New chat">+ New</button>
+      <button type="button" class="btn" id="search-open" aria-label="Search" title="Search this project's chats"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg></button>
+      <div class="search" id="search-box" role="search" hidden><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input id="search" maxlength="200" autocomplete="off" spellcheck="false" placeholder="Search chats and jobs" aria-label="Search this project's chats, messages and job titles"><button type="button" id="search-close" aria-label="Close search" title="Close search">×</button></div>
+    </div>
+    <div class="sub" id="search-says" role="status"></div>
     <div id="list" class="fades away"></div>
+    <div class="bottom menu-box" id="settings-box">
+    <button type="button" id="settings-open" aria-expanded="false" aria-controls="settings"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h6.5M12 5h2M2 11h2M7.5 11H14"/><circle cx="10.25" cy="5" r="1.75"/><circle cx="5.75" cy="11" r="1.75"/></svg><span>Settings</span><span class="dot" id="settings-dot" hidden></span><span class="unseen" id="settings-why"></span></button>
+    <div class="panel" id="settings" role="group" aria-label="Settings" inert>
     <div class="bottom sub" id="notify"></div>
     <div class="bottom sub" id="sounds">
       <div class="line"><label class="switch"><input type="checkbox" role="switch" id="sound-on">Sounds</label>
-        <button type="button" class="link" id="sound-more" aria-expanded="false" aria-controls="sound-set">Settings</button></div>
+        <button type="button" class="link" id="sound-more" aria-expanded="false" aria-controls="sound-set" aria-label="Sound options">Options</button></div>
       <div class="fold" id="sound-fold" inert><div><div id="sound-set">
         <div class="line"><label for="sound-volume">Volume</label><input type="range" id="sound-volume" min="0" max="100" step="5"></div>
         <div class="line"><label for="sound-done">Finished</label><select id="sound-done"></select><button type="button" class="btn" id="hear-done" aria-label="Hear the finished sound">Hear it</button></div>
@@ -399,7 +464,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       </div></div></div>
     </div>
     <div class="bottom sub" id="voice">
-      <div class="line"><span>Voice</span><button type="button" class="link" id="voice-more" aria-expanded="false" aria-controls="voice-set" aria-label="Voice settings">Settings</button></div>
+      <div class="line"><span>Voice</span><button type="button" class="link" id="voice-more" aria-expanded="false" aria-controls="voice-set" aria-label="Voice options">Options</button></div>
       <div class="fold" id="voice-fold" inert><div><div id="voice-set">
         <div class="line"><label for="voice-lang">Language</label><select id="voice-lang"></select></div>
         <div class="line"><label class="switch"><input type="checkbox" role="switch" id="voice-online" aria-describedby="voice-online-says">Listen online if needed</label></div>
@@ -407,16 +472,27 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       </div></div></div>
     </div>
     <div class="bottom sub" id="app">
-      <div class="line"><span>App</span><button type="button" class="btn" id="install" hidden>Install app</button><button type="button" class="link" id="app-more" aria-expanded="false" aria-controls="app-set" aria-label="App settings">Settings</button></div>
+      <div class="line"><span>App</span><button type="button" class="btn" id="install" hidden>Install app</button><button type="button" class="link" id="app-more" aria-expanded="false" aria-controls="app-set" aria-label="App options">Options</button></div>
       <div class="fold" id="app-fold" inert><div><div id="app-set">
         <div id="install-how"></div>
         <div class="line" id="login"><label class="switch"><input type="checkbox" role="switch" id="at-login" aria-describedby="login-says">Start when I log in</label></div>
         <div id="login-says"></div>
       </div></div></div>
     </div>
+    </div>
+    </div>
   </nav>
   <main id="main">
+    <section id="all" class="fades away" aria-label="All chats" hidden>
+      <div class="col all-head">
+        <div class="all-top"><h1>All chats</h1><button type="button" class="btn" id="all-new">+ New chat</button></div>
+        <div class="search" role="search"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input id="all-search" maxlength="200" autocomplete="off" spellcheck="false" placeholder="Search chats and jobs" aria-label="Search all chats"><button type="button" id="all-clear" aria-label="Clear the search" title="Clear the search" hidden>×</button></div>
+        <div class="sub" id="all-says" role="status"></div>
+      </div>
+      <div id="all-scroll"><div class="col"><div id="all-list"></div></div></div>
+    </section>
     <div id="scroll" class="fades away"><div class="col">
+      <button type="button" class="link" id="back" hidden>‹ All chats</button>
       <div id="chat"><div id="chat-head"></div><div id="parts"></div><section id="carried" class="card" aria-label="Carried over" hidden>
         <div class="carried-head"><span><b>Carried over</b> from <button type="button" class="link" id="carried-from"></button></span><button type="button" class="link" id="carried-drop">Remove</button></div>
         <div class="sub" id="carried-says"></div>
@@ -462,7 +538,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   var WINDOWS = [["five_hour", "5-hour"], ["seven_day", "weekly"]];
   var FAILED = { error: "error", not_finished: "not finished", checks_failed: "checks failed", out_of_plans: "out of plans", limit_stopped: "stopped at a limit", interrupted: "interrupted" };
   var S = null;                      // what the server last said about this project
-  var view = { tab: "work", chat: null, job: null };
+  var view = { tab: "work", chat: null, job: null, all: false };  // all: the list of all chats is in the middle
   var chat = null, job = null;       // the open one, in full
   var opened = {}, filter = "all", drafts = {}, heard = null, chimed = null, sending = false;
 
@@ -581,8 +657,16 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   function dot(kind) { return h("span", { class: "dot " + kind, "aria-hidden": "true", style: inStep() }); }
   // One that was hidden starts over when it's shown again, so it's put back in step.
   document.addEventListener("animationstart", function (e) {
-    if (e.animationName === "live" || e.animationName === "asks") e.target.getAnimations().forEach(function (a) { if (a.animationName === e.animationName) a.startTime = -a.effect.getTiming().delay; });
+    if (["live", "asks", "fresh"].indexOf(e.animationName) >= 0) e.target.getAnimations().forEach(function (a) { if (a.animationName === e.animationName) a.startTime = -a.effect.getTiming().delay; });
   });
+
+  // The one dot that says how a job, a chat or a project is doing. The server works out which (dots.py), so it's the same everywhere: each
+  // of those has a `dot`, {kind, at}, or null for nothing. words: the same for who hovers it or can't see it. Its looks() belong in the sig.
+  var NEW_FOR = 600;  // seconds that what has finished pulses
+  function looks(d) { return d ? d.kind + (d.kind === "new" && now() - d.at < NEW_FOR ? " fresh" : "") : ""; }
+  function statusDot(d, words) {
+    return d && h("span", { class: "dot " + looks(d), role: "img", "aria-label": words, title: words, style: inStep() });
+  }
 
   // A bigger change, like another chat or project: those parts fade out while it loads, are drawn anew, and fade in.
   var held = [], turns = 0;
@@ -596,9 +680,10 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       var back = held;
       held = []; calm = true; render(); calm = false;
       if (back.indexOf("scroll") >= 0) $("scroll").scrollTop = view.chat ? $("scroll").scrollHeight : 0;
+      if (back.indexOf("all") >= 0 && view.all) $("all-scroll").scrollTop = allAt;
       grow($("text"));
       back.forEach(function (id) { $(id).classList.remove("away"); });
-      aimed();
+      aimed(); landed();
     });
   }
   function shown(id) { return held.indexOf(id) < 0; }
@@ -739,7 +824,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   var pics = {}, says = {}, reading = 0, picking = null, serial = 0;
   function picsOf(key) { return pics[key] || (pics[key] = []); }
   function spot(el) {  // the draft you're at, or null where there's nothing to add a picture to
-    if (!S || !S.project || view.tab !== "work") return null;
+    if (!S || !S.project || view.tab !== "work" || view.all) return null;
     var asking = el && el.closest && el.closest("[data-ask]");
     if (asking) return "job/" + asking.getAttribute("data-ask");  // a question in a chat has a box of its own
     if (view.job) return job && job.status === "needs_decision" && job.can.indexOf("answer") >= 0 ? "job/" + job.id : null;
@@ -857,14 +942,17 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   function trouble(text) { banner("trouble", text); }
   var lost = false;
   function refresh() {
-    var c = view.chat, j = view.job;
-    return Promise.all([call("api/state"), c ? call("api/chat?id=" + encodeURIComponent(c)) : null, j ? call("api/job?id=" + encodeURIComponent(j)) : null]).then(function (got) {
+    var c = view.chat, j = view.job, n = done.open && done.n;
+    return Promise.all([call("api/state"), c ? call("api/chat?id=" + encodeURIComponent(c)) : null, j ? call("api/job?id=" + encodeURIComponent(j)) : null, n ? call("api/done?n=" + n) : null]).then(function (got) {
       if (lost) { lost = false; trouble(""); }
       goneAt = 0;
       if (got[0].code && got[0].code !== document.body.getAttribute("data-code") && renew()) return;
       S = got[0];
       if (c === view.chat) chat = got[1];
       if (j === view.job) job = got[2];
+      if (listed !== null && listed !== S.project) startOver(); else if (got[3] && done.open && n === done.n) done.jobs = got[3].jobs;
+      listed = S.project;
+      ["side", "all"].forEach(function (where) { if (hunts[where].q && hunts[where].seen !== newest()) seek(where); });
       tell();
       render();
     }, function (e) {
@@ -888,7 +976,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     var mine = String(Date.now()) + Math.random(), on = document.activeElement, some = {}, any = false;
     Object.keys(pics).forEach(function (key) { if (pics[key].length) { any = true; some[key] = pics[key].map(function (p) { return { blob: p.blob, small: p.small }; }); } });
     (any ? store("readwrite", function (s) { return s.put({ at: Date.now(), pics: some }, mine); }) : Promise.resolve()).then(function () {
-      sessionStorage.setItem("renew", JSON.stringify({ id: any ? mine : null, drafts: drafts, answers: answers, carried: carried, direct: $("direct").checked, tab: view.tab, typing: on === $("text") ? [on.selectionStart, on.selectionEnd] : null }));
+      sessionStorage.setItem("renew", JSON.stringify({ id: any ? mine : null, drafts: drafts, answers: answers, carried: carried, direct: $("direct").checked, tab: view.tab, lists: { few: few, done: done.open && done.n, find: hunts.side.on ? $("search").value : null, all: $("all-search").value }, typing: on === $("text") ? [on.selectionStart, on.selectionEnd] : null }));
       location.reload();
     }).catch(function () { trouble("Baton was updated, but this browser couldn't keep what you haven't sent. Copy or send it, then reload this page."); });
     return true;
@@ -911,6 +999,11 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     if (!kept) return Promise.resolve(false);
     drafts = kept.drafts; answers = kept.answers; carried = kept.carried || null; showCarried();
     $("direct").checked = kept.direct;
+    if (kept.lists) {
+      few = kept.lists.few; if (kept.lists.done) done = { open: true, n: kept.lists.done, jobs: [] };
+      if (kept.lists.find !== null) { findBox(true); $("search").value = kept.lists.find; hunts.side.q = kept.lists.find.trim(); }
+      $("all-search").value = kept.lists.all; hunts.all.q = kept.lists.all.trim(); $("all-clear").hidden = !kept.lists.all;
+    }
     $("text").value = drafts[view.chat || ""] || "";
     if (kept.typing) { $("text").focus(); $("text").setSelectionRange(kept.typing[0], kept.typing[1]); }
     if (kept.tab === "dashboard") { view.tab = kept.tab; freshDash(); }
@@ -923,7 +1016,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   }
 
   // Installing, and starting at login
-  var offer = null, alone = window.matchMedia("(display-mode: standalone)");
+  var offer = null, alone = window.matchMedia("(display-mode: standalone), (display-mode: window-controls-overlay)");
   function installed(is) {
     try { if (is === undefined) return localStorage.getItem("installed") === "yes"; if (is) localStorage.setItem("installed", "yes"); else localStorage.removeItem("installed"); } catch (e) { /* no storage: it's only not remembered */ }
     return !!is;
@@ -961,21 +1054,39 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     banner("blocked", S.blocked);
   }
 
-  function look(where, id) {
+  // where: "chat" (without an id a new one), "job" or "all". travel: the browser's Back or Forward brought you, so its history stands.
+  // All chats has its own place in that history, and so has what you open from it: Back then returns to the list.
+  function look(where, id, travel) {
+    var from = view.all, here = history.state && history.state.list && ((where === "chat" && job && job.chat && job.chat.id === id) ||  // still at what you opened from the list
+      (where === "job" && S && S.chats.some(function (c) { return c.id === view.chat && c.jobs.some(function (j) { return j.id === id; }); })));
     cut();
+    if (from && view.tab === "work") allAt = $("all-scroll").scrollTop;
     if (view.chat || !view.job) drafts[view.chat || ""] = $("text").value;
-    view = { tab: "work", chat: where === "chat" ? id : null, job: where === "job" ? id : null };
+    view = { tab: "work", chat: where === "chat" ? id : null, job: where === "job" ? id : null, all: where === "all" };
     chat = job = diffs = null; filter = "all"; unfolded = {}; if (aim) unfolded[aim] = true;
     $("text").value = drafts[view.chat || ""] || "";
-    $("body").classList.remove("list");
-    history.replaceState(null, "", "#" + (id ? where + "/" + id : ""));
+    sidebar(false);
+    if (!travel) history[from !== view.all ? "pushState" : "replaceState"](!view.all && (from || here) ? { list: true } : null, "", "#" + (view.all ? "chats" : id ? where + "/" + id : ""));
   }
-  function go(where, id) {
-    if (view.tab === "work" && view[where] === id && (id || !view.job)) { $("body").classList.remove("list"); return; }  // it's open already
-    var parts = (where === "job") === !!view.job ? ["scroll"] : ["scroll", "composer"];
-    look(where, id);
-    turn(parts, refresh);
+  function openNow(where, id) { return view.tab === "work" && (where === "all" ? view.all : !view.all && view[where] === id && !!(id || !view.job)); }
+  function go(where, id, travel) {
+    if (openNow(where, id)) { sidebar(false); return Promise.resolve(); }
+    var left = view.all ? "all" : view.job ? "job" : "chat", parts = left === where ? ["scroll"] : left === "all" || where === "all" ? ["all", "scroll", "composer"] : ["scroll", "composer"];
+    look(where, id, travel);
+    var there = turn(parts, refresh);
     render();
+    return there;
+  }
+  function sidebar(on) { $("body").classList.toggle("list", on); $("show-list").setAttribute("aria-expanded", on ? "true" : "false"); }  // in a narrow window
+  window.addEventListener("popstate", function () {
+    var to = location.hash.slice(1).split("/"), where = to[0] === "chats" ? "all" : to[0] === "job" && to[1] ? "job" : "chat", id = to[1] || null;
+    if (where === "chat" && S && !S.chats.some(function (c) { return c.id === id; })) id = null;  // another project's
+    go(where, id, true).then(function () { if (view.all) takeUp(null, '[data-k="a-' + CSS.escape(picked || "") + '"]', "#all-search"); });
+  });
+  function takeUp(from) {  // the keyboard goes on from the first of these that's there, unless you've gone elsewhere since you were at `from`
+    var on = document.activeElement;
+    if (on && on !== document.body && on !== from && on.getClientRects().length) return;
+    for (var i = 1; i < arguments.length; i++) { var el = document.querySelector(arguments[i]); if (el) { el.focus({ preventScroll: true }); return; } }
   }
 
   // Notifications and sounds: the server notices what stopped, in every project. What it told before this page opened is old news.
@@ -1041,12 +1152,28 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     if (FAILED[j.status]) return h("span", { class: "bad", text: "✕ " + FAILED[j.status] });
     return h("span", { class: "dim", text: "■ " + j.status });
   }
-  function jobState(j) {
-    var q = quietFor(j);
-    if (j.status === "starting") return [badge(j), ": choosing a route · ", live("for", j.since)];
-    return [badge(j), j.status === "running" ? [" · ", q ? "no activity for " + q + "m" : [j.model || "starting its model", " · ", live("for", j.since)]] : " · " + brief(j.ended || j.last)];
+  function jobWords(j) {  // what its dot says
+    var is = j.dot.kind, q = quietFor(j), why = FAILED[j.status];
+    if (is === "live") return upper(j.status) + (q ? ", no activity for " + q + "m" : "");
+    if (j.status === "done") return j.unproven === "unfinished" ? "Not finished" : (is === "new" ? "Finished, not opened yet" : "Finished") + (j.unproven === "check" ? ", check a test" : "");
+    if (is === "asks") return "Needs you: " + (why || "waiting for your answer");
+    return j.status === "stopped" ? "Stopped" : (j.handled ? "Baton saw to it" : "Dismissed") + (why ? ": " + why : "");
   }
-  function sigOf(j) { return [j.id, j.task, j.status, j.model, j.dismissed, j.handled, j.ended, quietFor(j), j.why, j.switched, j.unproven]; }
+  function jobLine(j) {  // its dot, model and time
+    var model = j.model || { starting: "choosing a route", running: "starting its model" }[j.status];
+    return [statusDot(j.dot, jobWords(j)), model ? model + " · " : "", onIt(j) ? live("for", j.since) : brief(j.ended || j.last)];
+  }
+  function sigOf(j) { return [j.id, j.task, j.status, j.model, j.dismissed, j.handled, j.ended, quietFor(j), j.why, j.switched, j.unproven, looks(j.dot)]; }
+  // What has finished is new until you've opened it: its chat or its own page, really on screen. The server remembers which.
+  var noting = false;
+  function noteSeen() {
+    if (noting || document.hidden) return;
+    var c = chat && chat.id === view.chat && S.chats.filter(function (x) { return x.id === chat.id; })[0], open = view.job ? [job] : c ? c.jobs : [];
+    var fresh = open.filter(function (j) { return j && j.status === "done" && (j.dot.kind === "new" || j.dot.kind === "asks"); }).map(function (j) { return j.id; });
+    if (!fresh.length) return;
+    noting = true;
+    call("api/seen", { jobs: fresh }).then(refresh).catch(function () { /* with the next look */ }).then(function () { noting = false; });
+  }
   function upper(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 
   // Top
@@ -1129,12 +1256,85 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     });
   }
 
+  // What you've unfolded and are looking for. Only you change it: the news that comes in is drawn into it as it stands.
+  var NEWEST = 5, few = NEWEST, done = { open: false, n: 40, jobs: [] };  // done: the jobs behind "Show done", as many as you've asked for
+  var hunts = { side: { box: "search", q: "", got: null, turn: 0 }, all: { box: "all-search", q: "", got: null, turn: 0 } };  // the two search boxes
+  var listed = null, allAt = 0, picked = null, target = null;  // the project the lists are of; where All chats was left, at which chat; the message a result is about
+  function startOver() {  // another project
+    few = NEWEST; done = { open: false, n: 40, jobs: [] }; allAt = 0; picked = null;
+    findBox(false); $("all-search").value = ""; hunt("all");
+  }
+  function newest() { return JSON.stringify([S.project, S.chats.length, S.chats.length && S.chats[0].updated]); }
+  function hunt(where) {  // you typed in one of the boxes
+    var u = hunts[where];
+    u.q = $(u.box).value.trim();
+    $("all-clear").hidden = !$("all-search").value;
+    clearTimeout(u.timer);
+    if (u.q) u.timer = setTimeout(seek, 120, where); else { u.turn++; u.got = null; render(); }
+  }
+  function seek(where) {
+    var u = hunts[where], mine = ++u.turn, q = u.q, project = S.project;
+    if (!q) return;
+    u.seen = newest();
+    call("api/search?q=" + encodeURIComponent(q)).then(function (d) {
+      if (mine !== u.turn || project !== S.project) return;
+      u.got = { q: q, list: d.chats };
+      render();
+    }, function (e) { if (mine === u.turn && !u.got) { u.got = { q: q, list: [], why: e instanceof TypeError ? "Can't reach baton." : e.message }; render(); } });
+  }
+  function findBox(on) {  // the first line of the sidebar: "+ New", or the search
+    hunts.side.on = on;
+    $("new-chat").hidden = $("search-open").hidden = on; $("search-box").hidden = !on;
+    if (!on && $("search").value) { $("search").value = ""; hunt("side"); }
+  }
+  function hitsSay(u) { return !u.got ? "" : u.got.why || (u.got.list.length ? plural(u.got.list.length, "chat") : "Nothing found for \u201c" + u.got.q + "\u201d."); }
+  function marked(parts) { return parts.map(function (p) { return p[1] ? h("mark", { text: p[0] }) : p[0]; }); }
+  function cutOf(r) { return r.text.length ? h("div", { class: "cut" }, { you: "You: ", chat: "Chat: ", job: "Job: " }[r.what] || "", marked(r.text)) : null; }
+  function matches(r) { return r.matches > 1 ? " · " + plural(r.matches, "match").replace(/s$/, "es") : ""; }
+  function openHit(r) {
+    target = r.message ? { chat: r.id, message: r.message, job: r.job } : null;
+    var there = go("chat", r.id);
+    if (chat) landed();  // it was open already
+    return there;
+  }
+  function landed() {  // from a result to its message, or to its job's card
+    var to = target, room = $("scroll"), all = Array.prototype.slice.call($("messages").children);
+    target = null;
+    if (!to || view.chat !== to.chat || !chat) return;
+    var el = all.filter(function (n) { return n._key === to.message; })[0] || all.filter(function (n) { return n._key === "card-" + to.job; })[0];
+    if (!el) return;
+    room.scrollTop += el.getBoundingClientRect().top - room.getBoundingClientRect().top - $("parts").offsetHeight - 12;
+    if (!less.matches) play(el, [{ opacity: .25 }, { opacity: 1 }], 700);
+  }
+  // Draws a list so that what you're looking at stays where it is, whatever came or went above it. Rows that moved by themselves don't
+  // count: it goes by the middle one of how far those in sight have moved.
+  var pressed = false;  // you unfolded something, so what's under it should move
+  function steady(room, box, items) {
+    var rows = [], base = box === room ? 0 : box.offsetTop, top = room.scrollTop, n, at = {};
+    if (!pressed && top > 0) for (n = box.firstChild; n; n = n.nextSibling) if (n._key && base + n.offsetTop + n.offsetHeight > top && base + n.offsetTop < top + room.clientHeight) rows.push([n._key, n.offsetTop]);
+    sync(box, items);
+    if (!rows.length) return;
+    for (n = box.firstChild; n; n = n.nextSibling) if (n._key) at[n._key] = n.offsetTop;
+    var moved = rows.filter(function (r) { return r[0] in at; }).map(function (r) { return at[r[0]] - r[1]; }).sort(function (a, b) { return a - b; });
+    room.scrollTop = top + (moved.length ? moved[moved.length >> 1] : 0);
+  }
+  function unfold(what) { return function (ev) { pressed = true; what(ev); render(); pressed = false; }; }
+  // How a chat is doing. One that's going or needs you is always in the list.
+  function stateOf(c) {
+    var on = c.jobs.filter(onIt).length, asks = c.jobs.filter(needsMe).length + (c.asks || 0);
+    return { on: on, asks: asks, word: on ? on + " active" : c.busy ? "answering" : c.going && !asks ? "carries on by itself" : "", stays: !!(on || asks || c.busy || c.going) };
+  }
+  function chatWords(c) {  // what its dot says: all there is, while the dot shows the most urgent
+    var is = stateOf(c), fresh = c.jobs.filter(function (j) { return j.dot.kind === "new"; }).length;
+    return upper([is.asks ? needing(is.asks) : "", is.word, fresh ? plural(fresh, "job") + " finished, not opened yet" : ""].filter(Boolean).join(", ")) || "Not finished";
+  }
+
   // Left
   function jobRow(j, prefix, cls) {
     var here = view.tab === "work" && view.job === j.id;
     return { key: prefix + j.id, sig: sigOf(j), mark: function (node) { current(node, here); }, make: function () {
       return h("div", { class: "item " + cls }, h("button", { type: "button", class: "open", disabled: j.status === "starting" ? "" : null, "data-k": prefix + j.id, title: oneLine(j.task), click: function () { go("job", j.id); } },
-        h("div", { class: "title", text: oneLine(j.task) }), h("div", { class: "state" }, jobState(j))));
+        h("div", { class: "title", text: oneLine(j.task) }), h("div", { class: "state", title: jobWords(j) }, jobLine(j))));
     } };
   }
   function current(node, here) {
@@ -1143,6 +1343,26 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     if (here) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current");
   }
   function renderList() {
+    var u = hunts.side, found = u.got, box = $("list");
+    say($("search-says"), hitsSay(u));
+    if (found && !u.drawn) u.at = box.scrollTop;
+    steady(box, box, found ? found.list.map(hitRow) : lists());
+    if (found && u.drawn !== found.q) box.scrollTop = 0; else if (!found && u.drawn) box.scrollTop = u.at;  // other results, or the lists again as you left them
+    u.drawn = found ? found.q : null;
+    renderNotify();
+    renderSounds();
+    drawApp();
+    var fix = [window.Notification && Notification.permission === "denied" ? "notifications are blocked" : "", S.login && S.login.trouble ? "starting at login has a problem" : ""].filter(Boolean).join(", ");
+    $("settings-dot").hidden = !fix; $("settings-why").textContent = fix && ": " + fix; $("settings-open").title = upper(fix);
+  }
+  function hitRow(r) {
+    var here = view.tab === "work" && view.chat === r.id;
+    return { key: "s-" + r.id, sig: r, mark: function (node) { current(node, here); }, make: function () {
+      return h("div", { class: "item flat hit" }, h("button", { type: "button", class: "open", "data-k": "s-" + r.id, click: function () { openHit(r); } },
+        h("div", { class: "title" }, marked(r.title)), cutOf(r), h("div", { class: "state", text: brief(r.at) + matches(r) })));
+    } };
+  }
+  function lists() {
     var items = [], need = allJobs().filter(needsMe).sort(function (a, b) { return (b.status === "needs_decision") - (a.status === "needs_decision") || b.last - a.last; });
     function group(key, text, cls) { items.push({ key: "g-" + key, sig: text, make: function () { return h("div", { class: "group " + (cls || ""), role: "heading", "aria-level": "2" }, cls === "needs" ? dot("asks") : null, text); } }); }
     var askers = S.chats.filter(function (c) { return c.asks; });
@@ -1156,40 +1376,91 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     if (need.length) { need.forEach(function (j) { items.push(jobRow(j, "need-", "flat")); }); }
     group("chats", "Chats");
     if (!S.chats.length) items.push({ key: "none", make: function () { return h("div", { class: "sub", style: { padding: "2px 8px" }, text: "No chats in this project yet." }); } });
+    var hidden = S.chats.filter(function (c, i) { return i >= few && !stateOf(c).stays; });
     S.chats.forEach(function (c) {
-      var busy = c.jobs.filter(function (j) { return onIt(j); }).length, asks = c.jobs.filter(needsMe).length + c.asks, here = view.tab === "work" && view.chat === c.id;
-      var open = c.id in opened ? opened[c.id] : !!(busy || asks || c.jobs.some(function (j) { return j.id === view.job; }));
-      items.push({ key: "c-" + c.id, sig: [c.id, c.title, c.updated, c.jobs.length, busy, asks], mark: function (node) {
+      if (hidden.indexOf(c) >= 0) return;
+      var is = stateOf(c), words = c.dot && chatWords(c), here = view.tab === "work" && view.chat === c.id;
+      var open = c.id in opened ? opened[c.id] : !!(is.on || is.asks || c.jobs.some(function (j) { return j.id === view.job; }));
+      items.push({ key: "c-" + c.id, sig: [c.id, c.title, c.updated, c.jobs.length, looks(c.dot), words], mark: function (node) {
         current(node, here);
-        var caret = node.querySelector(".caret");
-        caret.setAttribute("aria-expanded", open ? "true" : "false");
-        caret.setAttribute("aria-label", (open ? "Hide" : "Show") + " the jobs of " + c.title);
+        var count = node.querySelector(".jobs-of");
+        if (count) { count.setAttribute("aria-expanded", open ? "true" : "false"); count.title = open ? "Hide the jobs" : "Show the jobs"; }
       }, make: function () {
         return h("div", { class: "item chat" },
-          h("button", { type: "button", class: "caret" + (c.jobs.length ? "" : " none"), "data-k": "caret-" + c.id, click: function (ev) { opened[c.id] = ev.currentTarget.getAttribute("aria-expanded") !== "true"; render(); } }, h("span", { text: "▸" })),
           h("button", { type: "button", class: "open", "data-k": "c-" + c.id, title: c.title, click: function () { go("chat", c.id); } },
-            h("div", { class: "title", text: c.title }),
-            h("div", { class: "state" }, brief(c.updated), c.jobs.length ? " · " + plural(c.jobs.length, "job") : "", busy ? [" · ", h("span", {}, dot("live"), busy + " active")] : "", asks ? [" · ", h("span", { class: "wait" }, dot("asks"), needing(asks))] : "")));
+            h("div", { class: "title", text: c.title }), h("div", { class: "state", title: words }, statusDot(c.dot, words), brief(c.updated))),
+          c.jobs.length ? h("button", { type: "button", class: "jobs-of", "data-k": "jobs-" + c.id, "aria-label": plural(c.jobs.length, "job") + " in " + c.title, text: plural(c.jobs.length, "job"),
+            click: unfold(function (ev) { opened[c.id] = ev.currentTarget.getAttribute("aria-expanded") !== "true"; }) }) : null);
       } });
       if (open) c.jobs.forEach(function (j) { items.push(jobRow(j, "j-", "job")); });
     });
-    if (S.other.length) {
+    if (S.chats.length) items.push({ key: "more", sig: !!hidden.length, mark: function (node) {
+      var all = node.lastChild, here = view.tab === "work" && view.all;
+      if (here) all.setAttribute("aria-current", "page"); else all.removeAttribute("aria-current");
+    }, make: function () {
+      return h("div", { class: "more" }, hidden.length ? h("button", { type: "button", class: "link", "data-k": "more", text: "Show more", click: showMore }) : null, h("button", { type: "button", class: "link", "data-k": "all-chats", text: "All chats", click: allChats }));
+    } });
+    var gone = S.done || { count: 0, failed: 0 };
+    if (S.other.length || gone.count) {
       group("other", "Other jobs");
-      var older = S.older;
       items.push({ key: "other-why", make: function () { return h("div", { class: "sub", style: { padding: "0 8px 4px" }, text: "Started elsewhere, such as VS Code." }); } });
       S.other.forEach(function (j) { items.push(jobRow(j, "o-", "flat")); });
-      if (older) items.push({ key: "older", sig: older, make: function () { return h("div", { class: "sub", style: { padding: "4px 8px" }, text: plural(older, "older job") + ": see the Dashboard." }); } });
+      if (gone.count) items.push({ key: "done", sig: [gone, looks(gone.dot), done.open], make: function () {
+        return h("div", { class: "more" }, h("button", { type: "button", class: "link", "data-k": "done", "aria-expanded": done.open ? "true" : "false", text: (done.open ? "Hide" : "Show") + " done (" + gone.count + ")", click: showDone }),
+          gone.failed ? h("span", { class: "wait" }, dot("asks"), gone.failed + " failed") : statusDot(gone.dot, gone.dot && gone.dot.kind === "new" ? "Finished, not opened yet" : "Not finished"));
+      } });
+      if (done.open) done.jobs.forEach(function (j) { items.push(jobRow(j, "d-", "flat")); });
+      if (gone.count && done.open && done.jobs.length && done.jobs.length < gone.count) items.push({ key: "done-more", make: function () {
+        return h("div", { class: "more" }, h("button", { type: "button", class: "link", "data-k": "done-more", text: "Show more", click: function () { done.n += 40; refresh(); } }));
+      } });
     }
-    sync($("list"), items);
+    return items;
+  }
+  function showMore() {
+    var next = S.chats.filter(function (c, i) { return i >= few && !stateOf(c).stays; })[0];
+    few += 10;
+    render();
+    if (next && !document.querySelector('[data-k="more"]')) $("list").querySelector('[data-k="c-' + CSS.escape(next.id) + '"]').focus({ preventScroll: true });  // that was the last of them
+  }
+  function showDone() {
+    done = { open: !done.open, n: 40, jobs: [] };
+    if (done.open) refresh(); else render();
+  }
+  function renderNotify() {
     var can = window.Notification ? Notification.permission : "none";
     sync($("notify"), [{ key: "n", sig: can, make: function () {
-      if (can === "granted") return h("span", { text: "Notifications are on while this page is open." });
-      if (can === "denied") return h("span", { text: "Notifications are blocked in your browser's settings for this page." });
-      if (can === "none") return h("span", { text: "This browser has no notifications." });
-      return h("button", { type: "button", class: "link", text: "Notify me when a job finishes or needs me", click: function () { Notification.requestPermission().then(render); } });
+      return h("div", {}, h("div", { class: "line" }, h("span", { text: "Notifications" }), can === "granted" ? h("span", { text: "On" }) : can === "denied" ? h("span", { class: "wait", text: "Blocked" }) : can === "none" ? null :
+        h("button", { type: "button", class: "link", "data-k": "notify", "aria-label": "Turn on notifications", text: "Turn on", click: function () { Notification.requestPermission().then(render); } })),
+        h("div", { text: can === "granted" ? "While this page is open." : can === "denied" ? "Allow them for this page in your browser's settings." : can === "none" ? "This browser has none." : "When a job finishes or needs you, while this page is open." }));
     } }]);
-    renderSounds();
-    drawApp();
+  }
+
+  // Middle: all chats
+  function allChats() {  // from the sidebar it starts at the top. Back returns to it as it was, see turn()
+    if (openNow("all")) { sidebar(false); return; }
+    var on = document.activeElement;
+    allAt = 0; picked = null; $("all-search").value = ""; hunt("all");
+    go("all").then(function () { if (view.all) takeUp(on, "#all-search"); });
+  }
+  function renderAll() {
+    var u = hunts.all, found = u.got, room = $("all-scroll"), rows = [];
+    say($("all-says"), hitsSay(u));
+    if (!found) rows = S.chats.map(function (c) { return allRow(c, null); });
+    else found.list.forEach(function (r) { var c = S.chats.filter(function (x) { return x.id === r.id; })[0]; if (c) rows.push(allRow(c, r)); });
+    if (!S.chats.length) rows.push({ key: "none", make: function () { return h("div", { class: "sub", style: { padding: "8px 11px" }, text: "No chats in this project yet." }); } });
+    $("all-list").hidden = !rows.length;
+    steady(room, $("all-list"), rows);
+    if (u.drawn !== (found ? found.q : null)) room.scrollTop = 0;
+    u.drawn = found ? found.q : null;
+  }
+  function allRow(c, r) {
+    var is = stateOf(c), last = c.jobs[0], words = c.dot && chatWords(c);
+    return { key: "a-" + c.id, sig: [c.title, c.updated, c.jobs.length, is, last && [last.status, last.dismissed, last.handled, last.unproven], looks(c.dot), words, r], make: function () {
+      var how = is.asks ? h("span", { class: "wait", text: needing(is.asks) }) : is.word ? null : last ? (last.status === "needs_decision" ? h("span", { class: "dim", text: last.dismissed ? "■ dismissed" : "■ baton saw to it" }) : badge(last)) : h("span", { text: "idle" });
+      return h("button", { type: "button", class: "all-row" + (r ? " hit" : ""), "data-k": "a-" + c.id, click: function () { picked = c.id; (r ? openHit(r) : go("chat", c.id)).then(function () { if (view.chat === c.id) takeUp(null, "#back"); }); } },
+        h("div", { class: "title" }, r ? marked(r.title) : c.title), h("div", { class: "sub", text: brief(r ? r.at : c.updated) }), r ? cutOf(r) : null,
+        h("div", { class: "state sub" }, statusDot(c.dot, words), c.jobs.length ? plural(c.jobs.length, "job") : "no jobs", is.word ? " · " + is.word : "", how ? [" · ", how] : "", r ? matches(r) : ""));
+    } };
   }
 
   // A job's card. The title, summary and tasks are the worker's words, shown as plain text; the rest is what baton saw.
@@ -1703,7 +1974,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   }
   function note(m) { m.note.replaceChildren(); add(m.note, Array.prototype.slice.call(arguments, 1)); noted = m; }
   function micNow() {  // the box you're at
-    if (!S || !S.project || view.tab !== "work") return null;
+    if (!S || !S.project || view.tab !== "work" || view.all) return null;
     var on = document.activeElement;
     if (on && on._mic && inView(on._mic)) return on._mic;
     if (!view.job) return $("text")._mic;
@@ -1944,11 +2215,15 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     $("body").hidden = !work; $("dash-box").hidden = work;
     if (work) {
       if (shown("list")) renderList();
+      if (shown("all")) { $("all").hidden = !view.all; if (view.all) renderAll(); }
       if (shown("scroll")) {
+        $("scroll").hidden = view.all;
+        $("back").hidden = !(history.state && history.state.list);
         $("chat").hidden = !!view.job; $("job").hidden = !view.job;
-        if (view.job) renderJob(); else renderChat();
+        if (view.job) renderJob(); else if (!view.all) renderChat();
+        noteSeen();
       }
-      if (shown("composer")) $("composer").hidden = !!view.job || !S.project;
+      if (shown("composer")) $("composer").hidden = !!view.job || view.all || !S.project;
       var direct = $("direct").checked;
       say($("send"), direct ? "Start job" : "Send");
       $("send").disabled = sending || reading > 0 || !!(chat && chat.busy && !direct);
@@ -1959,7 +2234,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     }
     if ((talk && (!inView(talk.m) || talk.project !== S.project)) || (noted && !inView(noted))) cut();  // its box is gone, or is another project's now
     if (k && document.activeElement !== on) { var again = document.querySelector('[data-k="' + CSS.escape(k) + '"]'); if (again) again.focus({ preventScroll: true }); }
-    var n = allJobs().filter(needsMe).length + S.chats.filter(function (c) { return c.asks; }).length;
+    var n = allJobs().filter(needsMe).length + S.chats.filter(function (c) { return c.asks; }).length + (S.done ? S.done.failed : 0);
     banner("problem", S.problem);
     drawUpdate();
     document.title = (n ? "(" + n + ") " : "") + "baton";
@@ -1972,7 +2247,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     area.style.transition = ""; area.style.height = to + "px";
   }
   function menu(id) {
-    [["projects", "pick"], ["usage-more", "usage"]].forEach(function (m) { var show = m[0] === id && !$(m[0]).classList.contains("open"); $(m[0]).classList.toggle("open", show); $(m[0]).inert = !show; $(m[1]).setAttribute("aria-expanded", show ? "true" : "false"); });
+    [["projects", "pick"], ["usage-more", "usage"], ["settings", "settings-open"]].forEach(function (m) { var show = m[0] === id && !$(m[0]).classList.contains("open"); if (!show && $(m[0]).contains(document.activeElement)) $(m[1]).focus(); $(m[0]).classList.toggle("open", show); $(m[0]).inert = !show; $(m[1]).setAttribute("aria-expanded", show ? "true" : "false"); });
   }
 
   var composer = mic($("text"));
@@ -1995,9 +2270,22 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   ["else-asks", "else-live"].forEach(function (id) { $(id).addEventListener("click", function () { menu("projects"); }); });
   $("usage").addEventListener("click", function () { menu("usage-more"); });
   document.addEventListener("click", function (ev) { if (!ev.target.closest(".menu-box, .elsewhere")) menu(null); });
-  document.addEventListener("keydown", function (ev) { if (ev.key === "Escape") menu(null); });
+  document.addEventListener("keydown", function (ev) {  // Escape closes one thing: an open menu, or else the search you're in
+    if (ev.key !== "Escape" || ev.isComposing || $("full").open) return;
+    var on = document.activeElement;
+    if (document.querySelector(".panel.open")) menu(null);
+    else if (hunts.side.on && $("side").contains(on)) { findBox(false); $("search-open").focus(); }
+    else if (on === $("all-search") && on.value) { on.value = ""; hunt("all"); }
+  });
+  $("settings-open").addEventListener("click", function () { menu("settings"); });
+  $("search-open").addEventListener("click", function () { findBox(true); $("search").focus(); });
+  $("search-close").addEventListener("click", function () { findBox(false); $("search-open").focus(); });
+  $("search").addEventListener("input", function () { hunt("side"); });
+  $("all-search").addEventListener("input", function () { hunt("all"); });
+  $("all-clear").addEventListener("click", function () { $("all-search").value = ""; hunt("all"); $("all-search").focus(); });
+  $("back").addEventListener("click", function () { history.back(); });
   $("trouble-close").addEventListener("click", function () { trouble(""); });
-  $("show-list").addEventListener("click", function () { var on = $("body").classList.toggle("list"); $("show-list").setAttribute("aria-expanded", on ? "true" : "false"); });
+  $("show-list").addEventListener("click", function () { sidebar(!$("body").classList.contains("list")); });
   $("tabs").addEventListener("click", function (ev) { var t = ev.target.getAttribute("data-tab"); if (t) { view.tab = t; if (t === "dashboard") freshDash(); render(); } });
   $("dash").addEventListener("load", function () { if ($("dash").getAttribute("src")) $("dash").classList.add("ready"); });
   function freshDash() { $("dash").classList.remove("ready"); setTimeout(function () { $("dash").setAttribute("src", "dashboard"); }, 200); }
@@ -2031,7 +2319,9 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   $("carried-drop").addEventListener("click", function () { if (carried) { carried.removed = true; carried.text = carried.more = ""; render(); $("text").focus(); } });
   $("carried-text").addEventListener("input", function () { if (carried) carried.text = $("carried-text").value; grow($("carried-text")); });
   $("carried-more").addEventListener("input", function () { if (carried) carried.more = $("carried-more").value; });
-  $("new-chat").addEventListener("click", function () { if (carried && carried.removed && (view.chat || view.job)) carried = null; go("chat", null); $("text").focus(); });
+  ["new-chat", "all-new"].forEach(function (id) {
+    $(id).addEventListener("click", function () { if (carried && carried.removed && (view.chat || view.job)) carried = null; go("chat", null).then(function () { if (!view.chat && !view.job) takeUp(null, "#text"); }); $("text").focus(); });
+  });
   $("direct").addEventListener("change", render);
   $("text").addEventListener("input", function () { grow($("text")); });
   $("text").addEventListener("keydown", function (ev) { if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); $("composer").requestSubmit(); } });
@@ -2083,10 +2373,10 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   });
 
   var from = location.hash.slice(1).split("/");
-  if (from[1] && (from[0] === "chat" || from[0] === "job")) view[from[0]] = from[1];
+  if (from[1] && (from[0] === "chat" || from[0] === "job")) view[from[0]] = from[1]; else view.all = from[0] === "chats";
   unpack().then(function (again) {
-    turn(["pick", "usage", "list", "scroll", "composer"], function () {
-      return refresh().then(function () { if (S && !again && !view.chat && !view.job && S.chats.length) { look("chat", S.chats[0].id); return refresh(); } });
+    turn(["pick", "usage", "list", "all", "scroll", "composer"], function () {
+      return refresh().then(function () { if (S && !again && !view.chat && !view.job && !view.all && S.chats.length) { look("chat", S.chats[0].id); return refresh(); } });
     });
     setInterval(refresh, POLL);
     setInterval(function () { tick(); render(); }, 1000);

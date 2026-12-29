@@ -189,6 +189,17 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
   so its jobs and launchd notice nothing. The page sees another version answer, keeps the unsent words and pictures in the browser, and reloads.
 - **Watching** (`watch.py`) only reads run folders, so a job shows up the same way wherever it was started. It reads a
   `state.json` again only when it changed.
+- **The sidebar.** The page gets every chat with its jobs, and of the jobs started elsewhere only those that run or wait for you, with a count of
+  the rest. It asks for those (`/api/done`) while "Show done" is open. What you've unfolded, typed or scrolled to is the page's own, and news is drawn
+  into it. All chats has its own place in the browser's history, so Back returns to it.
+- **The dots** (`dots.py`). The server works out one for each job, each chat of the selected project and every project, and `/api/state` gives it as
+  `dot`: its kind and when it finished. The page only draws it, with `statusDot()`. What you've opened is `seen` in the app's `settings.json`: for each
+  job, when it had finished, so one that's picked up again and finishes again is new again. `since` is when baton first kept this; nothing older is new. The page
+  tells `/api/seen` which finished jobs are on screen, in their chat or on their own page, and not while it's hidden.
+- **The search** (`search.py`) goes through the chats the app holds in memory, for the selected project, and the titles on their jobs' cards. It
+  only looks at what the page shows, and gives the matching words as plain pieces of text.
+- **The title bar.** The manifest asks for `window-controls-overlay`. The page's rules for it count only while Chrome gives it that space, and read
+  from `env(titlebar-area-*)` what the window's own buttons take.
 - **A job's card** (`card.py`) is made from `state.json` and `changes.json`, and made again only when one of them changed. The page's
   server never runs git for it. The run's own baton counts (`changes.py`), on a thread of its own, a few seconds after an edit and once at the
   end: it compares each file its workers touched with the commit noted at the start, or with the copy it made of a file that
@@ -288,6 +299,7 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/onward.py` | Keep going: what each part waits for, starting the next, repairs, migrations, decisions, pausing, and the summary. |
 | `baton/resets.py` | When a used-up plan is back, and which model a run goes on with. |
 | `baton/chats.py` | The app's chats: asking the model, job requests, the backup, reports. |
+| `baton/search.py` | The app's search in saved chats: what matches, and the words around it. |
 | `baton/chatsize.py` | How much a chat re-reads, when to suggest a new one and why, and the averages in `baton stats`. |
 | `baton/carry.py` | The "Carried over" note a new chat starts with. |
 | `baton/pictures.py` | Pictures: what counts as one, their names, and uploads waiting for their message. |

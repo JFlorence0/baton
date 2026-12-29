@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import background, card, chats, checklist, config, copied, dashboard, jobs, launch, pictures, runs, signin, sounds, starter, update, usage, watch
+from . import background, card, chats, checklist, config, copied, dashboard, dots, jobs, launch, onward, pictures, runs, signin, sounds, starter, update, usage, watch
 from .chats import No
 from .config import ConfigError
 from .pictures import NotAPicture
@@ -37,7 +37,7 @@ ICONS = {"baton-icon-192.png": 192, "baton-icon-512.png": 512, "baton-icon.png":
 LOGO_FILES = {"baton-logo-light-slate.svg": "image/svg+xml", "baton-logo-dark-slate.svg": "image/svg+xml",
               **dict.fromkeys(ICONS, "image/png")}
 MANIFEST = {"id": "/", "name": "Baton", "short_name": "Baton", "description": "Chat, start jobs and watch them, on this computer.",
-            "start_url": "/", "scope": "/", "display": "standalone", "background_color": "#f9f9f9", "theme_color": "#ffffff",
+            "start_url": "/", "scope": "/", "display": "standalone", "display_override": ["window-controls-overlay"], "background_color": "#f9f9f9", "theme_color": "#ffffff",
             "icons": [{"src": f"/logo/{name}", "sizes": f"{n}x{n}", "type": "image/png", "purpose": "any"} for name, n in ICONS.items()]}
 # All that's given without signing in: a browser fetches these without the cookie.
 OPEN = {"/manifest.webmanifest": "application/manifest+json", **{f"/logo/{name}": kind for name, kind in LOGO_FILES.items()}}
@@ -62,7 +62,7 @@ class App:
         except (OSError, ValueError):
             self.settings = {}
         self.settings = {"project": self.settings.get("project"), "added": [p for p in self.settings.get("added") or [] if isinstance(p, str)],
-                         "sounds": sounds.settings(self.settings.get("sounds"))}
+                         "sounds": sounds.settings(self.settings.get("sounds")), "seen": dots.saved(self.settings.get("seen"))}
         self.bell = sounds.Bell(self.watch, self.chats, lambda: self.settings["sounds"])
         self.chats.heard = self.bell.replied
         if Path(started_in, config.PROJECT_FILE).exists() and str(started_in) not in self.settings["added"]:
@@ -128,18 +128,47 @@ class App:
         chosen = self.settings["sounds"]
         sounds.play(chosen[body["kind"]], chosen["volume"])
 
+    # What you've opened
+    def opened(self, run):
+        return dots.opened(self.settings["seen"], run.id, watch.seconds(run.state["updated"]))
+
+    def see(self, body):
+        """The page has these jobs of its project on screen, in their chat or on their own page. Only those that finished are noted."""
+        ids = body.get("jobs")
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            raise No("That isn't a list of jobs.")
+        fresh = {r.id: watch.seconds(r.state["updated"]) for r in self.watch.runs()
+                 if r.id in ids and r.state["project"] == self.project and watch.status_of(r) == "done" and not self.opened(r)}
+        if fresh:
+            with self.lock:
+                old = {i: at for i, at in self.settings["seen"]["jobs"].items() if (runs.home() / "runs" / i).is_dir()}
+                self.settings["seen"] = dict(self.settings["seen"], jobs={**old, **fresh})
+                runs.save_private(self.settings_file, self.settings)
+
     # What the page shows
+    def listed(self, run, status, handled):
+        """One job for a list, with its dot. handled: the ones baton sees to itself."""
+        j = dict(self.watch.brief(run, status), handled=run.id in handled)
+        return dict(j, dot=dots.of(j, self.opened(run)))
+
     def state(self, _):
         every, mine = self.watch.runs(), self.chats.jobs()
         here, needs, going, handled = {}, {}, {}, self.chats.onward.handled()  # what baton sees to itself doesn't need you
+        shown, known = {}, {r.id for r in every}  # shown: project -> the dots its own is the most urgent of
         with self.chats.lock:
             for c in self.chats.all.values():
-                if self.chats.onward.asks(c):
-                    needs[c["project"]] = needs.get(c["project"], 0) + self.chats.onward.asks(c)
+                asks = self.chats.onward.asks(c)
+                if asks:
+                    needs[c["project"]] = needs.get(c["project"], 0) + asks
+                begins = any(m["kind"] == "job" and m["starting"] and m["job"] not in known for m in c["messages"])
+                shown.setdefault(c["project"], []).extend(dots.of_chat_itself(asks, c["busy"] or begins, onward.active(c) and not c.get("paused")))
         for r in every:
             status = watch.status_of(r)
-            if r.state["project"] == self.project:
-                here[r.id] = dict(self.watch.brief(r, status), handled=r.id in handled)
+            if r.state["project"] == self.project or not (status == "done" and self.opened(r)):  # another project's old ones have nothing to show
+                j = self.listed(r, status, handled)
+                shown.setdefault(r.state["project"], []).append(j["dot"])
+                if r.state["project"] == self.project:
+                    here[r.id] = j
             if watch.needs_you(r, status) and r.id not in handled:
                 needs[r.state["project"]] = needs.get(r.state["project"], 0) + 1
             if status == "running":
@@ -152,18 +181,36 @@ class App:
                 problem = f"This project's settings have a mistake, so nothing can start: {e}"
         plans, thresholds = self.watch.plans(self.project or "")
         others = [j for j in reversed(here.values()) if j["id"] not in mine]
-        shown = [j for i, j in enumerate(others) if i < watch.OTHERS_SHOWN or j["status"] == "running" or (j["status"] in watch.NEEDS_YOU and not j["dismissed"])]
+        rest = [j for j in others if not in_sight(j)]
+        listed = self.chats.listed(self.project, here)
+        for c in listed:
+            for j in c["jobs"]:
+                j.setdefault("dot", dots.of(j, False))  # one that's still choosing its route
+            c["dot"] = dots.first(dots.of_chat_itself(c["asks"], c["busy"], c["going"]) + [j["dot"] for j in c["jobs"]])
         return {"code": self.code.running, "update": self.news_of_update(every), "login": self.login(), "blocked": self.access.get(self.project),
                 "project": self.project, "problem": problem, "plans": plans, "thresholds": thresholds, "routes": routes,
                 "news": self.bell.news, "chime": self.bell.chime,
                 "sounds": dict(self.settings["sounds"], names=sounds.NAMES, by="server" if sounds.player() else "page"),
-                "chats": self.chats.listed(self.project, here), "other": shown, "older": len(others) - len(shown),
-                "projects": [{"path": p, "name": os.path.basename(p) or p, "needs": needs.get(p, 0), "running": going.get(p, 0)} for p in self.projects(every)]}
+                "chats": listed, "other": [j for j in others if in_sight(j)],
+                "done": {"count": len(rest), "failed": sum(j["status"] in watch.NEEDS_YOU and not j["dismissed"] for j in rest), "dot": dots.first(j["dot"] for j in rest)},
+                "projects": [{"path": p, "name": os.path.basename(p) or p, "needs": needs.get(p, 0), "running": going.get(p, 0), "dot": dots.first(shown.get(p, ()))} for p in self.projects(every)]}
+
+    def done(self, query):
+        """The jobs behind "Show done", newest first: as many as its page has room for, and how many there are."""
+        n, mine, handled = query.get("n", ""), self.chats.jobs(), self.chats.onward.handled()
+        if not re.fullmatch(r"[1-9]\d{0,5}", n, re.A):
+            raise No("That isn't a number of jobs.")
+        outside = (self.listed(r, watch.status_of(r), handled) for r in reversed(self.watch.runs()) if r.state["project"] == self.project and r.id not in mine)
+        rest = [j for j in outside if not in_sight(j)]
+        return {"jobs": rest[:int(n)], "count": len(rest)}
+
+    def search(self, query):
+        return {"chats": self.chats.search(self.project, query.get("q", ""))}
 
     def job(self, query):
         run = self.run(query.get("id"))
         chat = self.chats.jobs().get(run.id)
-        return dict(self.watch.detail(run), chat=chat and {"id": chat["id"], "title": chat["title"]})
+        return dict(self.watch.detail(run), chat=chat and {"id": chat["id"], "title": chat["title"]}, dot=self.listed(run, watch.status_of(run), self.chats.onward.handled())["dot"])
 
     def changes(self, query):
         """The lines a job changed, only when its page asks: they can be long."""
@@ -430,9 +477,9 @@ class App:
             while time.time() < until and self.project == project:
                 time.sleep(0.5)
 
-    READS = {"api/state": state, "api/job": job, "api/job/changes": changes, "api/chat": chat, "api/chat/carry": carry, "api/copy": copy}
+    READS = {"api/state": state, "api/done": done, "api/search": search, "api/job": job, "api/job/changes": changes, "api/chat": chat, "api/chat/carry": carry, "api/copy": copy}
     ACTS = {"api/project": choose, "api/project/add": add, "api/background": set_login, "api/restart": restart, "api/sounds": set_sounds, "api/sounds/hear": hear, "api/chat/send": send, "api/chat/stop": quiet, "api/chat/part": part,
-            "api/chat/override": override, "api/chat/start": start, "api/chat/control": control, "api/chat/decide": decide, "api/chat/migrated": migrated,
+            "api/chat/override": override, "api/chat/start": start, "api/chat/control": control, "api/chat/decide": decide, "api/chat/migrated": migrated, "api/seen": see,
             "api/job/stop": stop, "api/job/answer": answer, "api/job/retry": retry, "api/job/handover": hand_over, "api/job/stronger": stronger, "api/job/dismiss": dismiss}
     ANYWHERE = ("api/project", "api/project/add", "api/background", "api/restart", "api/sounds", "api/sounds/hear")  # the ones that aren't about the project the page is showing
 
@@ -471,6 +518,11 @@ class App:
             except Exception:
                 traceback.print_exc()
             time.sleep(GROK_EVERY)
+
+
+def in_sight(j):
+    """Whether a job started elsewhere is on the page's list by itself: it runs, or waits for you. The rest is behind "Show done"."""
+    return j["status"] == "running" or (j["status"] == "needs_decision" and not j["dismissed"])
 
 
 def text_of(body, key):

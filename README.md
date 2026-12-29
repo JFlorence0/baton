@@ -243,9 +243,20 @@ baton app
 opens a page in your browser where you chat about a project, start jobs and watch them, instead of waiting in an
 editor. Ctrl-C closes it. Jobs carry on without it, and the next `baton app` shows everything as it is by then.
 
-- **As an app.** "Install app" at the bottom left gives it a window and a Dock icon of its own, in Chrome. In Safari it's File > Add to
+- **As an app.** "Install app", under Settings at the bottom left, gives it a window and a Dock icon of its own, in Chrome. In Safari it's File > Add to
   Dock. It always uses port 8377; if another program has it, `baton app` says which. Nothing is kept for offline use.
-- **Always ready, on a Mac.** "Start when I log in", under App > Settings at the bottom left, or `baton app --background on`. It's off until you
+  - In Chrome, baton's header can take the place of the title bar: press the small arrow at the top right of the window once ("Hide title
+    bar"). Chrome keeps its own few buttons there, and the empty part of the header drags the window.
+- **The sidebar** has the 5 newest chats, and any other that runs or needs you. "Show more" gives 10 more, and "All chats" opens the whole list, with
+  each chat's last activity, jobs and status. The search looks through this project's chat titles, messages and job titles as you type, on
+  this computer only, without a model. The job count beside a chat, such as "3 jobs", opens and closes the list of its jobs.
+- **The dots** say how a job is doing. Point at one for the words.
+  - Orange with a "!", pulsing: it needs you, failed or didn't finish. Blue, pulsing: it's running.
+  - Green: it finished and you haven't opened it yet. It pulses for the first 10 minutes. Opening its chat, or the job itself, turns it into
+    a small quiet one, and baton remembers that. What finished before baton had these dots counts as opened.
+  - Small and grey: it was stopped or dismissed, or baton saw to it.
+  - A chat shows the most urgent one of its jobs, in that order, and none when there's nothing to look at. With Reduce Motion on, nothing pulses.
+- **Always ready, on a Mac.** "Start when I log in", under Settings > App > Options, or `baton app --background on`. It's off until you
   turn it on. It then runs without a Terminal window and `baton app` only opens it. Its log is `~/.baton/app/log.txt`, 1 MB at most.
   - It uses the PATH from when you turned it on, and nothing else your shell sets except the language and where Claude and Codex keep their
     settings. If a tool moves, turn it off and on again from a Terminal.
@@ -277,7 +288,7 @@ editor. Ctrl-C closes it. Jobs carry on without it, and the next `baton app` sho
   - The browser does the listening, on this computer. Baton never gets, saves or logs sound. The first time, the browser may have
     to download a language pack; the page asks you before that.
   - If it can't be done on this computer, the page says who would get the sound of your voice online and asks. That's off until you say yes. The
-    choice and the language are under "Voice" at the bottom left, and are kept in that browser.
+    choice and the language are under Settings > Voice, and are kept in that browser.
   - It needs a browser with speech recognition, such as Chrome. Elsewhere there's no button, and the page points to the Mac's own Dictation.
 - **A new chat in time.** Each message makes the model re-read the whole chat. Above the message box is how much that is, as the tool itself
   reported it for its last request. From 50k tokens the page suggests a new chat once the work is done or you've been away over an
@@ -319,13 +330,14 @@ editor. Ctrl-C closes it. Jobs carry on without it, and the next `baton app` sho
 - **Bigger work.** When it takes several jobs, the chat keeps a checklist of its parts at the top. Baton marks each part from its
   job, and says what a part that hasn't started is waiting for. The chat can add and rename parts, and change or remove ones that haven't started.
   You can tick, untick or remove any. The small arrow folds it away.
-- **Jobs started elsewhere**, such as from VS Code, are under "Other jobs" with the same buttons.
+- **Jobs started elsewhere**, such as from VS Code, are under "Other jobs" with the same buttons, while they run or wait for you.
+  The rest, also those that failed or were stopped, are behind "Show done".
 - **Sounds**, on by default: one when a job finishes or a chat reply is ready, another when a job needs you, stops on a
   problem or didn't start, or the chat couldn't answer. A chat that keeps going is only heard when it needs you and once at the end. They cover every project and jobs started elsewhere, and on a Mac they play even with
   the page closed, as long as `baton app` runs. What stops within 2 seconds makes one sound, and "needs me" wins. A job you
-  stop or dismiss, or a change of model, makes none. Turn them off, set the volume or pick other built-in sounds at the bottom
-  left. On other systems the open page plays a simple tone, after you've clicked in it once.
-- **Notifications**, if you allow them, while the page is open. Each says which chat the job belongs to and how many of its
+  stop or dismiss, or a change of model, makes none. Turn them off, set the volume or pick other built-in sounds under
+  Settings. On other systems the open page plays a simple tone, after you've clicked in it once.
+- **Notifications**, if you allow them under Settings, while the page is open. A dot on Settings says when they're blocked. Each says which chat the job belongs to and how many of its
   jobs still run, and opens the job when you click it. Browsers slow down a hidden tab, so one can be
   up to a minute late.
 

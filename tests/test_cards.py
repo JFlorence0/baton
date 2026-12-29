@@ -137,7 +137,7 @@ class WhatIsKnown(CardTest):
         state["status"] = "done"
         (folder / "state.json").write_text(json.dumps(state))
         self.assertEqual((self.card()["state"], self.card()["can"]), ("unfinished", []))
-        self.assertEqual(self.get("state")["other"][0]["unproven"], "unfinished")
+        self.assertEqual(self.get("done?n=40")["jobs"][0]["unproven"], "unfinished")
 
     def test_outside_the_app_the_report_and_show_still_work(self):
         self.ran(["tasks", DONE], ["edit", "old.txt", "one\n"], PASS)
@@ -159,7 +159,7 @@ class DoneCheckATest(CardTest):
         self.assertEqual((self.code, c["status"], c["state"], c["can"], c["summary"]), (0, "done", "check", [], "The chat can now look at git itself."))
         self.assertEqual(c["tests"]["claimed"], [{"name": "test_git.test_renamed", "note": "tests/test_git.py (both need the network)"}, {"name": "test_git.test_diff", "note": "tests/test_git.py (both need the network)"}])
         self.assertIn("check a test: test_git.test_renamed, test_git.test_diff (the worker reports it was failing before; baton didn't see that)", self.said)
-        self.assertEqual(self.get("state")["other"][0]["unproven"], "check")
+        self.assertEqual(self.get("done?n=40")["jobs"][0]["unproven"], "check")
 
     def test_the_finished_sound(self):
         self.worker(["tasks", DONE], ["edit", "old.txt", "one\n"], ["until", "go"], FAIL, answer=ENDS + "\n" + self.BOTH)

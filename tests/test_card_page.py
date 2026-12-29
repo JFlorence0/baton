@@ -85,8 +85,8 @@ class Shown(PageTest):
         for words in ("Not finished", "Try again", "tests failed"):
             self.assertNotIn(words, said)
         self.assertEqual(self.page.js("getComputedStyle(document.querySelector('.jc h1 .wait')).color"), "rgb(251, 179, 21)")
-        self.page.js("[...document.querySelectorAll('#list .item.chat button')].filter(b => b.textContent.trim() === '▸').forEach(b => b.click())")
-        self.page.wait("document.querySelector('#list').textContent.includes('done, check a test')")
+        self.page.js("document.querySelectorAll('#list .jobs-of').forEach(b => b.click())")
+        self.page.wait("(document.querySelector('#list .item.job .dot.seen') || {}).title === 'Finished, check a test'")  # its chat is open, so it's been seen
         self.assertNotIn("Needs you", self.text("#list"))
 
     def test_nothing_a_worker_wrote_becomes_part_of_the_page(self):

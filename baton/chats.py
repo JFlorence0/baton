@@ -19,7 +19,7 @@ import threading
 import time
 import traceback
 
-from . import carry, chatsize, checklist, config, jobs, limits, onward, pictures, planning, prompts, resets, runs, tools, watch, workers
+from . import card, carry, chatsize, checklist, config, jobs, limits, onward, pictures, planning, prompts, resets, runs, search, tools, watch, workers
 
 NEWS_MAX = 60000     # characters of earlier conversation a session is given
 REPLY_SECONDS = 900  # for one answer
@@ -106,8 +106,16 @@ class Chats:
         """This project's chats for the list, newest first, each with its jobs, newest first."""
         with self.lock:
             mine = sorted((c for c in self.all.values() if c["project"] == project), key=lambda c: -c["updated"])
-            return [{"id": c["id"], "title": c["title"], "updated": c["updated"], "asks": self.onward.asks(c),
+            return [{"id": c["id"], "title": c["title"], "updated": c["updated"], "asks": self.onward.asks(c), "busy": bool(c["busy"]),
+                     "going": onward.active(c) and not c.get("paused"),  # also between two of its jobs
                      "jobs": [b for b in (briefs.get(m["job"]) or starting(m) for m in reversed(c["messages"]) if m["kind"] == "job") if b]} for c in mine]
+
+    def search(self, project, asked):
+        """Where these words are in this project's saved chats, with the titles their jobs' cards have."""
+        names = {r.id: card.bare((r.state.get("tasks") or {}).get("title", "")) for r in self.watch.runs() if r.state["project"] == project}
+        with self.lock:
+            mine = [dict(c, messages=list(c["messages"])) for c in self.all.values() if c["project"] == project]
+        return search.search(mine, asked, names)
 
     def shown(self, project, chat_id):
         with self.lock:

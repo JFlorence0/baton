@@ -74,7 +74,7 @@ class WhoMayAsk(AppTest):
 
     def test_the_manifests_icons_are_the_sizes_it_says(self):
         manifest = json.loads(self.ask("GET", "/manifest.webmanifest", secret=False)[2])
-        self.assertEqual((manifest["name"], manifest["display"], manifest["start_url"]), ("Baton", "standalone", "/"))
+        self.assertEqual((manifest["name"], manifest["display"], manifest["display_override"], manifest["start_url"]), ("Baton", "standalone", ["window-controls-overlay"], "/"))
         self.assertEqual([i["sizes"] for i in manifest["icons"]], ["192x192", "512x512", "1024x1024"])
         for icon in manifest["icons"]:
             data = (app.LOGO / icon["src"].rpartition("/")[2]).read_bytes()
@@ -108,13 +108,14 @@ class Projects(AppTest):
         here = str(self.project.resolve())
         self.assertEqual(self.post("project", path=here), {})
         s = self.get("state")
-        self.assertEqual((s["project"], [j["id"] for j in s["other"]]), (here, [mine]))
+        self.assertEqual((s["project"], s["other"], s["done"]["count"], s["done"]["failed"], s["done"]["dot"]["kind"]), (here, [], 1, 1, "asks"))
+        self.assertEqual([j["id"] for j in self.get("done?n=40")["jobs"]], [mine])
         self.assertEqual({p["name"]: p["needs"] for p in s["projects"]}, {"project": 1, "planner": 1})  # the count for the other one
         self.assertEqual({p["name"]: p["running"] for p in s["projects"]}, {"project": 0, "planner": 0})
         self.assertNotIn("last week", json.dumps(s))
         self.assertIn("isn't in this project", self.get(f"job?id={theirs}", 400)["error"])
         self.post("project", path=str(planner.resolve()))
-        self.assertEqual([j["id"] for j in self.get("state")["other"]], [theirs])
+        self.assertEqual([j["id"] for j in self.get("done?n=40")["jobs"]], [theirs])
         self.get(f"job?id={mine}", 400)
         self.close_app()
         self.open_app()

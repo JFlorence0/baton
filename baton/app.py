@@ -131,12 +131,16 @@ class App:
     # What the page shows
     def state(self, _):
         every, mine = self.watch.runs(), self.chats.jobs()
-        here, needs, going = {}, {}, {}
+        here, needs, going, handled = {}, {}, {}, self.chats.onward.handled()  # what baton sees to itself doesn't need you
+        with self.chats.lock:
+            for c in self.chats.all.values():
+                if self.chats.onward.asks(c):
+                    needs[c["project"]] = needs.get(c["project"], 0) + self.chats.onward.asks(c)
         for r in every:
             status = watch.status_of(r)
             if r.state["project"] == self.project:
-                here[r.id] = self.watch.brief(r, status)
-            if watch.needs_you(r, status):
+                here[r.id] = dict(self.watch.brief(r, status), handled=r.id in handled)
+            if watch.needs_you(r, status) and r.id not in handled:
                 needs[r.state["project"]] = needs.get(r.state["project"], 0) + 1
             if status == "running":
                 going[r.state["project"]] = going.get(r.state["project"], 0) + 1
@@ -175,7 +179,7 @@ class App:
         """The text the copy icon of a job, a plan or an old report copies. A job is read as it stands at the click."""
         if query.get("message"):
             m = next((m for m in self.chats.get(self.project, query.get("chat"))["messages"] if m["id"] == query["message"]), None)
-            make = {"plan": copied.plan, "report": copied.report}.get(m and m["kind"])
+            make = {"plan": copied.plan, "report": copied.report, "summary": copied.summary}.get(m and m["kind"])
             if not make:
                 raise No("There's nothing to copy there.")
             return {"text": make(m)}
@@ -192,7 +196,7 @@ class App:
         chat = text_of(body, "chat") if body.get("chat") else None
         added = body.get("pictures") or []
         carried = {"from": text_of(body, "from"), **{k: text_of(body, name) if body.get(name) else "" for k, name in (("text", "note"), ("more", "more"))}} if body.get("from") else None
-        return {"chat": self.chats.send(self.project, chat, "" if added and not body.get("text") else text_of(body, "text"), body.get("direct") is True, added, carried)}
+        return {"chat": self.chats.send(self.project, chat, "" if added and not body.get("text") else text_of(body, "text"), body.get("direct") is True, added, carried, body.get("keep") is not False)}
 
     def carry(self, query):
         return self.chats.carry(self.project, query.get("id"), self.address)
@@ -230,6 +234,17 @@ class App:
     def start(self, body):
         self.chats.yours(self.project, text_of(body, "chat"), text_of(body, "message"), "held")
 
+    def control(self, body):
+        self.chats.control(self.project, text_of(body, "chat"), text_of(body, "do"))
+
+    def decide(self, body):
+        with self.chats.lock:
+            self.chats.onward.decide(self.chats.get(self.project, text_of(body, "chat")), text_of(body, "message"), body.get("answers"))
+
+    def migrated(self, body):
+        with self.chats.lock:
+            self.chats.onward.migrated(self.chats.get(self.project, text_of(body, "chat")), text_of(body, "message"))
+
     def run(self, run_id):
         run = self.project and self.watch.run(run_id, self.project)
         if not run:
@@ -261,6 +276,11 @@ class App:
             with self.chats.lock:
                 names = self.chats.keep(chat, [pictures.read(path) for path in files])
             files = self.chats.files(chat, names)
+        with self.chats.lock:
+            if chat and self.chats.onward.hold_answer(chat, run, text, names):  # paused, or its files are in use: it goes on by itself
+                self.chats.waiting.drop(tickets)
+                self.chats.add(chat, "note", job=run.id, text=f"You answered “{chats.short(run.state['task'], 60)}”: {text}", tell=f"The person answered job {run.id}: {text}", **chats.with_some(pictures=list(names)))
+                return
         try:
             self.pick_up(body, "answer", chats.picture_flags(files), " -" if text == "-" else text, names)  # a bare - would mean stdin
         except Exception:
@@ -412,7 +432,7 @@ class App:
 
     READS = {"api/state": state, "api/job": job, "api/job/changes": changes, "api/chat": chat, "api/chat/carry": carry, "api/copy": copy}
     ACTS = {"api/project": choose, "api/project/add": add, "api/background": set_login, "api/restart": restart, "api/sounds": set_sounds, "api/sounds/hear": hear, "api/chat/send": send, "api/chat/stop": quiet, "api/chat/part": part,
-            "api/chat/override": override, "api/chat/start": start,
+            "api/chat/override": override, "api/chat/start": start, "api/chat/control": control, "api/chat/decide": decide, "api/chat/migrated": migrated,
             "api/job/stop": stop, "api/job/answer": answer, "api/job/retry": retry, "api/job/handover": hand_over, "api/job/stronger": stronger, "api/job/dismiss": dismiss}
     ANYWHERE = ("api/project", "api/project/add", "api/background", "api/restart", "api/sounds", "api/sounds/hear")  # the ones that aren't about the project the page is showing
 
@@ -428,7 +448,8 @@ class App:
         """Every second, page open or not: what became of the chats' jobs."""
         while True:
             try:
-                self.chats.tick()
+                if not self.closing:
+                    self.chats.tick()
             except Exception:
                 traceback.print_exc()
             time.sleep(1)
@@ -693,6 +714,7 @@ def serve(project, behind=False):
         if app.may_restart() and not told["end"]:
             server.shutdown()
             server.server_close()
+            app.chats.lock.acquire()  # and kept: no job is being sent off while this process is replaced
             print("baton: restarting with the new code.", flush=True)
             os.set_inheritable(lock.fileno(), True)  # it's never let go of, so no other app gets in between
             os.environ["BATON_APP_LOCK"] = str(lock.fileno())

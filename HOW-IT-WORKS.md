@@ -225,7 +225,8 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 - **Talking** is all in `app.html`, on the browser's own `SpeechRecognition`, so the server has no part in it. It's set to `processLocally`
   unless you allowed online and this computer can't do it. Each time the browser ends a session the page starts another, and takes
   words only from the current one. Words that may still change are in the box itself, and are replaced where they stand.
-- **A job request** is a fenced block marked `baton-job` holding JSON with `task`, `touches` and maybe `pictures`, `part` or `plan_first`, and nothing else. A
+- **A job request** is a fenced block marked `baton-job` holding JSON with `task`, `touches` and maybe `pictures`, `part` or `plan_first`, and nothing else
+  (with Keep going on also `after`, `needs` and `needs_migration`). A
   request with any other key is dropped, and the page says so. A route name in front of the task is removed. Baton then compares `touches` with the jobs
   this project's chats have running; not knowing counts as overlapping. The job is started with
   `baton run -- <task>` in its own session, so nothing that ends the app ends it.
@@ -233,6 +234,20 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
   `baton run --route <sensitive_route> --plan-only`, alone. When it's done, the whole plan is posted as a message. Until then, and until you've written
   after it, no other job of that chat starts, whatever the model asks. Parts written on the checklist after that remember the plan's run, and
   their jobs start with `--plan <run>/plan.md --part`, also when you start a held or refused one yourself.
+  That's with Keep going off. With it on, see the next points.
+- **Keep going** (`onward.py`). Every request becomes a step, saved in the chat's file with the parts it comes after and the decisions it needs. Once a second
+  baton takes in what ended and starts what can start, in the order asked for. A step that can't start says why, and the checklist shows that. No model is involved.
+  - The chat model has two more blocks: `baton-ask` for a major decision, and `baton-change` to change, remove or answer something that's still waiting.
+    A planner ends with a `baton-plan` block, which baton turns into the checklist, the steps and the decisions by itself. An answer is taken in and saved whole.
+  - Workers of such a chat (`baton run --keep-going`) have three more closing lines. `DECIDED:` goes on the card and in the summary. `MIGRATION:` makes the box with "I've
+    run it", and every part after that one waits for it, unless its request said `"needs_migration": false`. If the line is missing, new files in a migrations folder count.
+    `CHANGES_NEXT:` makes baton ask the chat model, and what comes after that part waits for the answer.
+  - A failed job's step starts once more with `--repair <run>`, which gives the worker the failure and that run's handoff.
+  - **Never twice.** A job's number is made and saved before the job is sent off, and a run folder can only be made once. After a crash, what the job left behind
+    says whether it began. If it didn't, it's sent off again under the same number. A job whose baton died is picked up with `baton continue`, up to 3 times.
+- **When plans come back** (`resets.py`). The time comes from Claude's own report of its plan, or else from the words of the limit message (`moment` in `limits.py`), plus a
+  minute. Without one, baton reads every 30 minutes the usage reports the tools have saved, and goes on when one that's newer than the limit shows room.
+  After 5 hours it tries. A run goes on with the model whose plan is back (`baton continue --on first|backup|third`).
 - **Reports.** Once a second the app looks at the jobs its chats started. One that ended gets its report posted once, also
   if it ended while the app was closed. One that never became a run is shown as refused, held back or
   failed, from baton's exit code and words. `--reviewed` is added only by your button, and only to a task baton refused in that chat.
@@ -270,6 +285,8 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/testruns.py` | Which commands ran tests, what came of them, and which failures are still open. |
 | `baton/checklist.py` | The checklist of bigger work on top of a chat. |
 | `baton/planning.py` | A plan first for big work in a chat: when jobs may start, and which parts carry which plan. |
+| `baton/onward.py` | Keep going: what each part waits for, starting the next, repairs, migrations, decisions, pausing, and the summary. |
+| `baton/resets.py` | When a used-up plan is back, and which model a run goes on with. |
 | `baton/chats.py` | The app's chats: asking the model, job requests, the backup, reports. |
 | `baton/chatsize.py` | How much a chat re-reads, when to suggest a new one and why, and the averages in `baton stats`. |
 | `baton/carry.py` | The "Carried over" note a new chat starts with. |

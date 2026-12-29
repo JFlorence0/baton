@@ -31,9 +31,10 @@ WAITS = 3  # how many times one run waits when Grok says it's asked too often
 WAIT_SECONDS = float(os.environ.get("BATON_GROK_WAIT") or 60)  # tests set it shorter
 
 
-def start(cfg, project, choice, plan_text="", balanced=None, loaded=(), plan_only=False, plan_from=None):
+def start(cfg, project, choice, plan_text="", balanced=None, loaded=(), plan_only=False, plan_from=None, keep_going=False, repairs=None):
     """loaded is the task's pictures, from pictures.load. plan_only is a job that writes a plan and changes nothing.
-    plan_from is the run whose plan this is one part of: its id, or "a file"."""
+    plan_from is the run whose plan this is one part of: its id, or "a file". keep_going is a job of a chat that keeps going:
+    it decides what is small itself. repairs is the failed run this one has another try at."""
     want = {"pictures": [name for name, _ in loaded], "plan_only": plan_only}
     key = startable(cfg, choice["route"], want)
     if balanced and balanced["start"] == "backup" and key == "first":
@@ -55,6 +56,10 @@ def start(cfg, project, choice, plan_text="", balanced=None, loaded=(), plan_onl
         run.state["plan_only"] = True
     if plan_from:
         run.state["part_of_plan"] = plan_from
+    if keep_going:
+        run.state["keep_going"] = True
+    if repairs:  # kept with the run, so a backup is told the same
+        run.state["repairs"], run.state["repair"] = repairs.id, prompts.repair(repairs)
     if choice.get("notes"):
         run.state["refusal_check"] = choice["notes"]  # why a refuse match was let through, for `baton show`
     if balanced:
@@ -139,9 +144,9 @@ def startable(cfg, name, s=None):
     raise tools.ToolMissing(f"can't run the {name} route: {describe(first)} needs {first['tool']} ({why}), and {other}.")
 
 
-def resume(cfg, run, answer=None, switch=False, loaded=(), stronger=False):
+def resume(cfg, run, answer=None, switch=False, loaded=(), stronger=False, on=None):
     """Pick a stopped run back up: same session, the user's answer, or (switch) another of the route's choices,
-    or (stronger) the route's own 'escalate' plan.
+    or (stronger) the route's own 'escalate' plan, or (on) the choice that is named, because its plan is back.
     loaded is the pictures that came with the answer, from pictures.load."""
     s = run.state
     if loaded:
@@ -159,8 +164,9 @@ def resume(cfg, run, answer=None, switch=False, loaded=(), stronger=False):
     for spent in ("waits", "refused", "too_busy"):
         s.pop(spent, None)
     lacked = s.pop("missing", None)
-    if switch or stronger:
-        other = "escalate" if stronger else switch_to(cfg, route, s["current"], were_out, s)
+    on = on if on in route and on != s["current"] and config.plan(route[on], cfg) and not unfit(config.plan(route[on], cfg), s) else None
+    if switch or stronger or on:
+        other = "escalate" if stronger else on or switch_to(cfg, route, s["current"], were_out, s)
         before = plan_for(cfg, s["route"], s["current"]) if s["current"] in ("escalate", *route) else s["attempts"][-1]
         target = config.plan(route[other], cfg)
         if target is None:
@@ -172,7 +178,7 @@ def resume(cfg, run, answer=None, switch=False, loaded=(), stronger=False):
         named = {"first": ", the route's first choice", "backup": ", the route's backup", "third": ", the route's third choice", "escalate": ", the route's stronger model"}
         print(f"baton: handing run {run.id} from {describe(before)} to {describe(target)}{named[other] if 'third' in route or stronger else ''}.")
         s["current"] = other
-        why = f"it stopped before finishing ({stopped}) and the user asked baton to switch"
+        why = "every plan it could use ran out, and this one is back" if on else f"it stopped before finishing ({stopped}) and the user asked baton to switch"
         return drive(run, cfg, prompts.takeover(run, target, cfg, describe(before), why), resume=False)
     now = plan_for(cfg, s["route"], s["current"])
     if now and f"{now['tool']} {now['model']}" in s.get("blind", []):  # its session never saw the pictures, so don't carry on in it

@@ -25,7 +25,7 @@ def job(run, shown):
     if on and shown["doing"]:
         blocks.append(f"Now: {shown['doing']}")
     blocks += [tasks(shown["tasks"]), files(found["files"], found["totals"], on), tests(shown["tests"], shown["state"], full["failing_before"], on),
-               section("For you", [f"- {x}" for x in shown["for_you"]])]
+               section("Decided for you", [f"- {x}" for x in shown["decided"]]), section("For you", [f"- {x}" for x in shown["for_you"]])]
     asked = [(card.plain_question(a["asked"]), a["answer"]) for a in s.get("answers", [])]
     if shown["question"]:
         asked.append((shown["question"], ""))
@@ -45,6 +45,10 @@ def starting(m):
 
 
 def plan(m):
+    return clean([m["text"]])
+
+
+def summary(m):
     return clean([m["text"]])
 
 

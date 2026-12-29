@@ -124,6 +124,7 @@ def judge(att, exit_code, stderr, cfg):
     if att["tool"] == "grok" and stopped_early(att, exit_code, stderr):
         return
     final = att["messages"][-1] if att["messages"] else ""
+    told_next(att, final)
     said = SUMMARY.findall(final)
     if said:
         att["summary"] = said[-1][:400]
@@ -235,13 +236,34 @@ def checks(att, final):
 
 
 SUMMARY = re.compile(r"^[ \t*_`]*SUMMARY:[ \t*_]*(\S.*?)[ \t*_]*$", re.M)
-BOOKKEEPING = re.compile(r"^[ \t]*(RESULT|CHECKS|ALREADY_FAILING|RUN_YOURSELF|NOT_RUN|MISSING):.*$\n?|^[ \t*_`]*SUMMARY:.*$\n?", re.M)
+BOOKKEEPING = re.compile(r"^[ \t]*(RESULT|CHECKS|ALREADY_FAILING|RUN_YOURSELF|NOT_RUN|MISSING|DECIDED|MIGRATION|CHANGES_NEXT):.*$\n?|^[ \t]*```[ \t]*baton-plan\b(?s:.*?)(?:^[ \t]*```[ \t]*$\n?|\Z)|^[ \t*_`]*SUMMARY:.*$\n?", re.M)
 
 
 def answer_text(text):
     """The worker's final answer for a person: without the closing lines baton reads and reports itself."""
     said = re.sub(r"\n{3,}", "\n\n", BOOKKEEPING.sub("", text or "")).strip()
     return said or "\n".join(SUMMARY.findall(text or "")[-1:])  # when that one sentence is all it wrote
+
+
+def told_next(att, final):
+    """What a worker in a chat that keeps going says besides how it went: what it chose for you, the migrations it wrote and
+    didn't run, and what it found that changes the parts after it."""
+    for key, label in (("decided", "DECIDED"), ("changes_next", "CHANGES_NEXT")):
+        said = [v[:400] for v in closing_lines(final, label) if not re.fullmatch(r"(none|nothing)\W*", v, re.I)]
+        if said:
+            att[key] = said
+    lines = re.findall(r"^\s*MIGRATION:\s*(.+)$", final, re.M)
+    if lines:  # an empty list is its word that there is none
+        att["migrations"] = [{"file": bare(name), "command": bare(command)} for name, _, command in (line.partition("|") for line in lines)
+                             if not re.fullmatch(r"\W*(none|n/a|nothing)?\W*(\(.*)?", line_of(name), re.I)]
+
+
+def line_of(text):
+    return " ".join(text.split())
+
+
+def bare(text):
+    return re.sub(r"^`(.*)`$", r"\1", line_of(text))
 
 
 def closing_lines(text, label):

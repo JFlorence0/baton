@@ -278,6 +278,17 @@ textarea.unsettled { position: relative; color: transparent; caret-color: var(--
 #size { display: flex; align-items: center; gap: 4px 12px; padding: 0 2px 7px; font-size: 12.5px; color: var(--ink-2); }
 #size-says { white-space: nowrap; } #tip-says { min-width: 0; overflow-wrap: anywhere; } #tip-says:empty { display: none; }
 #size.tip #tip-says { color: var(--ink); } #size.warn #tip-says { color: var(--warning-text); font-weight: 600; }
+/* Keep going: the switch, how much runs and waits, and the way to pause or stop it. */
+#onward { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 0 2px 7px; font-size: 12.5px; color: var(--ink-2); }
+#onward .switch { font-size: 12.5px; color: var(--ink); } #onward .btn { padding: 3px 10px; font-size: 12.5px; } #onward-says { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#show-asks { font-size: 12.5px; color: var(--warning-text); }
+#onward-says.wait { color: var(--warning-text); font-weight: 600; }
+.ask-one { border: 0; margin: 0 0 14px; padding: 0; min-width: 0; } .ask-one legend { font-weight: 600; padding: 0; margin-bottom: 6px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.ask-one label { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; overflow-wrap: anywhere; } .ask-one label > span { min-width: 0; }
+.ask-one input[type="text"] { width: 100%; margin-top: 4px; background: var(--page); border: 1px solid var(--axis); border-radius: 8px; padding: 7px 10px; }
+.migration { margin-bottom: 12px; } .migration .mono { overflow-wrap: anywhere; } .migration pre { max-height: 320px; overflow: auto; }
+.end h3 { margin: 14px 0 4px; font-size: 13px; color: var(--ink-2); } .end ul, .end ol { margin: 0; padding-left: 20px; } .end li { margin-bottom: 4px; overflow-wrap: anywhere; }
+.end code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--track); border-radius: 4px; padding: 1px 4px; }
 #size .btn { padding: 3px 10px; font-size: 12.5px; flex: none; }
 @container (max-width: 620px) { #size { flex-direction: column; align-items: flex-start; } }
 #carried { margin: 0 0 16px; } #carried textarea { margin: 10px 0; max-height: 320px; min-height: 90px; font-size: 13px; }
@@ -417,6 +428,9 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     </div></div>
     <form id="composer" class="fades away">
       <div id="size-box"><div id="size" hidden><span id="size-says"></span><span id="tip-says" role="status"></span><button type="button" class="btn" id="fresh" hidden>Start a new chat</button></div></div>
+      <div id="onward"><label class="switch" title="Baton works through everything you asked for, and stops only for a migration or a major decision."><input type="checkbox" role="switch" id="keep" checked>Keep going</label>
+        <span id="onward-says" role="status"></span><button type="button" class="link" id="show-asks" hidden></button><button type="button" class="btn" id="pause" title="What runs is finished. Nothing new starts." hidden>Pause</button>
+        <button type="button" class="btn" id="stop-all" title="Stops every job of this chat, with its worker. You can carry on later." hidden>Stop all</button><button type="button" class="btn main" id="carry-on" hidden>Carry on</button></div>
       <div class="box">
         <div class="pics" id="pics"></div>
         <div class="pics-say bad" id="pics-say" role="alert"></div>
@@ -1017,7 +1031,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
 
   // What a job is doing, in one place, so it reads the same everywhere.
   function allJobs() { return S.other.concat.apply(S.other, S.chats.map(function (c) { return c.jobs; })); }
-  function needsMe(j) { return !j.dismissed && (j.status === "needs_decision" || !!FAILED[j.status]); }
+  function needsMe(j) { return !j.dismissed && !j.handled && (j.status === "needs_decision" || !!FAILED[j.status]); }
   function quietFor(j) { var q = now() - j.last; return j.status === "running" && q >= QUIET ? Math.floor(q / 60) : 0; }
   function badge(j) {
     if (j.status === "running") return h("span", {}, dot("live"), "running");
@@ -1032,7 +1046,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     if (j.status === "starting") return [badge(j), ": choosing a route · ", live("for", j.since)];
     return [badge(j), j.status === "running" ? [" · ", q ? "no activity for " + q + "m" : [j.model || "starting its model", " · ", live("for", j.since)]] : " · " + brief(j.ended || j.last)];
   }
-  function sigOf(j) { return [j.id, j.task, j.status, j.model, j.dismissed, j.ended, quietFor(j), j.why, j.switched, j.unproven]; }
+  function sigOf(j) { return [j.id, j.task, j.status, j.model, j.dismissed, j.handled, j.ended, quietFor(j), j.why, j.switched, j.unproven]; }
   function upper(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 
   // Top
@@ -1131,11 +1145,19 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   function renderList() {
     var items = [], need = allJobs().filter(needsMe).sort(function (a, b) { return (b.status === "needs_decision") - (a.status === "needs_decision") || b.last - a.last; });
     function group(key, text, cls) { items.push({ key: "g-" + key, sig: text, make: function () { return h("div", { class: "group " + (cls || ""), role: "heading", "aria-level": "2" }, cls === "needs" ? dot("asks") : null, text); } }); }
-    if (need.length) { group("needs", "Needs you (" + need.length + ")", "needs"); need.forEach(function (j) { items.push(jobRow(j, "need-", "flat")); }); }
+    var askers = S.chats.filter(function (c) { return c.asks; });
+    if (need.length + askers.length) group("needs", "Needs you (" + (need.length + askers.length) + ")", "needs");
+    askers.forEach(function (c) {
+      items.push({ key: "ask-" + c.id, sig: [c.title, c.asks], make: function () {
+        return h("div", { class: "item flat" }, h("button", { type: "button", class: "open", "data-k": "ask-" + c.id, title: c.title, click: function () { follow = true; go("chat", c.id); } },
+          h("div", { class: "title", text: c.title }), h("div", { class: "state" }, h("span", { class: "wait" }, dot("asks"), "waits for you in the chat"))));
+      } });
+    });
+    if (need.length) { need.forEach(function (j) { items.push(jobRow(j, "need-", "flat")); }); }
     group("chats", "Chats");
     if (!S.chats.length) items.push({ key: "none", make: function () { return h("div", { class: "sub", style: { padding: "2px 8px" }, text: "No chats in this project yet." }); } });
     S.chats.forEach(function (c) {
-      var busy = c.jobs.filter(function (j) { return onIt(j); }).length, asks = c.jobs.filter(needsMe).length, here = view.tab === "work" && view.chat === c.id;
+      var busy = c.jobs.filter(function (j) { return onIt(j); }).length, asks = c.jobs.filter(needsMe).length + c.asks, here = view.tab === "work" && view.chat === c.id;
       var open = c.id in opened ? opened[c.id] : !!(busy || asks || c.jobs.some(function (j) { return j.id === view.job; }));
       items.push({ key: "c-" + c.id, sig: [c.id, c.title, c.updated, c.jobs.length, busy, asks], mark: function (node) {
         current(node, here);
@@ -1203,9 +1225,12 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
         c.summary ? h("p", { text: c.summary }) : null, on && !c.tasks.length && c.doing ? h("p", { class: "sub", text: c.doing }) : null),
       on ? null : totals(c, done), columns(c, on, done),
       c.state === "check" ? toCheck(c.tests.claimed) : !on && c.tests.state === "failed" ? h("div", { class: "jc-tests" }, h("b", { text: "Failed tests" }), h("span", { text: failedTests(c.tests) })) : null,
-      c.for_you.length ? h("div", { class: "jc-you" }, h("b", { text: "For you:" }), c.for_you.length === 1 ? " " + c.for_you[0] : h("ul", {}, c.for_you.map(function (t) { return h("li", { text: t }); }))) : null,
+      chosenFor(c.decided), c.for_you.length ? h("div", { class: "jc-you" }, h("b", { text: "For you:" }), c.for_you.length === 1 ? " " + c.for_you[0] : h("ul", {}, c.for_you.map(function (t) { return h("li", { text: t }); }))) : null,
       c.reason ? h("div", { class: "words", text: c.reason }) : null,
       c.state === "waiting" ? h("div", { class: "jc-ask" }) : null, links(c, chatty, soon));
+  }
+  function chosenFor(list) {  // what the worker chose by itself, as it said it
+    return !list || !list.length ? null : h("div", { class: "jc-you" }, h("b", { text: "Decided for you:" }), list.length === 1 ? " " + list[0] : h("ul", {}, list.map(function (t) { return h("li", { text: t }); })));
   }
   function toCheck(tests) {  // failed when baton last saw it run, but the worker says it did so before the job too
     var one = tests.length === 1, notes = tests.map(function (t) { return t.note; }).filter(function (n, i, all) { return n && all.indexOf(n) === i; });
@@ -1276,7 +1301,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   // Middle: a chat
   function messages() {  // each job's card is at the last thing said about it. What came before is a line there, with what it said
     var last = {}, out = [];
-    chat.messages.forEach(function (m) { if (m.job) last[m.job] = m.id; });
+    chat.messages.forEach(function (m) { if (m.job && m.kind !== "migration") last[m.job] = m.id; });  // a migration has a box of its own
     chat.messages.forEach(function (m) {
       var j = m.job && allJobs().filter(function (x) { return x.id === m.job; })[0], c = m.job && (chat.cards[m.job] || (j && j.status === "starting" ? starting(j) : null)), here = c && last[m.job] === m.id;
       if (m.carried) out.push(broughtAlong(m));
@@ -1298,7 +1323,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       if (m.kind === "chat") return h("div", { class: "reply" }, h("div", { class: "said" }, h("div", { class: "by", text: m.model }), markdown(m.text, true)), messageCopier(m));
       if (m.kind === "note") return h("div", { class: "note-line", text: m.text });
       if (m.kind === "plan") return h("section", { class: "card plan-shown" }, h("div", { class: "by", text: m.job ? "The plan. Nothing has been changed yet." : "The plan from the earlier chat" }), markdown(m.text, true),
-        h("div", { class: "sub", text: "No part starts until you've answered. Say in the chat to go ahead, or what should be different." }), messageCopier(m));
+        h("div", { class: "sub", text: m.on ? "Its parts start by themselves. Say in the chat what should be different." : "No part starts until you've answered. Say in the chat to go ahead, or what should be different." }), messageCopier(m));
       var report = m.kind === "report" && h("details", { class: "before" }, h("summary", {}, badge(m), " · " + (c ? titleOf(c) : oneLine(m.task)) + " · " + brief(m.at)), h("div", { class: "words", text: m.text }));
       if (m.kind === "report" && !c) return h("div", { class: "reply" }, report, messageCopier(m));  // its folder is gone, so this is all there is
       if (m.kind === "report") return report;
@@ -1313,11 +1338,82 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
         h("div", { class: "words", text: m.text }),
         m.done ? h("div", { class: "sub", style: { marginTop: "10px" }, text: "You started it at " + clock(m.done) + "." }) :
           h("div", { class: "actions" }, h("button", { type: "button", class: "btn", text: "Start it now", click: function () { act("api/chat/start", { chat: view.chat, message: m.id }); } })));
+      if (m.kind === "decisions") return decisions(m);
+      if (m.kind === "migration") return migration(m);
+      if (m.kind === "summary") return theEnd(m);
+      if (m.kind === "halted") return h("section", { class: "card attention bad-edge" }, h("div", { class: "report-head" }, h("span", { class: "bad", text: "■ everything stopped" })), h("div", { class: "words", text: m.text }));
       if (m.kind === "failed") return h("section", { class: "card attention bad-edge" },
         h("div", { class: "report-head" }, h("span", { class: "bad", text: "✕ couldn't start" }), h("b", { text: oneLine(m.task) })), h("div", { class: "words", text: m.text }));
       return h("div", { class: "note-line", text: m.text || "" });
     } };
   }
+  // What a chat that keeps going shows besides its jobs: decisions, migrations, what waits, and one summary at the end.
+  function decisions(m) {
+    var open = m.items.filter(function (i) { return i.answer === null; }), box;
+    function given() {
+      var out = {};
+      open.forEach(function (i, n) {
+        var set = box.querySelectorAll("fieldset")[n], own = set.querySelector('input[type="text"]').value.trim(), one = set.querySelector("input[type=radio]:checked");
+        if (own || one) out[i.id] = own || i.options[+one.value];
+      });
+      return out;
+    }
+    box = h("section", { class: "card" + (open.length ? " attention" : "") }, h("div", { class: "report-head" }, h("span", { class: open.length ? "wait" : "ok", text: open.length ? "? for you to decide" : "✓ decided" })),
+      m.items.filter(function (i) { return i.answer !== null; }).map(function (i) { return h("div", { class: "ask-one" }, h("b", { text: i.question }), h("div", { class: "words", text: i.answer })); }),
+      open.map(function (i) {
+        var name = m.id + "-" + i.id;
+        return h("fieldset", { class: "ask-one" }, h("legend", { text: i.question }), i.options.map(function (o, n) {
+          return h("label", {}, h("input", { type: "radio", name: name, value: String(n), "data-k": name + "-" + n }), h("span", { text: o }));
+        }), h("input", { type: "text", "aria-label": "Your own answer: " + i.question, placeholder: i.options.length ? "Or say it yourself" : "Your answer", autocomplete: "off", "data-k": name + "-own" }));
+      }),
+      open.length ? h("div", { class: "actions" }, h("button", { type: "button", class: "btn main", text: open.length === 1 ? "Send answer" : "Send answers", click: function (ev) {
+        var answers = given(), b = ev.currentTarget;
+        if (!Object.keys(answers).length) { box.querySelector("input").focus(); return; }
+        b.disabled = true;
+        act("api/chat/decide", { chat: view.chat, message: m.id, answers: answers }).then(function () { b.disabled = false; });
+      } }), h("span", { class: "sub", text: "Only what depends on it waits." })) : null);
+    return box;
+  }
+  function migration(m) {
+    return h("section", { class: "card" + (m.done ? "" : " attention") }, h("div", { class: "report-head" }, h("span", { class: m.done ? "ok" : "wait", text: m.done ? "✓ migration run" : "? a migration for you to run" }), h("b", { text: m.name })),
+      m.items.map(function (i) {
+        return h("div", { class: "migration" }, i.file ? h("div", { class: "mono", text: i.file }) : null, i.text ? h("details", {}, h("summary", { text: "What's in it" }), h("pre", { text: i.text })) : null,
+          i.command ? h("div", { class: "said", style: { marginTop: "8px" } }, codeBlock(i.command, true)) : h("div", { class: "sub", text: "The worker didn't say which command runs it." }));
+      }),
+      m.done ? h("div", { class: "sub", text: "You ran it at " + clock(m.done) + "." }) : h("div", { class: "actions" }, h("button", { type: "button", class: "btn main", text: "I've run it", "data-k": "ran-" + m.id, click: function (ev) {
+        var b = ev.currentTarget;
+        b.disabled = true;
+        act("api/chat/migrated", { chat: view.chat, message: m.id }).then(function () { b.disabled = false; });
+      } }), h("span", { class: "sub", text: "Baton never runs it. Only what needs it waits." })));
+  }
+  function theEnd(m) {
+    function part(title, rows, tag) {
+      return !rows.length ? null : [h("h3", { text: title }), h(tag, {}, rows.map(function (r) {
+        return h("li", {}, r.name && r.text.indexOf("\u201c" + r.name + "\u201d") < 0 ? [h("b", { text: r.name }), r.text ? ": " : ""] : null, r.text, r.command ? [" ", h("code", { text: r.command })] : null,
+          r.job && tag === "ul" ? [" ", h("button", { type: "button", class: "link", text: "Open job", click: function () { go("job", r.job); } })] : null);
+      }))];
+    }
+    return h("div", { class: "reply" }, h("section", { class: "card end" }, h("div", { class: "report-head" }, h("span", { class: m.failed.length ? "wait" : "ok", text: m.failed.length ? "\u26a0\ufe0e Finished, but not everything worked" : "✓ Everything is finished" })),
+      part("Done", m.done, "ul"), part("Not done", m.failed, "ul"), part("Decided for you", m.decided, "ul"), part("For you to run, in this order", m.todo, "ol")), messageCopier(m));
+  }
+  var keepNew = true, flipping = false;  // keepNew: the switch of a chat that hasn't begun
+  function drawOnward() {
+    var o = view.chat ? chat && chat.onward : { on: keepNew };
+    if (!o) return;  // another one is on its way
+    if (!flipping) $("keep").checked = o.on;
+    var paused = o.on && o.paused, busy = o.on && (o.running || o.queued);
+    var what = !o.on ? "" : [o.running ? o.running + " running" : "", o.queued ? o.queued + " waiting" : ""].filter(Boolean).join(", ");
+    say($("onward-says"), paused ? ({ you: "Paused", stopped: "Stopped", failures: "Stopped: three parts in a row failed" }[paused.why]) + (what ? " · " + what : "") : what);
+    $("onward-says").classList.toggle("wait", !!paused);
+    $("show-asks").hidden = !o.asks; $("show-asks").textContent = o.asks === 1 ? "1 thing needs you" : o.asks + " things need you";
+    $("pause").hidden = !busy || !!paused; $("stop-all").hidden = !(o.on && (o.running || (o.queued && !paused))); $("carry-on").hidden = !paused;
+  }
+  $("show-asks").addEventListener("click", function () {  // the first box that's still open, below the checklist that stays on top
+    var box = document.querySelector("#chat .card.attention"), room = $("scroll");
+    if (box) room.scrollTop += box.getBoundingClientRect().top - room.getBoundingClientRect().top - $("parts").offsetHeight - 12;
+  });
+  function control(what) { return act("api/chat/control", { chat: view.chat, "do": what }); }
+
   // Its size, and starting a new chat in time. The server says how big it is and whether to say more; nothing here is ever sent by itself.
   var carried = null, noteOpen = {};  // carried: what the new chat takes along, until it's sent: {from, title, project, built, text, more, removed}
   function drawSize() {
@@ -1429,6 +1525,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     var list = chat ? messages() : [];
     if (chat && chat.busy) list.push({ key: "busy", sig: [chat.busy, chat.model, chat.looked, chat.reading], make: function () { return h("div", { class: "dim" }, dot("live"), chat.model + (chat.looked ? " has looked in " + plural(chat.looked, "place") : " is thinking") + " · ", live("for", chat.busy), " · ", h("button", { type: "button", class: "link", "data-k": "quiet", text: "Stop", click: function () { act("api/chat/stop", { chat: view.chat }); } }),
       chat.reading.map(function (r, i) { return h("div", { class: "looking" + (i === chat.reading.length - 1 ? " now" : ""), text: r }); })); } });
+    if (chat && chat.onward) chat.onward.waiting.forEach(function (w) { list.push({ key: "w-" + w.id, sig: w, make: function () { return h("div", { class: "note-line" }, h("b", { text: "Waiting: " }), w.name + " · " + w.why); } }); });
     var box = $("scroll"), low = follow || box.scrollHeight - box.scrollTop - box.clientHeight < 60, before = box.scrollHeight;
     sync($("messages"), list);
     follow = false;
@@ -1856,13 +1953,13 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       say($("send"), direct ? "Start job" : "Send");
       $("send").disabled = sending || reading > 0 || !!(chat && chat.busy && !direct);
       if ($("text")._mic.button) $("text")._mic.button.disabled = sending;
-      if (shown("composer") && !view.job) { drawPictures($("pics"), $("pics-say"), "chat/" + (view.chat || "")); drawSize(); }
+      if (shown("composer") && !view.job) { drawPictures($("pics"), $("pics-say"), "chat/" + (view.chat || "")); drawSize(); drawOnward(); }
       say($("direct-says"), direct ? "Skips the chat. Baton picks the model and starts." : "");
       $("text").placeholder = direct ? "Describe the job" : "Ask, or say what you want done";
     }
     if ((talk && (!inView(talk.m) || talk.project !== S.project)) || (noted && !inView(noted))) cut();  // its box is gone, or is another project's now
     if (k && document.activeElement !== on) { var again = document.querySelector('[data-k="' + CSS.escape(k) + '"]'); if (again) again.focus({ preventScroll: true }); }
-    var n = allJobs().filter(needsMe).length;
+    var n = allJobs().filter(needsMe).length + S.chats.filter(function (c) { return c.asks; }).length;
     banner("problem", S.problem);
     drawUpdate();
     document.title = (n ? "(" + n + ") " : "") + "baton";
@@ -1922,6 +2019,14 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   });
   ["click", "keydown"].forEach(function (what) { document.addEventListener(what, wake); });
   $("fresh").addEventListener("click", freshChat);
+  $("keep").addEventListener("change", function () {
+    if (!view.chat) { keepNew = $("keep").checked; return; }
+    flipping = $("keep").disabled = true;
+    control($("keep").checked ? "on" : "off").then(function () { flipping = $("keep").disabled = false; render(); });
+  });
+  [["pause", "pause"], ["stop-all", "stop_all"], ["carry-on", "carry_on"]].forEach(function (b) {
+    $(b[0]).addEventListener("click", function () { $(b[0]).disabled = true; control(b[1]).then(function () { $(b[0]).disabled = false; }); });
+  });
   $("carried-from").addEventListener("click", function () { if (carried) go("chat", carried.from); });
   $("carried-drop").addEventListener("click", function () { if (carried) { carried.removed = true; carried.text = carried.more = ""; render(); $("text").focus(); } });
   $("carried-text").addEventListener("input", function () { if (carried) carried.text = $("carried-text").value; grow($("carried-text")); });
@@ -1937,12 +2042,12 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     cut(); text = $("text").value.trim();
     sending = true; render();
     upload(list, from ? "&chat=" + encodeURIComponent(from) : "").then(function (tickets) {
-      return call("api/chat/send", Object.assign({ chat: from, text: text, direct: direct }, tickets.length ? { pictures: tickets } : {}, along ? { from: along.from, note: along.text.trim(), more: along.more.trim() } : {}));
+      return call("api/chat/send", Object.assign({ chat: from, text: text, direct: direct, keep: from ? undefined : keepNew }, tickets.length ? { pictures: tickets } : {}, along ? { from: along.from, note: along.text.trim(), more: along.more.trim() } : {}));
     }).then(function (d) {
       sending = false; trouble(""); drafts[from || ""] = ""; sent(key, list); if (along && carried === along) carried = null;
       if (view.chat !== from || view.job) return refresh();
       $("text").value = ""; grow($("text"));
-      if (!from) return go("chat", d.chat);
+      if (!from) { keepNew = true; return go("chat", d.chat); }
       follow = true;
       return refresh();
     }, function (e) { sending = false; trouble(e.message); render(); });

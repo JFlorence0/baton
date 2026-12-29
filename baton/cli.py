@@ -77,6 +77,8 @@ def parser():
     run.add_argument("--dry-run", action="store_true", help="show the route and commands, start nothing")
     run.add_argument("--no-balance", action="store_true", help="start on the first choice whatever the plans' usage")
     run.add_argument("--background", action="store_true", help="start and return at once; `baton wait` shows the result")
+    run.add_argument("--keep-going", action="store_true", help=argparse.SUPPRESS)  # these two are for a chat in the app that keeps going
+    run.add_argument("--repair", help=argparse.SUPPRESS)
     run.add_argument("--reviewed", action="store_true",
                      help="you checked a refused task and it only mentions the action: run it anyway, this once")
     cont = sub.add_parser("continue", help="pick up the latest unfinished run here, or a given one")
@@ -85,6 +87,7 @@ def parser():
     cont.add_argument("--picture", action="append", help="a picture that goes with your answer (repeatable)")
     cont.add_argument("--switch", action="store_true", help="hand the run to the route's next choice instead")
     cont.add_argument("--stronger", action="store_true", help="hand the run to the route's stronger model ('escalate') instead")
+    cont.add_argument("--on", choices=("first", "backup", "third"), help=argparse.SUPPRESS)  # its plan is back, says the app
     cont.add_argument("--background", action="store_true", help="start and return at once; `baton wait` shows the result")
     end = sub.add_parser("stop", help="stop a running run and its worker; `baton continue` picks it up again")
     end.add_argument("run_id", nargs="?", help="a run id, or the first 6 or more characters of one; not needed when only one is running here")
@@ -121,6 +124,9 @@ def cmd_run(args, project, cfg):
             raise ConfigError(f"can't read the plan file '{args.plan}': {getattr(e, 'strerror', None) or e}")
     if args.part and not plan_text.strip():
         raise ConfigError("--part needs the plan it's a part of, with --plan")
+    repairs = overview.find(args.repair, project) if args.repair else None
+    if args.repair and not repairs:
+        raise ConfigError(f"there's no run '{args.repair}' in this project to repair.")
     areas.named(args.area or [], cfg)  # a typo stops here, before any model is asked
     loaded = pictures.load(args.picture or [])  # so does one that isn't a picture
     choice = router.choose(args.task, cfg, args.route, context=PART if args.part else plan_text[:2000], reviewed=args.reviewed, plan=plan_text, pictures=len(loaded), part=args.part)
@@ -162,7 +168,8 @@ def cmd_run(args, project, cfg):
         if "escalate" in route:
             print(f"after {cfg['failed_checks_before_escalate']} failed checks: {describe(plan(route['escalate'], cfg))}")
         return 0
-    return engine.start(cfg, project, choice, plan_text, balanced, loaded, args.plan_only, planned_by(args.plan) if args.part else None)
+    return engine.start(cfg, project, choice, plan_text, balanced, loaded, args.plan_only, planned_by(args.plan) if args.part else None,
+                        args.keep_going, repairs)
 
 
 PART = "(This is one part of a bigger piece of work that has a plan. Sort only this part, by itself.)"
@@ -216,9 +223,9 @@ def cmd_continue(args, project, cfg):
         print("baton: --picture goes with an answer to a run that is waiting for one.")
         return 2
     if args.background:
-        again = ["continue"] + (["--switch"] if args.switch else []) + (["--stronger"] if args.stronger else []) + picture_flags(args) + ["--", run.id] + ([answer] if answer else [])
+        again = ["continue"] + (["--switch"] if args.switch else []) + (["--stronger"] if args.stronger else []) + (["--on", args.on] if args.on else []) + picture_flags(args) + ["--", run.id] + ([answer] if answer else [])
         return background(again, run.id)
-    return engine.resume(cfg, run, answer, args.switch, loaded, args.stronger)
+    return engine.resume(cfg, run, answer, args.switch, loaded, args.stronger, args.on)
 
 
 def cmd_stop(args, project, cfg):
@@ -292,6 +299,7 @@ def run_argv(args):
     flags += (["--dry-run"] if args.dry_run else []) + (["--no-balance"] if args.no_balance else [])
     flags += [x for name in args.area or [] for x in ("--area", name)]
     flags += (["--plan-only"] if args.plan_only else []) + (["--part"] if args.part else [])
+    flags += (["--keep-going"] if args.keep_going else []) + (["--repair", args.repair] if args.repair else [])
     flags += (["--reviewed"] if args.reviewed else []) + picture_flags(args)
     return ["run"] + flags + ["--", args.task]
 

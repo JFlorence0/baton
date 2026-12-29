@@ -34,6 +34,7 @@ def free_port():
 
 class AppTest(BatonTest):
     fixed = "0"  # the app's port; 0 is any
+    keep = False  # whether new chats keep going. Off is how chats worked before, and what most tests are about; test_onward.py has it on
 
     def setUp(self):
         super().setUp()
@@ -124,6 +125,8 @@ class AppTest(BatonTest):
 
     def post(self, what, want=200, project=None, **body):
         body["project"] = project or str(self.project.resolve())
+        if what == "chat/send":
+            body.setdefault("keep", self.keep)
         status, _, text = self.ask("POST", "/api/" + what, body)
         self.assertEqual(status, want, text)
         return json.loads(text)

@@ -27,7 +27,7 @@ def of(run, status, cfg):
             "tasks": listed(tasks.get("list", []), state, status), "doing": last.get("now", "") if state == "working" else "",
             "files": known["files"][:FILES], "totals": known["totals"], "changes": known["changes"],
             "tests": {k: tests[k] for k in ("state", "count", "names", "old", "commands", "claimed")} | {"not_run": len(run.not_run())},
-            "for_you": for_you(run), "reason": reason(s, status) if state == "stopped" else "",
+            "for_you": for_you(run), "decided": decided(run), "reason": reason(s, status) if state == "stopped" else "",
             "question": question(s) if status == "needs_decision" else ""}
 
 
@@ -71,6 +71,30 @@ def for_you(run):
     named = [x for a in run.state["attempts"] for x in a.get("run_yourself", [])]
     left = run.not_run()
     return list(dict.fromkeys(named)) + ([("Run this test yourself: " if len(left) == 1 else "Run these tests yourself: ") + " ; ".join(left)] if left else [])
+
+
+def decided(run):
+    """What its workers chose for you, in their words."""
+    return list(dict.fromkeys(bare(x) for a in run.state["attempts"] for x in a.get("decided", [])))
+
+
+# How a migration gets into a project's files and into a command, for a worker that wrote one and didn't say so.
+MIGRATIONS = re.compile(r"(?:^|/)(?:migrations?|migrate)/(?!.*(?:^|/)__init__\.py$).+\.(?:sql|py|rb|js|ts|php|go|java|kt|cs|exs?|xml|ya?ml)$", re.I)
+RUNS_ONE = re.compile(r"\bmigrat\w*|\bdb (?:push|upgrade)\b|\balembic\b|\bdb:(?:push|schema)", re.I)
+
+
+def migrations(run):
+    """[{'file', 'command'}]: the migrations a job wrote and nobody has run. The worker's word, and if it gave none, a new file
+    where migrations live, with the command if it named one for you."""
+    atts, out = run.state["attempts"], {}
+    for a in atts:
+        for m in a.get("migrations", []):
+            out[m["file"]] = {"file": m["file"], "command": m["command"] or out.get(m["file"], {}).get("command", "")}
+    if out or any("migrations" in a for a in atts[-1:]) or run.state.get("plan_only"):
+        return list(out.values())
+    new = [f["path"] for f in files(run)["files"] if f.get("how") == "new" and MIGRATIONS.search(f["path"])]
+    named = [x for a in atts for x in a.get("run_yourself", []) if RUNS_ONE.search(x)]
+    return [{"file": name, "command": named[0] if named else ""} for name in new] or [{"file": "", "command": x} for x in dict.fromkeys(named)]
 
 
 def question(s):

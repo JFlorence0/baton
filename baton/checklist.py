@@ -118,7 +118,24 @@ def shown(chat, seen):
     if not plan:
         return None
     runs = {r.id: r for r in seen.runs()}
-    return {"title": plan["title"], "parts": [dict(one(p, chat, runs, seen), key=f"{plan['n']}/{p['id']}", id=p["id"], name=p["name"]) for p in plan["parts"]]}
+    return {"title": plan["title"], "parts": [dict(one(p, chat, runs, seen), key=f"{plan['n']}/{p['id']}", id=p["id"], name=p["name"], **waits(p, f"{plan['n']}/{p['id']}", chat)) for p in plan["parts"]]}
+
+
+def waits(part, key, chat):
+    """What a chat that keeps going adds: what a part waits for, or that it's being repaired. See onward.py."""
+    mine = [s for s in chat.get("steps", []) if s["part"] == key and s["state"] not in ("replaced", "removed")]
+    if not mine or part["set"]:
+        return {}
+    s = next((s for s in mine if s["state"] != "done"), mine[-1])
+    if s["state"] in ("waiting", "out", "cut", "held") or (s["state"] == "asking" and s.get("answer")):
+        return {"state": "open", "note": ("you answered; " if s["state"] == "asking" else "") + s["why"]}
+    if s["state"] in ("starting", "resuming"):
+        return {"state": "working", "note": s["why"] or "starting"}
+    if s["state"] == "failed" or (s["state"] == "going" and s["why"]):
+        return {"note": s["why"], **({"state": "failed"} if s["state"] == "failed" else {})}
+    if any(m["kind"] == "migration" and m["step"] == s["id"] and not m.get("done") for m in chat["messages"]):
+        return {"note": "run its migration"}
+    return {}
 
 
 def one(part, chat, runs, seen):

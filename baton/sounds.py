@@ -26,7 +26,10 @@ ALLOWED = {"on": lambda v: isinstance(v, bool), "volume": lambda v: type(v) is i
 TITLES = {"done": "Job finished", "needs_decision": "A job is waiting for you", "error": "Job stopped: error", "not_finished": "Job stopped: not finished",
           "checks_failed": "Job stopped: checks failed", "out_of_plans": "Job stopped: out of plans", "limit_stopped": "Job stopped at a limit",
           "interrupted": "Job stopped: interrupted", "refused": "A job was refused", "not_started": "A job didn't start",
-          "reply": "The chat replied", "no_reply": "The chat couldn't answer"}
+          "reply": "The chat replied", "no_reply": "The chat couldn't answer",
+          # a chat that keeps going: only when it needs you, and once at the end
+          "decisions": "A decision is waiting for you", "migration": "A migration is waiting for you", "halted": "Everything stopped: three parts in a row failed",
+          "finished": "Everything is finished", "leftover": "Finished, but not everything worked"}
 
 
 def settings(saved):
@@ -98,7 +101,7 @@ class Bell:
                 doubt.add(run.id)
                 continue
             self.known[run.id] = ended
-            if ended and not (new and watch.seconds(run.state["updated"]) < self.began) and not yours(run, status):
+            if ended and not self.chats.quiet(run.id) and not (new and watch.seconds(run.state["updated"]) < self.began) and not yours(run, status):
                 self.add(status, job=run.id)
 
     def look_at_starts(self, doubt):
@@ -111,7 +114,7 @@ class Bell:
                 doubt.add(job)
                 continue
             self.settled.add(job)
-            if code not in (0, 130) and not made_a_run(job):  # 0 was only a dry run, and 130 is you stopping it
+            if code not in (0, 130) and not made_a_run(job) and not self.chats.quiet(job):  # 0 was only a dry run, and 130 is you stopping it
                 self.add("refused" if code == 3 else "not_started", job=job)
 
     @staticmethod
@@ -121,9 +124,10 @@ class Bell:
         except OSError:
             return set()  # no background job yet
 
-    def replied(self, chat, what):
-        """A chat's answer ended: 'reply', 'no_reply', or 'not_started' for a job it asked for."""
-        self.add(what, chat=chat)
+    def replied(self, chat, what, job=None):
+        """A chat's answer ended: 'reply', 'no_reply', or 'not_started' for a job it asked for. Or what a chat that keeps going says
+        for its jobs, which are quiet by themselves."""
+        self.add(what, job=job, chat=chat)
 
     def add(self, what, job=None, chat=None):
         with self.lock:
@@ -156,7 +160,7 @@ class Bell:
             going = self.chats.still_going(chat, found, stopped)
             if going:
                 lines.append(f"{going} job{'' if going == 1 else 's'} still running in this chat")
-            elif e["what"] not in ("reply", "no_reply"):
+            elif e["what"] not in ("reply", "no_reply", "decisions", "migration", "halted", "finished", "leftover"):
                 needy = kind_of(e["what"]) == "needs" or self.chats.needing(chat, found)
                 lines.append("No other jobs in this chat are running" if needy else "All jobs in this chat are finished")
         else:
@@ -171,7 +175,7 @@ class Bell:
 
 
 def kind_of(what):
-    return "done" if what in ("done", "reply") else "needs"
+    return "done" if what in ("done", "reply", "finished", "leftover") else "needs"
 
 
 def mark(run, status):

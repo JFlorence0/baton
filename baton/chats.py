@@ -4,7 +4,9 @@ A chat is one file, ~/.baton/chats/<id>.json, and the app is the only one that w
 own session. A message brings a session what it hasn't seen yet, so reports and the other model's part of the
 talk reach it, and a new session gets the whole conversation. The chat never starts anything itself: it writes a
 job request, and baton starts that as an ordinary background run, with its refusals, routing and limits.
+In a chat that keeps going (the default), it writes all of them at once, and onward.py works through them.
 """
+import contextlib
 import json
 import os
 import posixpath
@@ -17,7 +19,7 @@ import threading
 import time
 import traceback
 
-from . import carry, chatsize, checklist, config, jobs, limits, pictures, planning, prompts, runs, tools, watch, workers
+from . import carry, chatsize, checklist, config, jobs, limits, onward, pictures, planning, prompts, resets, runs, tools, watch, workers
 
 NEWS_MAX = 60000     # characters of earlier conversation a session is given
 REPLY_SECONDS = 900  # for one answer
@@ -26,7 +28,7 @@ READING_SHOWN = 5    # the last things the chat looked at, while it answers
 AT_ONCE = 5          # jobs one answer may start
 TEXT_MAX = 100000    # characters in one message or task: it's handed to baton as an argument, and those have a limit
 REQUEST = re.compile(r"^[ \t]*```[ \t]*baton-job[ \t]*\n(.*?)^[ \t]*```[ \t]*$\n?", re.M | re.S)
-UNFINISHED = re.compile(r"^[ \t]*```[ \t]*baton-(?:job|parts)\b.*\Z", re.M | re.S)
+UNFINISHED = re.compile(r"^[ \t]*```[ \t]*baton-(?:job|parts|ask|change)\b.*\Z", re.M | re.S)
 LOST = re.compile(r"no conversation found|no rollout found|thread not found", re.I)
 
 
@@ -35,10 +37,12 @@ class No(Exception):
 
 
 class Chats:
-    def __init__(self, seen):
+    def __init__(self, seen, clock=time.time):
         self.lock = threading.RLock()
         self.watch = seen
-        self.heard = lambda chat, what: None  # told when an answer ends; see sounds.py
+        self.heard = lambda chat, what, job=None: None  # told when an answer ends, and what a chat that keeps going has to say; see sounds.py
+        self.whole = set()  # chats that are being changed in several steps, and saved once at the end
+        self.onward = onward.Onward(self, clock)
         self.moving = set()  # jobs the page is stopping or picking up right now, so what they were isn't news
         self.talking = {}  # chat id -> {"proc", "stopped", "reading"} while its model answers
         self.folder = runs.home() / "chats"
@@ -53,6 +57,10 @@ class Chats:
                 continue  # damaged: left alone, not shown
             if chat.get("busy"):
                 chat["busy"], chat["sessions"] = None, {}  # its session may have half an answer, so start from what's saved
+                if onward.on(chat):
+                    self.onward.cut_short(chat)
+                    self.save(chat)
+                    continue
                 self.add(chat, "note", text="The page was closed before the chat answered. Send a message to carry on.")
 
     # Saved chats
@@ -71,7 +79,22 @@ class Chats:
             self.save(chat)
             return message
 
+    @contextlib.contextmanager
+    def together(self, chat):
+        """Save what is changed in here once, at the end."""
+        with self.lock:
+            outer = chat["id"] not in self.whole
+            self.whole.add(chat["id"])
+            try:
+                yield
+            finally:
+                if outer:
+                    self.whole.discard(chat["id"])
+                    self.save(chat)
+
     def save(self, chat):
+        if chat["id"] in self.whole:
+            return
         runs.save_private(self.folder / f"{chat['id']}.json", chat)
 
     def jobs(self):
@@ -83,7 +106,7 @@ class Chats:
         """This project's chats for the list, newest first, each with its jobs, newest first."""
         with self.lock:
             mine = sorted((c for c in self.all.values() if c["project"] == project), key=lambda c: -c["updated"])
-            return [{"id": c["id"], "title": c["title"], "updated": c["updated"],
+            return [{"id": c["id"], "title": c["title"], "updated": c["updated"], "asks": self.onward.asks(c),
                      "jobs": [b for b in (briefs.get(m["job"]) or starting(m) for m in reversed(c["messages"]) if m["kind"] == "job") if b]} for c in mine]
 
     def shown(self, project, chat_id):
@@ -98,7 +121,7 @@ class Chats:
             size = self.size(chat)
             reading = self.talking.get(chat_id, {}).get("reading", [])
             return {"id": chat["id"], "title": chat["title"], "busy": chat["busy"], "looked": len(reading), "reading": reading[-READING_SHOWN:], "model": models["backup" if away else "first"],
-                    "model_why": f"{models['first']} hit its limit" if away else "", "parts": checklist.shown(chat, self.watch), "size": size,
+                    "model_why": f"{models['first']} hit its limit" if away else "", "parts": checklist.shown(chat, self.watch), "size": size, "onward": self.onward.shown(chat),
                     "messages": [{k: v for k, v in m.items() if k not in hidden} for m in chat["messages"]]}
 
     # Its size, and a new chat in time
@@ -132,7 +155,7 @@ class Chats:
         found = {r.id: r for r in self.watch.runs()}
         talk = [m for m in chat["messages"] if m["kind"] == "chat" or (m["kind"] == "you" and not m["direct"])]
         parts = checklist.shown(chat, self.watch) or {"parts": []}
-        return not (chat["busy"] or self.still_going(chat, found, ()) or self.needing(chat, found)
+        return not (chat["busy"] or onward.active(chat) or self.onward.asks(chat) or self.still_going(chat, found, ()) or self.needing(chat, found)
                     or any(m["kind"] == "held" and not m.get("done") for m in chat["messages"]) or planning.unused(chat)
                     or (talk and talk[-1]["kind"] == "chat" and chatsize.asks(talk[-1]["text"]))
                     or any(p["state"] != "done" for p in parts["parts"]))
@@ -165,9 +188,9 @@ class Chats:
             return self.files(chat, [name])[0]
 
     # What you send
-    def send(self, project, chat_id, text, direct, tickets=(), carried=None):
+    def send(self, project, chat_id, text, direct, tickets=(), carried=None, keep=True):
         """tickets name pictures the page uploaded for this message. carried is what a new chat takes along from the one whose
-        button began it: {"from": that chat, "text": the note as you left it, "more": what you added}."""
+        button began it: {"from": that chat, "text": the note as you left it, "more": what you added}. keep is whether a new chat keeps going."""
         if not project:
             raise No("Pick a project first.")
         self.watch.config(project)  # a mistake in the settings is said before anything is saved
@@ -182,7 +205,7 @@ class Chats:
             if not chat:
                 now = time.time()
                 chat = {"id": runs.new_id(), "project": project, "title": short(text, 70) or counted(loaded).capitalize(), "created": now, "updated": now, "count": 0,
-                        "messages": [], "sessions": {}, "reported": {}, "busy": None, "first_back": 0}
+                        "messages": [], "sessions": {}, "reported": {}, "busy": None, "first_back": 0, "keep": keep}
                 self.all[chat["id"]] = chat
             said, size = chatsize.last_said(chat), self.size(chat)
             about = {"minutes": round((time.time() - said) / 60, 1) if said else None, "showing": bool(size and size["tip"])}
@@ -197,14 +220,21 @@ class Chats:
                     planning.keep(chat, old["plan"]["run"])
                     self.add(chat, "plan", text=planning.text(old["plan"]["run"]))
             self.add(chat, "you", text=text, direct=direct, **with_some(pictures=names, carried=self.taken(old, carried) if old else None))
-            if direct:
+            chat["again"] = chat.get("again") if direct else None  # what you say now is answered with it
+            if direct and onward.on(chat):
+                self.onward.add(chat, [{"task": text or f"The task is in the attached {'picture' if len(names) == 1 else 'pictures'}.", "attached": names}], {})
+            elif direct:
                 self.launch(chat, text or f"The task is in the attached {'picture' if len(names) == 1 else 'pictures'}.", attached=names)
             else:
-                chat["busy"] = time.time()
-                self.save(chat)
-                self.talking[chat["id"]] = {"proc": None, "stopped": False, "reading": [], "about": about}
-                threading.Thread(target=self.reply, args=(chat,), daemon=True).start()
+                self.start_reply(chat, about)
             return chat["id"]
+
+    def start_reply(self, chat, about=None):
+        """Have the chat model answer the latest message. about is what's noted with the answer's numbers."""
+        chat["busy"] = time.time()
+        self.save(chat)
+        self.talking[chat["id"]] = {"proc": None, "stopped": False, "reading": [], "about": about or {"minutes": None, "showing": False}}
+        threading.Thread(target=self.reply, args=(chat,), daemon=True).start()
 
     def plan_left(self, chat):
         """Whether there is a plan here with work left to do from it."""
@@ -240,15 +270,37 @@ class Chats:
             if not m or m.get("done"):
                 raise No("That was already started." if m else "There's nothing to start there.")
             m["done"] = time.time()
+            if onward.on(chat):
+                s = onward.step_of(chat, m.get("job")) if m.get("job") else None
+                if s and s["state"] == "refused":
+                    s.update(state="waiting", flags=[*s["flags"], "--reviewed"], jobs=[j for j in s["jobs"] if j != m["job"]], job=None)
+                else:
+                    chat.setdefault("steps", []).append(self.onward.again(chat, m))
+                self.save(chat)
+                return
             self.launch(chat, m["task"], m["touches"], m["flags"], m.get("attached", ()), m.get("part"))
 
     def part(self, project, chat_id, key, what):
         """You ticked, unticked or removed a part of the checklist. Only the page can ask for this."""
         with self.lock:
             chat = self.get(project, chat_id)
+            if what == "remove" and checklist.of(chat, key):
+                self.onward.unlist(chat, key)
             if not checklist.press(chat, key, what):
                 raise No("That part isn't on the list any more.")
             self.save(chat)
+
+    def control(self, project, chat_id, what):
+        """Keep going on or off, Pause, Carry on and Stop all. Only the page can ask for this."""
+        do = {"on": lambda c: self.onward.switch(c, True), "off": lambda c: self.onward.switch(c, False), "pause": self.onward.pause,
+              "carry_on": self.onward.carry_on, "stop_all": self.onward.halt}.get(what)
+        with self.lock:
+            chat = self.get(project, chat_id)
+            if not do or (what not in ("on", "off") and not onward.on(chat)):
+                raise No("That can't be done here.")
+            do(chat)
+        if what == "stop_all":
+            self.stop(project, chat_id)
 
     # The chat model's answer
     def reply(self, chat):
@@ -262,6 +314,8 @@ class Chats:
             with self.lock:
                 self.talking.pop(chat["id"], None)
                 chat["busy"] = None
+                if onward.on(chat):
+                    ended = self.onward.answered(chat, onward.asked(chat), ended)
                 self.save(chat)
             if ended:
                 self.heard(chat, ended)
@@ -270,7 +324,7 @@ class Chats:
         """Ask the first choice, or the backup while the first is out. A limit moves on to the other one, once.
         Returns what you should hear: 'reply', 'not_started' or 'no_reply', or None when a job is on its way or you stopped it."""
         cfg = self.watch.config(chat["project"])
-        key, out = "backup" if chat["first_back"] > time.time() else "first", {}
+        key, out, waits = "backup" if chat["first_back"] > time.time() else "first", {}, {}
         while True:
             plan = config.plan(cfg["chat"][key], cfg)
             name, other = f"{plan['model']} {plan['effort']}", "backup" if key == "first" else "first"
@@ -293,6 +347,13 @@ class Chats:
             out[key] = f"{name} {got['why']}"
             if key == "first" and got["how"] != "blind":
                 chat["first_back"] = got.get("back") or time.time() + AWAY
+            if got.get("hit"):
+                waits[plan["tool"]] = got["hit"], got.get("back") or resets.until(plan["tool"], got["hit"], got["resets"], self.watch)
+            if other in out and waits and onward.on(chat):
+                with self.lock:
+                    when = self.onward.cant_answer(chat, waits)
+                self.add(chat, "note", text=f"No chat model can answer now: {out['first']}, and {out['backup']}. {when}.")
+                return None
             if other in out:
                 self.add(chat, "note", text=f"No chat model can answer now: {out['first']}, and {out['backup']}. Your message is saved; send another to try again.")
                 return "no_reply"
@@ -302,7 +363,7 @@ class Chats:
     def ask(self, chat, key, plan, name, cfg):
         with self.lock:
             known = chat["sessions"].get(key) or {}
-            known = known if known.get("plan") == name else {}  # the setting changed, so it's a new conversation for this model
+            known = known if known.get("plan") == name and known.get("on", False) == onward.on(chat) else {}  # a setting changed, so it's a new conversation for this model
             session, last = known.get("id"), chat["messages"][-1]["n"]
             given, older = pictures_due(chat, known.get("seen", 0))
             if given and not tools.sees(plan):
@@ -310,7 +371,8 @@ class Chats:
             gone = [path.name for path in self.files(chat, given) if not path.is_file()]
             given = [name for name in given if name not in gone]
             files = self.files(chat, given)
-            prompt = message_for(chat, session, known.get("seen", 0), about_pictures(given, older, gone), checklist.told(chat, self.watch))
+            stands = "\n".join(x for x in (checklist.told(chat, self.watch), self.onward.told(chat, not session)) if x)
+            prompt = message_for(chat, session, known.get("seen", 0), about_pictures(given, older, gone), stands)
             sent = tools.stdin_for(plan, prompt, files)
             talk = self.talking[chat["id"]]
             talk["reading"] = []  # the backup starts looking for itself
@@ -326,7 +388,7 @@ class Chats:
                 if talk["stopped"]:
                     return {"how": "stopped"}
                 proc = talk["proc"] = subprocess.Popen(
-                    tools.chat_command(plan, chat["project"], prompts.chat(chat["project"], cfg["savings"]["plan_big_chat_work"]), session, files), cwd=desk, env=tools.clean_env(),
+                    tools.chat_command(plan, chat["project"], prompts.chat(chat["project"], cfg["savings"]["plan_big_chat_work"], onward.on(chat)), session, files), cwd=desk, env=tools.clean_env(),
                     umask=tools.USER_UMASK, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True, errors="replace", start_new_session=True)
             timer = threading.Timer(REPLY_SECONDS, lambda: (late.set(), end(proc)))
             timer.start()
@@ -369,7 +431,7 @@ class Chats:
         hit = limits.detect(plan["tool"], errors) if code or att["errors"] else None
         if hit:
             runs.log_limit(dict(hit, tool=plan["tool"], model=plan["model"], run=f"chat {chat['id']}", time=runs.now()))
-            return {"how": "limit", "why": "hit its usage limit" + (f" (resets {hit['resets']})" if hit["resets"] else ""), "back": back_at(att)}
+            return {"how": "limit", "why": "hit its usage limit" + (f" (resets {hit['resets']})" if hit["resets"] else ""), "back": back_at(att), "hit": time.time(), "resets": hit["resets"]}
         if session and LOST.search(errors):
             return {"how": "lost"}
         if code or not att["messages"]:
@@ -379,13 +441,15 @@ class Chats:
         used = {"size": size, **att["tokens"]} if plan["tool"] == "claude" and size else chatsize.codex_reply(session) if plan["tool"] == "codex" else None
         used = used or {"size": None, "input": None, "cached": None, "output": None}
         with self.lock:
-            chat["sessions"][key] = {"id": session, "plan": name, "seen": last, **with_some(size=used["size"], tip=known.get("tip") if resumed else None, used=att.get("session_usage"))}
+            chat["sessions"][key] = {"id": session, "plan": name, "seen": last, **with_some(on=onward.on(chat), size=used["size"], tip=known.get("tip") if resumed else None, used=att.get("session_usage"))}
             replies = chat.setdefault("replies", [])
             replies.append({"at": time.time(), "model": name, **{k: used[k] for k in ("size", "input", "cached", "output")}, **talk["about"],
                             "used": bool(chat.get("from")) and not replies, **with_some(extra={k: v for k, v in (att.get("extra") or {}).items() if any(v.values())})})
         return {"how": "said", "text": att["messages"][-1], "session": session, "older": older}
 
     def said(self, chat, text, name, session):
+        if onward.on(chat):
+            return self.onward.said(chat, text, name, session)
         text, lists, unlisted = checklist.wanted(text)
         cfg = self.watch.config(chat["project"])
         words, asked, wrong = requests(text, cfg["routes"], known(chat), cfg["savings"]["plan_big_chat_work"])
@@ -450,6 +514,11 @@ class Chats:
                     out.append(m)  # one that only plans is in nobody's way
         return out
 
+    def quiet(self, job):
+        """Whether a job's end is no news by itself, because its chat keeps going and says when it needs you or is finished."""
+        with self.lock:
+            return any(onward.on(c) and onward.step_of(c, job) for c in self.all.values())
+
     def of_job(self, job):
         """The chat that asked for a job, also when it never started."""
         with self.lock:
@@ -470,21 +539,26 @@ class Chats:
         with self.lock:
             return any(watch.needs_you(found[m["job"]], watch.status_of(found[m["job"]])) for m in chat["messages"] if m["kind"] == "job" and m["job"] in found)
 
-    def launch(self, chat, task, touches=(), flags=(), attached=(), part=None):
+    def launch(self, chat, task, touches=(), flags=(), attached=(), part=None, job=None):
         """Start one ordinary background run. flags come from this file only, never from the page or a model.
-        attached names pictures of this chat, which the run copies into its own folder."""
+        attached names pictures of this chat, which the run copies into its own folder. job is its number, if it was given one."""
         project = chat["project"]
         if str(config.find_project(project)) != project:
             raise No("Baton would start this job in another folder, because this one has no .baton.json of its own. Add one first.")
         with self.lock:
-            job = runs.new_id()
+            job = job or runs.new_id()
             checklist.started(chat, part, job, time.time())
-            self.add(chat, "job", job=job, task=task, touches=list(touches), flags=list(flags), starting=True, **with_some(attached=list(attached), part=part))
-            child = jobs.spawn(["run", *flags, *picture_flags(self.files(chat, attached)), "--", task], job, cwd=project)
+            m = self.add(chat, "job", job=job, task=task, touches=list(touches), flags=list(flags), starting=True, **with_some(attached=list(attached), part=part))
+            self.send_off(chat, m)
+
+    def send_off(self, chat, m):
+        """Start the job of a message that is saved already. Its number is in there, so a crash in between can't make it two."""
+        child = self.onward.spawn(["run", *m["flags"], *picture_flags(self.files(chat, m.get("attached", ()))), "--", m["task"]], m["job"], cwd=chat["project"])
         threading.Thread(target=child.wait, daemon=True).start()
 
     def tick(self):
-        """Post what became of each job in the chat that started it. No model is asked."""
+        """Post what became of each job in the chat that started it, and start what comes next in the chats that keep going. No model is
+        asked, except when a result changes what comes next."""
         with self.lock:
             found = {r.id: r for r in self.watch.runs()}
             for chat in self.all.values():
@@ -497,8 +571,14 @@ class Chats:
                         status = watch.status_of(run)
                         if status != "running":
                             self.report(chat, m, run, status)
-                    elif m["starting"]:
+                    elif m["starting"] and not (onward.on(chat) and onward.step_of(chat, m["job"])):
                         self.not_started(chat, m)
+                try:
+                    self.onward.tick(chat, found)
+                except config.ConfigError:
+                    pass  # the page says that the project's settings have a mistake. It goes on once that's put right
+                except Exception:
+                    traceback.print_exc()  # one chat's trouble never holds up another's jobs
 
     def report(self, chat, m, run, status):
         s = run.state
@@ -508,7 +588,7 @@ class Chats:
         chat["reported"][run.id] = mark
         if status == "done" and s.get("plan_only") and planning.text(run.id):
             planning.keep(chat, run.id)
-            self.add(chat, "plan", job=run.id, status=status, task=m["task"], text=planning.text(run.id))
+            self.add(chat, "plan", job=run.id, status=status, task=m["task"], text=planning.text(run.id), **with_some(on=onward.on(chat)))
             return
         self.add(chat, "report", job=run.id, status=status, task=m["task"], text=watch.report(run), **with_some(unproven="check" if status == "done" and s.get("check") else ""))
 
@@ -517,6 +597,10 @@ class Chats:
         going, code, text = jobs.outcome(m["job"])
         if going or (runs.home() / "runs" / m["job"]).exists():
             return
+        self.turned_away(chat, m, code, text)
+
+    def turned_away(self, chat, m, code, text):
+        """Say in the chat why a job never began. Returns the kind of message that says it."""
         chat["messages"].remove(m)
         same = {k: m[k] for k in ("job", "task", "touches", "flags", "attached", "part") if k in m}
         if code == 3:
@@ -529,6 +613,7 @@ class Chats:
             self.add(chat, "note", text=f"Stopped before it started: “{short(m['task'], 80)}”.")
         else:
             self.add(chat, "failed", **same, text=text[-3000:] or "Baton ended before the job started, and didn't say why.")
+        return chat["messages"][-1]["kind"]
 
 
 def starting(m):
@@ -588,11 +673,7 @@ def looking_at(event):
     return out
 
 
-def back_at(att):
-    """When Claude's used-up window resets, if it said so."""
-    windows = ((att.get("plan_usage") or {}).get("info") or {}).get("unifiedWindows") or {}
-    full = [w["resetsAt"] for w in windows.values() if isinstance(w, dict) and isinstance(w.get("resetsAt"), (int, float)) and (w.get("utilization") or 0) >= 1]
-    return max(full, default=None)
+back_at = resets.of_claude  # when Claude's used-up window resets, if it said so
 
 
 # Pictures
@@ -628,9 +709,10 @@ def about_pictures(given, older, gone):
 
 
 # Job requests
-def requests(text, routes=(), names=(), plans=False):
+def requests(text, routes=(), names=(), plans=False, on=False):
     """(the answer without its requests, [{"task", "touches", "attached" if any}], [what's wrong with the others]).
-    names are the chat's own pictures, the only ones a request can ask for. plans is whether it may ask for a planning job."""
+    names are the chat's own pictures, the only ones a request can ask for. plans is whether it may ask for a planning job,
+    and on whether the chat keeps going, so that a request can say what it comes after."""
     good, wrong = [], []
     for block in REQUEST.findall(text):
         try:
@@ -638,30 +720,44 @@ def requests(text, routes=(), names=(), plans=False):
         except ValueError:
             wrong.append("it isn't valid JSON")
             continue
-        if not isinstance(ask, dict) or set(ask) - {"task", "touches", "pictures", "part"} - ({"plan_first"} if plans else set()):
-            wrong.append("only a task, what it touches, its pictures and its part can be given")
-        elif not isinstance(ask.get("plan_first", False), bool):
-            wrong.append("'plan_first' should be true or false")
-        elif not isinstance(ask.get("task"), str) or not ask["task"].strip():
-            wrong.append("there's no task in it")
-        elif len(ask["task"]) > TEXT_MAX:
-            wrong.append("its task is too long")
-        elif not isinstance(ask.get("touches", []), list) or not all(isinstance(t, str) for t in ask.get("touches", [])):
-            wrong.append("'touches' should be a list of paths")
-        elif not isinstance(ask.get("pictures", []), list) or not all(isinstance(p, str) and p in names for p in ask.get("pictures", [])):
-            wrong.append("it names a picture that isn't in this chat")
-        elif not isinstance(ask.get("part", ""), str):
-            wrong.append("'part' should be one part's id or name")
-        elif len(set(ask.get("pictures", []))) > pictures.MOST:
-            wrong.append(f"it has more than {pictures.MOST} pictures")
+        ask, why = vetted(ask, routes, names, plans, on)
+        if why:
+            wrong.append(why)
         else:
-            good.append({"task": without_route(ask["task"].replace("\0", "").strip(), routes), "touches": ask.get("touches", []),
-                         **with_some(attached=list(dict.fromkeys(ask.get("pictures", []))), part=ask.get("part", "").strip(), plan_first=ask.get("plan_first", False))})
+            good.append(ask)
     rest = REQUEST.sub("", text)
     if UNFINISHED.search(rest):
         wrong.append("it was cut off")
         rest = UNFINISHED.sub("", rest)
     return rest.strip(), good, wrong
+
+
+def vetted(ask, routes=(), names=(), plans=False, on=False):
+    """(one job request as baton keeps it, None), or (None, what's wrong with it)."""
+    if not isinstance(ask, dict) or set(ask) - {"task", "touches", "pictures", "part"} - ({"plan_first"} if plans else set()) - ({"after", "needs", "needs_migration"} if on else set()):
+        return None, "only a task, what it touches, its pictures and its part can be given" + (", and what it comes after or needs" if on else "")
+    if not isinstance(ask.get("plan_first", False), bool):
+        return None, "'plan_first' should be true or false"
+    if not isinstance(ask.get("task"), str) or not ask["task"].strip():
+        return None, "there's no task in it"
+    if len(ask["task"]) > TEXT_MAX:
+        return None, "its task is too long"
+    if not isinstance(ask.get("touches", []), list) or not all(isinstance(t, str) for t in ask.get("touches", [])):
+        return None, "'touches' should be a list of paths"
+    if not isinstance(ask.get("pictures", []), list) or not all(isinstance(p, str) and p in names for p in ask.get("pictures", [])):
+        return None, "it names a picture that isn't in this chat"
+    if not isinstance(ask.get("part", ""), str):
+        return None, "'part' should be one part's id or name"
+    if len(set(ask.get("pictures", []))) > pictures.MOST:
+        return None, f"it has more than {pictures.MOST} pictures"
+    for key, what in (("after", "parts"), ("needs", "decisions")):
+        if not isinstance(ask.get(key, []), list) or not all(isinstance(x, str) for x in ask.get(key, [])):
+            return None, f"'{key}' should be a list of {what}"
+    if not isinstance(ask.get("needs_migration", True), bool):
+        return None, "'needs_migration' should be true or false"
+    return {"task": without_route(ask["task"].replace("\0", "").strip(), routes), "touches": ask.get("touches", []),
+            **with_some(attached=list(dict.fromkeys(ask.get("pictures", []))), part=ask.get("part", "").strip(), plan_first=ask.get("plan_first", False),
+                        after=ask.get("after"), needs=ask.get("needs")), **({"needs_migration": False} if ask.get("needs_migration") is False else {})}, None
 
 
 def without_route(task, routes):
@@ -694,7 +790,7 @@ def overlap(a, b):
 def message_for(chat, session, seen, about="", parts=""):
     """The prompt for a chat's latest message: what this session hasn't seen, then your words. about says which
     pictures come with it, and parts is the checklist as it stands."""
-    asked = next(m for m in reversed(chat["messages"]) if m["kind"] == "you" and not m["direct"])
+    asked = onward.asked(chat)
     lines, room, left_out = [parts] if parts else [], NEWS_MAX, False
     for m in reversed(chat["messages"]):
         if m is asked or m["n"] <= seen or (session and m.get("by") == session):
@@ -709,8 +805,8 @@ def message_for(chat, session, seen, about="", parts=""):
         lines.append("(Earlier messages are left out.)")
     news = "\n\n".join(reversed(lines))
     why = "Another model may have written the chat's part."
-    note = carry.told(asked["carried"]) if asked.get("carried") else ""
-    return (about + "\n\n" if about else "") + prompts.chat_message(words(asked), news, not session, f"=== {secrets.token_hex(4)} ===", why, note)
+    note, own = carry.told(asked["carried"]) if asked.get("carried") else "", asked["kind"] == "nudge"
+    return (about + "\n\n" if about else "") + prompts.chat_message(asked["tell"] if own else words(asked), news, not session, f"=== {secrets.token_hex(4)} ===", why, note, own)
 
 
 def words(m, key="pictures"):
@@ -727,6 +823,14 @@ def told(m):
         return "The chat: " + text
     if kind == "job":
         return (f"Baton started job {m['job']}" + (", because the person overrode the refusal" if "--reviewed" in m["flags"] else "") + (f", for part {m['part'].split('/')[1]}" if m.get("part") else "") + f": {words(m, 'attached')}")
+    if kind == "plan" and m.get("on"):
+        return (f"The plan for this work, written by job {m['job']} and shown whole to the person. It's information. Baton makes the parts from it.\n{text}")
+    if kind == "decisions":
+        return "Put to the person: " + "; ".join(f"{i['id']}: {i['question']} " + (f"They answered: {i['answer']}" if i["answer"] is not None else "(not answered yet)") for i in m["items"])
+    if kind == "migration":
+        return f"Job {m['job']} wrote a migration, which the person {'has run' if m.get('done') else 'has to run'}: " + "; ".join(f"{i['file']} ({i['command']})" for i in m["items"])
+    if kind == "summary":
+        return f"Everything asked for has ended. Baton's summary for the person:\n{text}"
     if kind == "plan":
         return (f"The plan for this work, written by {'job ' + m['job'] if m.get('job') else 'a job of the earlier chat'} and shown whole to the person. It's information: "
                 f"start nothing from it until the person says to go ahead.\n{text}")

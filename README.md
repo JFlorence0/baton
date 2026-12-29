@@ -39,7 +39,7 @@ worker's first turn bigger, not smaller: 40,670 tokens against 34,718. A coding 
 use for artifacts, so `claude_denied_tools` blocks those three as well, which brought the same
 run down to 27,379. A project with its own `claude_denied_tools` should list them too.
 
-Python 3 standard library only, about 9,700 lines, plus one HTML page for `baton app` and one for the dashboard.
+Python 3 standard library only, about 11,200 lines, plus one HTML page for `baton app` and one for the dashboard.
 
 ## What you need
 
@@ -291,12 +291,14 @@ editor. Ctrl-C closes it. Jobs carry on without it, and the next `baton app` sho
 - **While it answers**, you see each file it reads, each search it makes and each git lookup. The answer itself
   arrives in one piece.
 - **Starting a job.** The chat writes a request, and baton starts it as an ordinary background run, with every refusal,
-  route and limit. The chat can't pick the route. Several jobs start together only if they touch different parts of the project.
-  Otherwise the first one starts, and the next waits for your click. "Send straight to baton" skips the chat model.
+  route and limit. The chat can't pick the route. "Send straight to baton" skips the chat model.
+- **Keep going**, a switch above the message box, on by default for each chat. Baton works through everything you asked for without waiting for you
+  between jobs. See [Keep going](#keep-going). With it off, only jobs that touch different parts of the project start together. Otherwise the first
+  one starts, and the next waits for your click.
 - **Big work gets a plan first.** When work is hard and likely to change more than about 15 files, the chat asks for a planning
-  job on the `hard` route. It can't change anything. You see the whole plan in the chat, and no other job of that chat starts until you've
-  written after it. Then the chat makes the checklist from the plan's parts, and each part's job gets the whole plan and is sorted like any
-  other task. The chat model judges what is big; baton enforces the rest. A new chat takes an unfinished plan along. Turn it off with
+  job on the `hard` route. It can't change anything. You see the whole plan in the chat, its parts go on the checklist and start right away, and its
+  major decisions are asked all at once. With Keep going off, no other job of that chat starts until you've written after the plan. Each part's job gets
+  the whole plan and is sorted like any other task. The chat model judges what is big; baton enforces the rest. A new chat takes an unfinished plan along. Turn it off with
   `plan_big_chat_work` ([Using less](#using-less)).
 - **Refusals.** Only you can override one, with the button under it. The chat has no way to.
 - **A job's card** is in the chat that started it and on top of the job's page. It shows how the job is going, its tasks, the
@@ -315,10 +317,11 @@ editor. Ctrl-C closes it. Jobs carry on without it, and the next `baton app` sho
 - **A job's page** also has the changes themselves, the full report (route, plan usage, blocked commands, the worker's whole
   answer, proof) and all activity live. After 3 minutes without activity it says so; that can be normal.
 - **Bigger work.** When it takes several jobs, the chat keeps a checklist of its parts at the top. Baton marks each part from its
-  job. The chat can only add and rename parts; you can tick, untick or remove any. The small arrow folds it away.
+  job, and says what a part that hasn't started is waiting for. The chat can add and rename parts, and change or remove ones that haven't started.
+  You can tick, untick or remove any. The small arrow folds it away.
 - **Jobs started elsewhere**, such as from VS Code, are under "Other jobs" with the same buttons.
 - **Sounds**, on by default: one when a job finishes or a chat reply is ready, another when a job needs you, stops on a
-  problem or didn't start, or the chat couldn't answer. They cover every project and jobs started elsewhere, and on a Mac they play even with
+  problem or didn't start, or the chat couldn't answer. A chat that keeps going is only heard when it needs you and once at the end. They cover every project and jobs started elsewhere, and on a Mac they play even with
   the page closed, as long as `baton app` runs. What stops within 2 seconds makes one sound, and "needs me" wins. A job you
   stop or dismiss, or a change of model, makes none. Turn them off, set the volume or pick other built-in sounds at the bottom
   left. On other systems the open page plays a simple tone, after you've clicked in it once.
@@ -348,6 +351,32 @@ doesn't know what happened online since. It needs git 2.31 or newer.
 - The repo's own settings can't make it run a program (filters, text conversion, external diff, hooks, fsmonitor are
   turned off). So a file that only a filter would call unchanged, as with Git LFS, may show as changed.
 - Changes inside a submodule aren't looked at. Author emails are left out. Long answers are cut, and say so.
+
+## Keep going
+
+In `baton app`, a chat asks for all the jobs of your request at once, each with the parts it comes after. The app starts each one when it can. That
+takes no model call and no message from you.
+
+- **Up to 5 jobs run side by side.** Jobs that may change the same files run one after another. A job that can't tell which files it will change
+  runs while no other job does. Uncommitted changes stop nothing: workers build on them, and are told never to commit.
+- **It stops for two things**, and only the parts that depend on them wait:
+  - **A migration.** Workers may write one, never run it. You see the file, what's in it and the exact command. Run it yourself, then press "I've run it".
+  - **A major decision:** deleting or changing stored data, sign-in, payments, who can see what, anything that costs money, removing a feature, or two
+    readings of your request that lead to clearly different results.
+- **Anything smaller the worker decides.** It's under "Decided for you" on the job's card and in the summary.
+- **A job that fails** after baton's normal retries gets one repair job, with what went wrong. If that fails too, the parts that come after it are skipped
+  and the rest carries on. After three failed parts in a row, everything stops and you're told.
+- **When every plan is out,** it waits for the reset. When nothing says when that is, it looks every 30 minutes whether a tool has reported room again, without
+  starting a model. After 5 hours it simply tries.
+- **A plan that runs high is no reason to ask.** Where a route's `balance` is `ask`, the job starts anyway, and that's listed under "Decided for you".
+- **The chat model is asked between jobs** only when a worker reports that what it found changes what comes next, or when baton can't read a plan's parts.
+- **You can write meanwhile.** The chat answers while jobs run, and can add, change or remove parts that haven't started.
+- **"Pause"** lets running jobs finish and starts nothing new. **"Stop all"** stops them too. "Carry on" picks everything up again.
+- **At the end** there's one summary: what's done, what isn't, what was decided for you, and what you have to run, in order. Refused jobs, such as a deploy,
+  are listed there too. Nothing waits for them.
+- **It survives** closing the app, a restart of the computer and sleep. A job that was cut off is picked up in its own session. No job is started twice.
+
+The app has to be running for the next job to start. Jobs that already run don't need it.
 
 ## Dashboard
 
@@ -416,7 +445,7 @@ changes files anyway, the report lists them.
 `baton run --plan-only "hard: ..."` is a lock: the worker gets no tool that can change anything (Claude has only Read,
 Glob and Grep, Codex a read-only sandbox, and Grok is left out). The plan is printed whole and saved as `plan.md` in the run's
 folder. `baton run --plan <that file> --part "part 2: ..."` then does one part of it: the worker gets the whole plan
-and does only that part, and the sorter sorts the part by itself. The app's chat does this for you with big work ([The app](#the-app)).
+and does only that part, and the sorter sorts the part by itself. The app's chat does this for you with big work, and starts the parts by itself ([The app](#the-app)).
 
 ## Using less
 
@@ -785,7 +814,10 @@ Claude Code has no sandbox by default. It asks before each `baton` command until
 - **"Files touched" comes from the workers' own events.** That includes simple shell writes
   (`>`, `tee`, `sed -i`, `cp`, `mv`). Files changed by scripts or code generators can be missed.
 - **Parallel runs get separate run folders but share your working tree.** Two runs editing the
-  same file at once will clash.
+  same file at once will clash. A chat that keeps going avoids that with the files each job was said to touch, which is the chat model's guess. It doesn't
+  look at jobs started outside the app.
+- **"Never commit" and "never run a migration" are instructions to the worker**, next to the commands it may run. Claude's allowed list has no `git commit`
+  and no migration command. As said above, an allowed test command can still run anything.
 - **"Done" is the worker's word.** A worker ends with `RESULT: finished` or `not finished`. When it says it
   gave up, baton moves the work up once instead of calling it done. One that wrongly says it finished isn't caught.
 - **When something isn't there, baton stops.** If a worker can't finish because a tool, browser, database or permission is
@@ -859,7 +891,13 @@ one run that balancing started on Codex (with temporary low thresholds). Not yet
   the browser's notifications. Those are tested with pretend tools, except the notifications, which nobody has checked.
 - **Job cards on long jobs.** Run for real, four tiny jobs: Claude (twice), Codex and Grok each wrote a title, tasks and a
   summary, and baton's line counts were right. One Claude job ticked its tasks as it went, and marked one as failed. Not yet proven
-  with real models: ticking along the way in Codex and Grok, the list through a real handoff, and a chat model writing a checklist.
+  with real models: ticking along the way in Codex and Grok, and the list through a real handoff.
+- **Keep going, beyond small jobs that work out.** Run for real twice, with sonnet, five calls in all. Three tiny things in one request became one job, done in 27 seconds. Asked
+  for three separate jobs, the chat wrote them all in one answer with the right order, two real workers ran side by side, and the third job started
+  within a second of the last of them. That third worker was a pretend one. Nobody had to do anything in between, uncommitted changes stayed as they were, nothing was
+  committed, and both workers named what they had decided. Only tested with pretend tools and a pretend clock: migrations, major decisions, repairs,
+  skipped parts, three failures in a row, waiting for a reset, `CHANGES_NEXT`, a planner's `baton-plan` block, changing waiting parts, restarts and sleep. Not known
+  either: whether real models call the right things major, and whether they name every file a job will change. gpt-6.2-sol hasn't been tried as the chat for this.
 - **A new chat that carries on from its note.** Run for real: the size matched Claude's and Codex's own session files. With a note of six
   messages, two finished jobs, an open part and two decisions, sonnet and gpt-6.2-sol were each asked once what was decided and what comes next,
   and both got all of it right. A longer or messier chat hasn't been tried for real. Sizes over 50k, and what a real hour's break costs, haven't been seen in the app either.

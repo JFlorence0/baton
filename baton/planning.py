@@ -4,10 +4,17 @@ The chat model judges what is big, and asks for a planning job. Everything after
 model: the plan is shown to you whole, no other job of the chat starts until it's ready and you've written since, and
 each part of a checklist made from it gets it. chat["plan"] is the latest one: {"run": the job that wrote it,
 "list": the number of the checklist made from it, or None as long as there's none}.
+
+A chat that keeps going doesn't wait for you in between: its plan ends with the parts once more, in a form baton can read,
+and baton makes the checklist from that and starts them (see onward.py).
 """
+import json
+import re
+
 from . import runs, watch
 
 FLAG = "--plan-only"
+BLOCK = re.compile(r"^[ \t]*```[ \t]*baton-plan[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.M | re.S)
 
 
 def is_planning(m):
@@ -79,3 +86,20 @@ def text(run_id):
         return path(run_id).read_text().strip()
     except OSError:
         return ""
+
+
+def for_baton(run):
+    """The parts a finished plan gives baton to start: {'title', 'decisions', 'parts'}, or None when it gave none it can read.
+    What is in each part is looked at where requests are."""
+    atts = run.state["attempts"]
+    found = BLOCK.findall(atts[-1]["messages"][-1]) if atts and atts[-1].get("messages") else []
+    try:
+        plan = json.loads(found[-1], strict=False) if found else None
+    except ValueError:
+        return None
+    if not isinstance(plan, dict) or not isinstance(plan.get("title", ""), str) or not isinstance(plan.get("decisions") or [], list):
+        return None
+    parts = plan.get("parts")
+    if not isinstance(parts, list) or not parts or not all(isinstance(p, dict) and isinstance(p.get("name"), str) and p["name"].strip() for p in parts):
+        return None
+    return {"title": plan.get("title", ""), "decisions": plan.get("decisions") or [], "parts": parts}

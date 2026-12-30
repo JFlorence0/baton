@@ -11,11 +11,15 @@ PROJECT_FILE = ".baton.json"
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}  # the same for Claude and Codex
 GROK_EFFORTS = EFFORTS - {"max"}
 MODEL_CHARS = re.compile(r"[a-z0-9][a-z0-9.\-]*", re.I)
+OLLAMA_PART = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+OLLAMA_MODEL = re.compile(rf"(?!.*\.\.)(?:{OLLAMA_PART}/)?{OLLAMA_PART}(?::{OLLAMA_PART})?")
 BALANCE = ("yes", "no", "ask")  # a route's 'balance' setting; a route without one is 'no'
-BALANCE_NUMBERS = ("five_hour_high", "weekly_ahead_of_pace", "weekly_ignore_first_hours", "more_room",
+DEFAULT_MAX_GAP = 20
+BALANCE_NUMBERS = ("max_gap", "five_hour_high", "weekly_ahead_of_pace", "weekly_ignore_first_hours", "more_room",
                    "ignore_five_hour_reset_within_minutes", "claude_check_after_minutes")
 SAVINGS = ("claude_core_tools", "read_parts", "unsure_hard_lower", "plan_big_chat_work")  # each true or false
 CHAT_SIZES = ("tip_from", "warn_over", "firm_over")  # tokens, each no more than the next
+REVIEW = ("on", "codex", "claude", "on_for", "off_for")
 
 
 class ConfigError(Exception):
@@ -50,7 +54,11 @@ def load(project):
         savings = own.pop("savings", {})
         if not isinstance(savings, dict):
             raise ConfigError(f"{own_file}: 'savings' should be an object, like {{\"read_parts\": false}}")
+        review = own.pop("review", {})
+        if not isinstance(review, dict):
+            raise ConfigError(f"{own_file}: 'review' should be an object, like {{\"on\": false}}")
         cfg.update(own)
+        cfg["review"] = dict(cfg.get("review") or {}, **review)
         cfg["savings"] = dict(cfg.get("savings") or {}, **savings)
         cfg["balance"] = dict(cfg.get("balance") or {}, **balance)
         cfg["chat_size"] = dict(cfg.get("chat_size") or {}, **chat_size)
@@ -69,6 +77,13 @@ def plan(text, cfg):
     if len(parts) != 2:
         raise ConfigError(f"'{text}' should be a model and an effort, like 'sonnet medium', or 'stop'")
     model, effort = parts
+    if model.startswith("ollama:"):
+        model = model.removeprefix("ollama:")
+        if not text.isascii() or not text.isprintable() or len(model) > 128 or not OLLAMA_MODEL.fullmatch(model):
+            raise ConfigError("Use an installed Ollama model like 'ollama:qwen3.8:27b default'")
+        if effort != "default":
+            raise ConfigError("Ollama effort must be 'default'")
+        return {"tool": "ollama", "model": model, "effort": effort}
     if model in cfg["claude_models"] or (MODEL_CHARS.fullmatch(model) and model.startswith("claude-")):
         tool = "claude"
     elif MODEL_CHARS.fullmatch(model) and model.startswith("gpt-"):
@@ -79,7 +94,7 @@ def plan(text, cfg):
         guess = difflib.get_close_matches(model, known_models(cfg), n=1, cutoff=0.6)
         hint = f"; did you mean '{guess[0]}'?" if guess else ""
         raise ConfigError(f"'{model}' isn't a model name. Use {', '.join(cfg['claude_models'])}, "
-                          f"or a full claude-, gpt- or grok- name{hint}")
+                          f"or a full claude-, gpt-, grok- or ollama: name{hint}")
     efforts = GROK_EFFORTS if tool == "grok" else EFFORTS
     if effort not in efforts:
         raise ConfigError(f"'{text}': effort must be one of {', '.join(sorted(efforts))}")
@@ -93,7 +108,7 @@ def known_models(cfg):
     for r in routes.values():
         if isinstance(r, dict):
             named += [r.get(k) for k in ("first", "backup", "third", "escalate")]
-    full = {t.split()[0] for t in named if isinstance(t, str) and t.split() and t.startswith(("gpt-", "claude-", "grok-"))}
+    full = {t.split()[0] for t in named if isinstance(t, str) and t.split() and t.startswith(("gpt-", "claude-", "grok-", "ollama:"))}
     return list(cfg["claude_models"]) + sorted(full)
 
 
@@ -151,6 +166,8 @@ def validate(cfg):
                     raise ConfigError("can't be 'stop'")
                 if p["tool"] == "grok":
                     raise ConfigError(f"Grok can't be the {who}. Use a Claude or Codex model")
+                if p["tool"] == "ollama" and who != "chat":
+                    raise ConfigError(f"Ollama can't be the {who}. Use a Claude or Codex model")
             except ConfigError as e:
                 raise ConfigError(f"{who} {key}: {e}")
     if not isinstance(cfg.get("refuse"), list):
@@ -171,6 +188,7 @@ def validate(cfg):
     validate_balance(cfg.get("balance"), cfg)
     validate_chat_size(cfg.get("chat_size"))
     validate_savings(cfg.get("savings"))
+    validate_review(cfg.get("review"), cfg)
     orange, red = cfg.get("dashboard_orange_from"), cfg.get("dashboard_red_from")
     for key, n in (("dashboard_orange_from", orange), ("dashboard_red_from", red)):
         if isinstance(n, bool) or not isinstance(n, (int, float)) or not 0 <= n <= 100:
@@ -189,9 +207,10 @@ def validate_balance(b, cfg):
         raise ConfigError("'balance' should be an object")
     if not isinstance(b.get("on"), bool):
         raise ConfigError("balance 'on' should be true or false")
+    b.setdefault("max_gap", DEFAULT_MAX_GAP)
     for key in BALANCE_NUMBERS:
         n = b.get(key)
-        if isinstance(n, bool) or not isinstance(n, (int, float)) or n < 0:
+        if isinstance(n, bool) or not isinstance(n, (int, float)) or not 0 <= n < float("inf"):
             raise ConfigError(f"balance '{key}' should be a number, 0 or more")
     try:
         check = plan(b.get("claude_check"), cfg) if isinstance(b.get("claude_check"), str) else None
@@ -222,6 +241,29 @@ def validate_savings(s):
     for key in SAVINGS:
         if not isinstance(s.get(key), bool):
             raise ConfigError(f"savings '{key}' should be true or false")
+
+
+def validate_review(r, cfg):
+    if not isinstance(r, dict):
+        raise ConfigError("'review' should be an object")
+    for key in r:
+        if key not in REVIEW:
+            raise ConfigError(f"review '{key}' isn't a setting. Use {', '.join(REVIEW)}")
+    if not isinstance(r.get("on"), bool):
+        raise ConfigError("review 'on' should be true or false")
+    for company, like in (("codex", "gpt-6.2-sol medium"), ("claude", "sonnet medium")):
+        try:
+            p = plan(r.get(company), cfg) if isinstance(r.get(company), str) else None
+        except ConfigError as e:
+            raise ConfigError(f"review {company}: {e}")
+        if not p or p["tool"] != company or p["effort"] not in ("low", "medium"):
+            raise ConfigError(f"review '{company}' should be a {company.title()} model with effort low or medium, like '{like}'")
+    for key in ("on_for", "off_for"):
+        if not (isinstance(r.get(key), list) and all(isinstance(x, str) for x in r[key])):
+            raise ConfigError(f"review '{key}' should be a list of route names")
+    both = sorted(set(r["on_for"]) & set(r["off_for"]))
+    if both:
+        raise ConfigError(f"review: '{both[0]}' is in both 'on_for' and 'off_for'")
 
 
 def validate_areas(areas):

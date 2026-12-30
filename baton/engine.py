@@ -19,12 +19,17 @@ After each attempt:
                      the route's next choice that can see them takes over; stop if there is none
   checks_failed   -> retry in the same session; after failed_checks_before_escalate failures (2),
                      move up to the route's 'escalate' plan if it has one, otherwise stop.
+
+A job that would be called done may first be reviewed (review.py). What that finds goes back to the same worker once,
+in the same session: the fix turn. In it there is no retry, no stronger model and no handover. Failed tests end the job
+as checks_failed or not_finished. A limit or an error ends it as done, with the findings open, unless files were
+edited: then it stops, and `baton continue` carries the turn on.
 """
 import os
 import re
 import time
 
-from . import changes, config, jobs, prompts, runs, testruns, tools, workers
+from . import changes, config, footprint, jobs, prompts, review, reviewed, runs, testruns, tools, workers
 from .config import describe
 
 WAITS = 3  # how many times one run waits when Grok says it's asked too often
@@ -38,10 +43,11 @@ def start(cfg, project, choice, plan_text="", balanced=None, loaded=(), plan_onl
     want = {"pictures": [name for name, _ in loaded], "plan_only": plan_only}
     key = startable(cfg, choice["route"], want)
     if balanced and balanced["start"] == "backup" and key == "first":
-        why = blind(config.plan(cfg["routes"][choice["route"]]["backup"], cfg), want)
+        why = unfit(config.plan(cfg["routes"][choice["route"]]["backup"], cfg), want)
         if why:
             print(f"baton: staying on the first choice after all: {why}.")
             balanced = dict(balanced, start="first", shifted=False, line=f"{balanced['line']}. Stayed on the first choice after all: {why}")
+            balanced.pop("gap_tool", None)
         else:
             key = "backup"  # balancing: decided once, here, and never again while the run lasts
     for other in runs.active_in(project):
@@ -50,6 +56,8 @@ def start(cfg, project, choice, plan_text="", balanced=None, loaded=(), plan_onl
     run.state["current"] = key
     run.state["areas"] = choice.get("areas", [])  # kept with the run, so a backup gets the same map
     run.state["savings"] = dict(cfg["savings"])  # which were on when it started
+    if "sensitive" in choice:
+        run.state["sensitive"] = choice["sensitive"]  # which is reviewed, whatever its route
     if choice.get("unsure"):
         run.state["unsure"] = choice["unsure"]  # what the sorter hesitated between, and what kept it on the stronger one
     if plan_only:
@@ -69,7 +77,6 @@ def start(cfg, project, choice, plan_text="", balanced=None, loaded=(), plan_onl
         run.add_pictures(loaded)
         for other in ("first", "backup", "third")[:("first", "backup", "third").index(key)]:
             left_out(run, blind(config.plan(route[other], cfg), run.state))
-    changes.begin(run)
     return drive(run, cfg, prompts.worker(run, config.plan(route[key], cfg), cfg), resume=False)
 
 
@@ -158,6 +165,12 @@ def resume(cfg, run, answer=None, switch=False, loaded=(), stronger=False, on=No
         return 2
     if s["attempts"] and jobs.stop_worker(s["attempts"][-1]):
         print("baton: its last worker was still running without baton, so it was stopped first.")
+        footprint.cut_off(run, s["attempts"][-1])
+        footprint.end(run)
+    if jobs.stop_reviewer(s):
+        print("baton: its reviewer was still running without baton, so it was stopped first.")
+    fixing = review.fixing(s)  # whoever carries the run on is told again what there is to fix
+    again = "\n\n" + prompts.review_fix(fixing["findings"]) if fixing else ""
     were_out = s["out"]
     s["out"] = []  # plans may have reset since it stopped; a new limit will show up again if not
     s["failed_checks"].pop(s["current"], None)
@@ -167,8 +180,8 @@ def resume(cfg, run, answer=None, switch=False, loaded=(), stronger=False, on=No
     on = on if on in route and on != s["current"] and config.plan(route[on], cfg) and not unfit(config.plan(route[on], cfg), s) else None
     if switch or stronger or on:
         other = "escalate" if stronger else on or switch_to(cfg, route, s["current"], were_out, s)
-        before = plan_for(cfg, s["route"], s["current"]) if s["current"] in ("escalate", *route) else s["attempts"][-1]
-        target = config.plan(route[other], cfg)
+        before = current_plan(cfg, s) if s["current"] in ("escalate", *route) else s["attempts"][-1]
+        target = plan_for(cfg, s["route"], other, s.get("balance"))
         if target is None:
             print(f"baton: the {s['route']} route never switches models (its backup is 'stop').")
             return 2
@@ -179,8 +192,8 @@ def resume(cfg, run, answer=None, switch=False, loaded=(), stronger=False, on=No
         print(f"baton: handing run {run.id} from {describe(before)} to {describe(target)}{named[other] if 'third' in route or stronger else ''}.")
         s["current"] = other
         why = "every plan it could use ran out, and this one is back" if on else f"it stopped before finishing ({stopped}) and the user asked baton to switch"
-        return drive(run, cfg, prompts.takeover(run, target, cfg, describe(before), why), resume=False)
-    now = plan_for(cfg, s["route"], s["current"])
+        return drive(run, cfg, prompts.takeover(run, target, cfg, describe(before), why) + again, resume=False)
+    now = current_plan(cfg, s)
     if now and f"{now['tool']} {now['model']}" in s.get("blind", []):  # its session never saw the pictures, so don't carry on in it
         to = sighted(cfg, s, s["current"]) if config.plan(route["backup"], cfg) else None
         if to:
@@ -188,19 +201,19 @@ def resume(cfg, run, answer=None, switch=False, loaded=(), stronger=False, on=No
         else:
             s["blind"] = []  # nobody else can take it: another try, from the start
         s["sessions"].pop(s["current"], None)
-        target = plan_for(cfg, s["route"], s["current"])
+        target = current_plan(cfg, s)
         print(f"baton: continuing run {run.id} from the start with {describe(target)}, because {now['model']} couldn't see its pictures.")
-        return drive(run, cfg, prompts.takeover(run, target, cfg, describe(now), "it couldn't see the pictures, so don't rely on anything it said about them"), resume=False)
+        return drive(run, cfg, prompts.takeover(run, target, cfg, describe(now), "it couldn't see the pictures, so don't rely on anything it said about them") + again, resume=False)
     if answer:
         s.setdefault("answers", []).append({"asked": last_message(s) or s.get("decision") or "", "answer": answer, "at": time.time()})
-        return drive(run, cfg, prompts.answer(answer), resume=True)
+        return drive(run, cfg, prompts.answer(answer) + again, resume=True)
     if stopped == "needs_decision":
         print(f"baton: run {run.id} is waiting for your decision:\n{last_message(s) or s['decision']}")
         print(f'Answer with: baton continue {run.id} "your answer"')
         return 10
-    print(f"baton: continuing run {run.id} ({stopped}) with {describe(plan_for(cfg, s['route'], s['current']))}.")
+    print(f"baton: continuing run {run.id} ({stopped}) with {describe(current_plan(cfg, s))}.")
     why = f"this was missing: {'; '.join(lacked)}. The person wants you to carry on, so first check whether it's there now" if lacked else f"it stopped: {stopped}"
-    return drive(run, cfg, prompts.carry_on(why), resume=True)
+    return drive(run, cfg, prompts.carry_on(why) + again, resume=True)
 
 
 def stronger_plan(cfg, s):
@@ -208,7 +221,9 @@ def stronger_plan(cfg, s):
     route = cfg["routes"].get(s["route"], {})
     if "escalate" not in route or s["current"] == "escalate":
         return None
-    up = config.plan(route["escalate"], cfg)
+    up = plan_for(cfg, s["route"], "escalate", s.get("balance"))
+    if not up:
+        return None
     last = s["attempts"][-1] if s["attempts"] else {}
     same = (up["model"], up["effort"]) == (last.get("model"), last.get("effort"))
     return None if same or up["tool"] in s["out"] or unfit(up, s) else up
@@ -218,6 +233,8 @@ def switch_to(cfg, route, current, were_out, s=None):
     """The choice `--switch` hands to: the next one after this, in the order first, backup, third, first.
     It skips a choice that can't run here or was out when the run stopped, unless they all are."""
     order = [key for key in ("first", "backup", "third") if key in route]
+    if current == "escalate" and ((s or {}).get("balance") or {}).get("gap_tool"):
+        current = s["balance"]["start"]
     if len(order) == 2:  # two choices: always the other one
         return "first" if current == "backup" else "backup"
     at = order.index(current) if current in order else 0  # moved up: like the first choice, so the backup is next
@@ -229,7 +246,11 @@ def switch_to(cfg, route, current, were_out, s=None):
     return after[0]
 
 
-def plan_for(cfg, name, key):
+def current_plan(cfg, s):
+    return plan_for(cfg, s["route"], s["current"], s.get("balance"))
+
+
+def plan_for(cfg, name, key, balanced=None):
     """The plan behind 'first', 'backup' or 'escalate'. A route with no 'escalate' of its own borrows the
     first choice of a stronger route (the default route if it's stronger, else the next one up in cost).
     None when there is nothing to move up to, or when the route never switches models."""
@@ -237,17 +258,25 @@ def plan_for(cfg, name, key):
     if key == "third" and key not in route:
         raise config.ConfigError(f"this run was on the {name} route's third choice, which the config no longer has. "
                                  "Put 'third' back, or hand the run on with `baton continue --switch`.")
-    if key != "escalate" or "escalate" in route:
+    if key != "escalate":
         return config.plan(route[key], cfg)
+    # A gap decision belongs to the run, including retries and continuations. If the configured
+    # upgrade is on the fuller plan, look for the chosen tool on a stronger route instead.
+    preferred = (balanced or {}).get("gap_tool")
+    own = config.plan(route[balanced["start"] if preferred else "first"], cfg)
+    if "escalate" in route:
+        up = config.plan(route["escalate"], cfg)
+        if not preferred or (up["tool"] == preferred and up != own):
+            return up
     if config.plan(route["backup"], cfg) is None:
         return None
-    own = config.plan(route["first"], cfg)
     stronger = sorted((r for r in cfg["routes"].values() if r["cost"] > route["cost"]),
                       key=lambda r: (r is not cfg["routes"][cfg["default_route"]], r["cost"]))
     for r in stronger:
-        up = config.plan(r["first"], cfg)
-        if up != own:
-            return up
+        for choice in (("first", "backup") if preferred else ("first",)):
+            up = config.plan(r[choice], cfg)
+            if up and up != own and (not preferred or up["tool"] == preferred):
+                return up
     return None
 
 
@@ -257,7 +286,9 @@ def next_choice(cfg, s, key, limit):
     limit is False when Grok was only asked too often, which isn't a used-up plan."""
     route = cfg["routes"][s["route"]]
     first, backup, third = (config.plan(route.get(k), cfg) for k in ("first", "backup", "third"))
-    plan = plan_for(cfg, s["route"], key)
+    plan = plan_for(cfg, s["route"], key, s.get("balance"))
+    if key == "escalate" and (s.get("balance") or {}).get("gap_tool"):
+        key = s["balance"]["start"]  # an upgrade on the backup's plan can hand back to first, too
     closed = set(s["out"]) | set(s.get("too_busy", []))
     hit = f"{describe(plan)} hit its usage limit" if limit else \
         (f"{describe(plan)} still says too many requests after {WAITS} waits. That isn't your plan running out, and it usually passes. "
@@ -271,7 +302,7 @@ def next_choice(cfg, s, key, limit):
             return "third", None
         return None, (status if limit else "error", message)
 
-    if third and key in ("backup", "third"):  # it got here by --switch, so an earlier choice may still have room
+    if third and key in ("backup", "third"):  # an earlier choice may still have room
         left = [k for k, p in (("first", first), ("backup", backup)) if k != key and not gone(p)]
         if left:
             return left[0], None
@@ -287,7 +318,7 @@ def next_choice(cfg, s, key, limit):
         return stop("limit_stopped", f"{hit}, and the first choice can't run here ({first_missing}). "
                                      f"{reset_times(s)} `baton continue` resumes it.")
     if key == "backup" and (s.get("balance") or {}).get("shifted") and first["tool"] not in closed:
-        return "first", None  # balancing started it on the backup; the first choice was running high, not out
+        return "first", None  # balancing skipped the first choice, which may still have room
     if key == "backup" or (backup and backup["tool"] in closed):
         return stop("out_of_plans", all_out(s, hit, limit, everything, bool(third)))
     if backup is None:
@@ -322,8 +353,17 @@ def all_out(s, hit, limit, everything, three):
 
 def drive(run, cfg, prompt, resume):
     """One Grok worker runs at a time, so a run keeps Grok's turn while it's on Grok, waits included."""
+    s = run.state
     run.live = changes.Live(run)
     try:
+        s["status"], s["pid"], s["pid_started"] = "running", os.getpid(), runs.started_at(os.getpid())
+        s.pop("dismissed", None)  # picked up again, so it can need you again
+        (run.dir / "stop").unlink(missing_ok=True)
+        run.save()  # so it can be stopped while the project is being noted, which can take a while
+        if not s["attempts"]:
+            changes.begin(run)
+            footprint.begin(run)
+        footprint.resumed(run)
         with runs.GrokTurn() as turn:
             return drive_on(run, cfg, prompt, resume, turn)
     except KeyboardInterrupt:  # Ctrl-C or `baton stop`, wherever it was: save it so it can be picked up
@@ -333,40 +373,66 @@ def drive(run, cfg, prompt, resume):
 def drive_on(run, cfg, prompt, resume, turn):
     route = cfg["routes"][run.state["route"]]
     s = run.state
-    s["status"], s["pid"], s["pid_started"] = "running", os.getpid(), runs.started_at(os.getpid())
-    s.pop("dismissed", None)  # picked up again, so it can need you again
-    (run.dir / "stop").unlink(missing_ok=True)
     while True:
         key = s["current"]
-        plan = plan_for(cfg, s["route"], key)
+        plan = current_plan(cfg, s)
+        fixing = review.fixing(s)  # the review whose findings this turn is for, if it is for that
         why = tools.missing(plan["tool"])
         if blind(plan, s):
-            return finish(run, "error", f"{blind(plan, s)}, so it wasn't started. `baton continue --switch` hands it to the route's other model.")
+            said = f"{blind(plan, s)}, so it wasn't started. `baton continue --switch` hands it to the route's other model."
+            return cut_short(run, fixing, "error", said) if fixing else finish(run, "error", said)
         if why:
-            return finish(run, "error", f"{describe(plan)} can't run: {why}. Install it and run `baton continue`, "
-                                        "or `baton continue --switch` to hand it to the other plan.")
+            said = (f"{describe(plan)} can't run: {why}. Install it and run `baton continue`, "
+                    "or `baton continue --switch` to hand it to the other plan.")
+            return cut_short(run, fixing, "error", said) if fixing else finish(run, "error", said)
+        previous = s["attempts"][-1] if s["attempts"] else {}
         session = s["sessions"].get(key) if resume else None
+        # A route slot can be reassigned while the run is stopped. Only the last
+        # attempt's matching session can know what this prompt continues.
+        if (plan["tool"] == "ollama" or previous.get("session") != session
+                or any(previous.get(k) != plan[k] for k in ("tool", "model"))):
+            session = None
+        if not session:
+            s["sessions"].pop(key, None)
         had = already_shown(s, session) if session else []  # each picture goes into a session once
         shown = [name for name in s.get("pictures", []) if name not in had]
         gone = [name for name in shown if not run.picture(name).is_file()]
         if gone:
             return finish(run, "error", f"These pictures are gone from {run.dir / 'pictures'}: {', '.join(gone)}. Nothing was started without them.")
         if resume and not session:  # nothing to resume: start fresh from the handoff instead
-            prompt = prompts.takeover(run, plan, cfg, "An earlier attempt", "it ended before a session started") + "\n" + prompt
+            who = describe(previous) if previous else "An earlier attempt"
+            prompt = prompts.takeover(run, plan, cfg, who, "there is no matching session to resume") + "\n" + prompt
         if plan["tool"] == "grok":
             turn.take(run)
         else:
             turn.release()
         told = prompt + "\n" + prompts.pictures(run, shown, plan["tool"]) if session and shown else prompt  # a new session's prompt lists them already
-        att = workers.attempt(run, key, plan, told, session, cfg, turn, shown, run.live)
+        att = workers.attempt(run, key, plan, told, session, cfg, turn, shown, run.live, bool(fixing))
         if att.get("warning") and att["warning"] not in s["warnings"]:
             s["warnings"].append(att["warning"])
         outcome = att["outcome"]
 
+        if fixing and outcome in ("done", "not_finished", "checks_failed"):
+            review.settle(run, fixing)
+            if outcome == "not_finished":
+                return finish(run, "not_finished", f"{describe(plan)} stopped before finishing what the review found: {att['detail']}. "
+                                                   "`baton continue` tries again.")
+            if outcome == "checks_failed":
+                return finish(run, "checks_failed", f"Checks failed after fixing what the review found, with {describe(plan)}: {att['detail']}")
+        if fixing and outcome in ("error", "cant_see"):
+            return cut_short(run, fixing, "error", f"{describe(plan)} hit an error while fixing what the review found: {att['detail']}. "
+                                                   "`baton continue` picks it up.")
+
         if outcome == "done":
             why = unfinished(run, cfg)
             s["check"] = [t["name"] for t in to_check(run, testruns.result(run, cfg["test_command_pattern"]))]
-            return finish(run, "not_finished" if why else "done", why)
+            if why or fixing or not review.due(run, cfg):
+                return finish(run, "not_finished" if why else "done", why)
+            turn.release()  # a review takes minutes, and another Grok job needn't wait for it
+            if not review_now(run, cfg, att):
+                return finish(run, "done", "")
+            prompt, resume = prompts.review_fix(review.fixing(s)["findings"]), True
+            continue
         if outcome == "needs_decision":
             s["decision"] = att["detail"]
             return finish(run, "needs_decision", att["detail"])
@@ -395,6 +461,10 @@ def drive_on(run, cfg, prompt, resume, turn):
                 continue  # if it hadn't started on the work, the same prompt goes in again
             s.setdefault("too_busy", []).append(plan["tool"])
             going, why = f"still says too many requests after {WAITS} waits", "it was asked too often, and waiting didn't clear it"
+
+        if fixing and outcome in ("limit", "too_many_requests"):
+            return cut_short(run, fixing, "limit_stopped", f"{describe(plan)} {going} while fixing what the review found. "
+                                                           f"{reset_times(s) + ' ' if outcome == 'limit' else ''}`baton continue` picks it up.")
 
         if outcome in ("limit", "too_many_requests"):
             to, ending = next_choice(cfg, s, key, outcome == "limit")
@@ -437,7 +507,7 @@ def drive_on(run, cfg, prompt, resume, turn):
                                                "Once it's there, `baton continue` carries on from here.")
 
         if outcome == "not_finished":
-            up = plan_for(cfg, s["route"], "escalate") if key != "escalate" else None
+            up = plan_for(cfg, s["route"], "escalate", s.get("balance")) if key != "escalate" else None
             if up and up["tool"] not in s["out"] + s.get("too_busy", []) and not unfit(up, s):
                 print(f"baton: {plan['model']} didn't finish ({att['detail']}); moving up to {describe(up)}.")
                 s["current"] = "escalate"
@@ -453,7 +523,7 @@ def drive_on(run, cfg, prompt, resume, turn):
             print(f"baton: checks failed ({att['detail']}); retrying with {plan['model']}.")
             prompt, resume = prompts.retry(att), True
             continue
-        up = config.plan(route["escalate"], cfg) if "escalate" in route and key != "escalate" else None
+        up = plan_for(cfg, s["route"], "escalate", s.get("balance")) if "escalate" in route and key != "escalate" else None
         if up and up["tool"] not in s["out"] + s.get("too_busy", []) and not unfit(up, s):
             print(f"baton: checks failed {fails} times; moving up to {describe(up)}.")
             s["current"] = "escalate"
@@ -487,7 +557,37 @@ def to_check(run, tests):
     return tests["claimed"] if tests["state"] == "failed" and all(t["is"] == "done" for t in tasks) else []
 
 
+def review_now(run, cfg, att):
+    """Review a job that would otherwise be called done. True when what it found goes back to the worker: the review is then
+    saved as being fixed. Ollama rebuilds its context from the handoff for this turn too."""
+    record, back = None, False
+    if run.files_touched():
+        print("baton: having it reviewed before calling it done.", flush=True)
+    try:
+        record = review.review(run, cfg)
+        back = bool(record and record["findings"] and (att.get("session") or att["tool"] == "ollama"))
+        if back:
+            record["state"] = "fixing"
+            run.save()
+    finally:
+        footprint.resumed(run)  # what others changed meanwhile isn't the job's
+    if record:
+        print(f"baton: {reviewed.line(record)}.", flush=True)
+    return back
+
+
+def cut_short(run, record, status, message):
+    """The fix turn can't go on. With nothing edited the job is done, its findings open; else it stops as it is."""
+    if review.fixed_something(run.state):
+        return finish(run, status, message)
+    review.settle(run, record, listen=False)
+    return finish(run, "done", "")
+
+
 def finish(run, status, message):
+    if review.fixing(run.state):  # stopped in the middle of fixing
+        review.after_fix(run, review.fixing(run.state))
+    footprint.end(run)
     if getattr(run, "live", None):
         run.live.close()
     run.state["status"], run.state["message"] = status, message
@@ -526,7 +626,8 @@ def report(run):
     whole answer too. Everything else stays in the run folder."""
     s = run.state
     atts = s["attempts"]
-    used = " → ".join(dict.fromkeys(f"{a['model']} {a['effort']}" + (f" [{a['model_id']}]" if a.get("model_id") else "")
+    used = " → ".join(dict.fromkeys(describe(a) if a["tool"] == "ollama" else
+                                    f"{a['model']} {a['effort']}" + (f" [{a['model_id']}]" if a.get("model_id") else "")
                                     for a in atts)) or "none"
     not_run = run.not_run()
     status = s["status"] + (f" · {len(not_run)} test(s) NOT run" if not_run else "")
@@ -541,6 +642,7 @@ def report(run):
         t = tests[-1]
         result = "not run after the change" if t["before_edits"] and files else ("FAILED" if t["failed"] else "passed")
         lines.append(f"tests: last run {result}: {short(t['command'])}")
+    at = len(lines)  # where the review goes, once it's known how much room there is
     if s["status"] == "done" and s.get("check"):
         lines.append(f"check a test: {', '.join(s['check'])[:300]} (the worker reports it was failing before; baton didn't see that)")
     if not_run:
@@ -554,6 +656,7 @@ def report(run):
     todo = sorted({x for a in atts for x in a.get("run_yourself", [])})
     if todo:
         lines.append("run yourself: " + " ; ".join(todo)[:200])
+    lines[at:at] = review_lines(s, 9 - len(lines) - bool(s["message"]))
     if s["status"] == "needs_decision":  # what you're asked to decide on, never cut off
         return "\n".join(lines[:9] + ["decision:", last_message(s) or s["message"], f"log: {run.dir}"])
     if s["message"]:
@@ -566,6 +669,20 @@ def report(run):
         return "\n".join(lines + ["answer:"] + answer_block(run, answer) + [f"log: {run.dir}"])
     summary, cut = summary_lines(answer, 9 - len(lines)) if answer and not s["message"] else ([], False)
     return "\n".join(lines + summary + [f"log: {run.dir}" + (f" · full answer: baton show {s['id']}" if cut else "")])
+
+
+def review_lines(s, room):
+    """The review in the report: its one line, then what is still open, in as many lines as there is room for."""
+    found = reviewed.latest(s)
+    if not found:
+        return []
+    lines = [reviewed.line(found)] + ([f"check this: {reviewed.UNTESTED}"] if found.get("untested") else [])
+    still, room = reviewed.open_findings(found), max(1, room - len(lines))
+    shown = still if len(still) <= room else still[:room - 1]
+    lines += [f"open: {f['file']}:{f['line']} {short(f['problem'], 80)} Fails: {short(f['fails'], 80)}" for f in shown]
+    if len(still) > len(shown):
+        lines.append(f"open: {len(still) - len(shown)} more, listed in handoff.md in the log folder")
+    return lines
 
 
 def answer_block(run, answer):

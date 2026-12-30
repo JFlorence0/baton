@@ -8,7 +8,7 @@ chat["keep"]     whether this chat keeps going (on unless it says otherwise)
 chat["steps"]    the jobs asked for, in order: {"id", "name", "task", "touches", "flags", "attached", "part", "after": [part keys],
                  "needs": ["m5/d1": a decision in a message], "free": can be built before a migration was run, "state", "job": the
                  latest, "jobs": all of them, "repairs", "why": what it waits for, in words, "told": what the last summary said it was}
-chat["paused"]   None, or {"why": "you", "stopped" or "failures", "at"}
+chat["paused"]   None, or {"why": "you", "stopped" or "failures", "at", "restored" when the chat was deleted and brought back}
 chat["streak"]   parts that failed in a row
 chat["nudges"], chat["holding"]  results the chat model still has to look at, and the steps that wait for that
 chat["again"]    a message the chat model couldn't answer yet: {"at" or "wait", "tries"}
@@ -27,7 +27,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import card, chats, chatsize, checklist, config, jobs, planning, reader, resets, runs, watch
+from . import card, chats, chatsize, checklist, config, deleting, jobs, planning, reader, resets, reviewed, runs, watch
 
 IN_A_ROW = 3      # failed parts that stop everything
 CUTS = 3          # times a job whose baton died is picked up again before it counts as failed
@@ -291,8 +291,9 @@ class Onward:
                 if s["state"] not in ("waiting", "done"):
                     self.follow(chat, s, found)
         self.move(chat, found)
-        self.answer_again(chat)
-        self.finish(chat, found)
+        if not (chat.get("leaving") or deleting.in_undo(chat)):  # one on its way out asks and says nothing more
+            self.answer_again(chat)
+            self.finish(chat, found)
         if json.dumps([chat.get(k) for k in KEPT]) != before:
             self.chats.save(chat)
 
@@ -391,6 +392,8 @@ class Onward:
             began = (jobs.folder() / f"{s['job']}.log").exists()
             if began and not jobs.who(s["job"]) and self.clock() - m["at"] < LOST:
                 return  # it was sent off in the very moment the app died, so it may be alive: its run or its end will show
+            if self.chats.deleting.holds(chat, s):
+                return
             s["sent"] = s.get("sent", 0) + 1
             if s["sent"] <= CUTS and not (runs.home() / "runs" / s["job"]).exists():
                 self.chats.send_off(chat, m)  # the same number, so it can't become two
@@ -398,10 +401,12 @@ class Onward:
             text = "Baton ended before the job started, and didn't say why."
         if code == 5:  # its route asks first when a plan runs high; a chat that keeps going doesn't stop for that
             chat["messages"].remove(m)
+            deleting.spent(chat, m["job"])
             s.update(state="waiting", job=None, jobs=s["jobs"][:-1], flags=s["flags"] + ["--no-balance"])
             s.setdefault("decided", []).append("Started although a plan was running high, instead of asking you first.")
         elif code == 130:
             chat["messages"].remove(m)
+            deleting.spent(chat, m["job"])
             halted = s.pop("halted", None)
             s.update(state="waiting" if halted else "stopped", job=None, jobs=s["jobs"][:-1], why="", ended=self.clock())
         else:
@@ -417,7 +422,7 @@ class Onward:
         if going:
             return
         if not s["sent_off"] and jobs.who(run.id) == s["was"]:
-            return self.send_again(chat, s)  # the app died before it was
+            return None if self.chats.deleting.holds(chat, s) else self.send_again(chat, s)  # the app died before it was
         if code is None and self.clock() - s["at"] < PICKED_UP:
             return
         s["why"] = "it couldn't be picked up again"
@@ -443,6 +448,9 @@ class Onward:
             if s["state"] != "waiting" and not again:
                 continue
             kind, why = (None, "") if again else self.needs(chat, s, found)
+            holds = kind != "left" and self.chats.deleting.holds(chat, s)
+            if holds:
+                kind, why = "held", holds
             if not kind:
                 kind, why = self.room(chat, s, busy, again)
             if kind:
@@ -628,7 +636,7 @@ class Onward:
     def hold_answer(self, chat, run, text, names):
         """Keep your answer to a job until it may go on, when it can't right now. Returns whether that was needed."""
         s = step_of(chat, run.id)
-        if not on(chat) or not s or s["state"] != "asking" or s["job"] != run.id or not self.room(chat, s, self.busy(chat["project"], {}), True)[0]:
+        if not on(chat) or not s or s["state"] != "asking" or s["job"] != run.id or not (self.chats.deleting.holds(chat, s) or self.room(chat, s, self.busy(chat["project"], {}), True)[0]):
             return False
         s["answer"] = {"text": text, "pictures": list(names)}
         self.chats.save(chat)
@@ -654,6 +662,11 @@ class Onward:
     def carry_on(self, chat):
         chat["paused"], chat["streak"] = None, 0
         self.chats.save(chat)
+
+    def restored(self, chat):
+        """A deleted chat is back. Whatever could go on in it by itself waits for Carry on."""
+        if on(chat) and (chat.get("again") or chat.get("nudges") or any(s["state"] not in SETTLED for s in steps(chat))):
+            chat["paused"] = dict(chat.get("paused") or {"why": "you", "at": self.clock()}, restored=True)
 
     def halt(self, chat, why="stopped"):
         """Stop all: nothing new starts, and what runs is stopped with its worker. Each can be picked up again."""
@@ -687,7 +700,7 @@ class Onward:
 
     def answer_again(self, chat):
         """Ask the chat model what's left to ask: a message its plans were out for, or what a result changed."""
-        if chat["busy"]:
+        if chat["busy"] or (chat.get("paused") or {}).get("restored"):
             return
         again, now = chat.get("again"), self.clock()
         if again:
@@ -768,6 +781,10 @@ class Onward:
             m = {"name": c["title"] if c and not s["part"] else s["name"], "job": s["job"] if s["id"] in cards else None}
             alone = {} if len(rows) == 1 else {"name": m["name"]}  # with one job, there's no need to say whose
             how = stands(s)
+            review = c and c.get("review")
+            if review and how != "refused":
+                check = reviewed.check_this(review)
+                m["review"] = [review["line"]] + [f"Check this: {x}" for x in check]
             if how == "done":
                 text = c["summary"] if c else ""
                 done.append(dict(m, text=text + (" A test needs checking: " + ", ".join(t["name"] for t in c["tests"]["claimed"]) + "." if c and c["state"] == "check" else "")))
@@ -791,11 +808,12 @@ class Onward:
 
     def asks(self, chat):
         """How many things here wait for you that aren't a job's own question."""
+        undo = deleting.asks(chat)
         if not on(chat):
-            return 0
+            return int(undo)
         open_ = sum(m["kind"] == "decisions" and any(i["answer"] is None for i in m["items"]) or (m["kind"] == "migration" and not m.get("done") and any(s["why"].startswith("waits until you") for s in steps(chat)))
                     for m in chat["messages"])
-        return open_ + bool(chat.get("paused") and chat["paused"]["why"] == "failures")
+        return open_ + undo + bool(chat.get("paused") and chat["paused"]["why"] == "failures")
 
     def handled(self):
         """Jobs that ended badly and that baton sees to itself, so they don't need you."""
@@ -857,6 +875,7 @@ def blocks(pattern, text):
 def summary(done, failed, decided, todo):
     """The end of it all, as Markdown: what the copy icon copies and the chat model reads."""
     def row(x):
-        return (f"**{x['name']}**" + (": " if x["text"] else "") if x.get("name") and quote(x["name"]) not in x["text"] else "") + x["text"] + (f": `{x['command']}`" if x.get("command") else "")
+        return (f"**{x['name']}**" + (": " if x["text"] else "") if x.get("name") and quote(x["name"]) not in x["text"] else "") + x["text"] + (f": `{x['command']}`" if x.get("command") else "") + \
+            "".join(f"\n   - {line}" for line in x.get("review", []))
     parts = [("Done", done, "- "), ("Not done", failed, "- "), ("Decided for you", decided, "- "), ("For you to run, in this order", todo, "")]
     return "\n\n".join(f"## {title}\n\n" + "\n".join((sign or f"{n}. ") + row(x) for n, x in enumerate(rows, 1)) for title, rows, sign in parts if rows)

@@ -4,8 +4,10 @@ import os
 import signal
 import stat
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from app_helpers import AppTest, wait_for
 from helpers import ROOT
@@ -273,6 +275,24 @@ class TheCommand(unittest.TestCase):
             self.assertIn("--disable-slash-commands", cmd)
             servers = json.loads(cmd[cmd.index("--mcp-config") + 1])["mcpServers"]
             self.assertEqual([s["args"][1:] for s in servers.values()], [[str(tools.READER), "/work/rec\"ipes é😀"]])
+
+    def test_the_reader_is_told_to_keep_out_of_batons_home_only_where_they_overlap(self):
+        cfg = config.load("/nowhere")
+        os.environ.update(BATON_CLAUDE="/bin/echo")
+        self.addCleanup(os.environ.pop, "BATON_CLAUDE", None)
+        with tempfile.TemporaryDirectory(prefix="baton-test-") as tmp:
+            top = os.path.realpath(tmp)
+            home = os.path.join(top, "me", ".baton")
+            os.makedirs(os.path.join(home, "runs"))
+            os.makedirs(os.path.join(top, "recipes"))
+            for project, overlaps in (("recipes", False), ("me", True), ("me/.baton", True), ("me/.baton/runs", True)):
+                project = os.path.join(top, project)
+                for files_only in (False, True):
+                    with mock.patch.dict(os.environ, BATON_HOME=home):
+                        cmd = tools.chat_command(config.plan(cfg["chat"]["first"], cfg), project, "i", files_only=files_only)
+                    [server] = json.loads(cmd[cmd.index("--mcp-config") + 1])["mcpServers"].values()
+                    wanted = [str(tools.READER), project, *(["--keep-out", home] if overlaps else []), *(["--files-only"] if files_only else [])]
+                    self.assertEqual(server["args"][1:], wanted)
 
     def test_codex_is_read_only_with_everything_off(self):
         try:

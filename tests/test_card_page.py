@@ -6,7 +6,7 @@ import unittest
 
 from app_helpers import wait_for
 from browser import Browser
-from test_cards import DONE, ENDS, FAIL, LIST, PASS, CardTest
+from test_cards import CHECK, DONE, ENDS, FAIL, FIXED, FOUND, LIST, PASS, CardTest
 from test_dashboard import CHROME
 
 EVIL = "<img src=x onerror=\"document.title='owned'\"><b>bold</b>"
@@ -74,6 +74,20 @@ class Shown(PageTest):
         self.page.wait("document.querySelectorAll('#job > details')[1].open")
         for words in ("I did it, at length.", job, "Proof (baton show)", str(self.home / "runs" / job)):
             self.assertIn(words, self.text("#job > details:last-of-type"))
+
+    def test_the_review_and_what_to_check_as_plain_text(self):
+        self.set_config(review={"on": True})
+        self.scenario(claude=[{"do": "ok", "script": [["edit", "old.txt", "one\n"], PASS], "answer": ENDS}, FIXED], review=[FOUND])
+        chat, _ = self.direct()
+        self.look("chat/" + chat)
+        for words in ("2 found, 1 rejected, 1 open", "Check this", "old.txt:2", "<b>problem</b> 2", "How it fails: failure 2"):
+            self.assertIn(words, self.text())
+        self.assertNotIn("it can't happen", self.text())
+        self.click("Full report")
+        self.page.wait("document.querySelectorAll('#job > details .full-part').length > 0")
+        for words in ("Rejected findings", "it can't happen", "The fixes weren't reviewed again: old.txt"):
+            self.assertIn(words, self.text("#job > details:last-of-type"))
+        self.assertEqual(self.page.js("document.querySelectorAll('.jc-finding b').length"), 0)
 
     def test_done_with_a_test_to_check(self):
         self.worker(["tasks", DONE], ["edit", "old.txt", "one\n"], FAIL, answer=ENDS + "\nALREADY_FAILING: tests/test_git.py")

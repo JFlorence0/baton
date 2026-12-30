@@ -1,5 +1,4 @@
-"""Balancing: before a run starts, start on the backup when the first choice's plan is running high
-and the backup's plan clearly has more room. Only numbers the tools reported; unknown means the first choice."""
+"""Usage gaps take precedence over the route's usual balancing rules, once per run."""
 import json
 import time
 import unittest
@@ -10,7 +9,7 @@ MIN, HOUR, DAY = 60, 3600, 86400
 ROUTES = {
     "hard":    {"use_for": "sync, auth, payments", "first": "opus high", "backup": "gpt-6.3-astra high", "cost": 5, "balance": "no"},
     "art":     {"use_for": "illustration batches", "first": "opus medium", "backup": "stop", "cost": 4, "balance": "ask"},
-    "feature": {"use_for": "features", "first": "sonnet medium", "backup": "gpt-6.2-sol medium", "cost": 3, "balance": "yes"},
+    "feature": {"use_for": "features", "first": "sonnet medium", "backup": "gpt-6.2-sol medium", "cost": 3, "balance": "yes", "escalate": "opus medium"},
     "small":   {"use_for": "scoped fixes, tests", "first": "gpt-6.2-sol medium", "backup": "sonnet low", "cost": 2, "balance": "yes"},
     "bulk":    {"use_for": "renames", "first": "gpt-6-luna medium", "backup": "haiku medium", "cost": 1},
 }
@@ -58,7 +57,97 @@ class BalanceTest(BatonTest):
         return len(self.calls("check"))
 
 
+class UsageGap(BalanceTest):
+    def test_hard_uses_codex_then_returns_to_claude_at_the_threshold(self):
+        self.claude_numbers((12, 2 * HOUR), (84, DAY))
+        self.codex_numbers((8, HOUR), (5, DAY))
+        code, out = self.baton("run", "hard: fix login")
+        self.assertEqual(code, 0, out)
+        self.assertIn("balance: Claude is 84% used and Codex is 8% used, more than 20 points apart, "
+                      "so starting on gpt-6.3-astra high (codex)", out)
+        self.assertEqual(self.state()["attempts"][0]["tool"], "codex")
+        self.assertEqual(self.checks_made(), 0)
+        self.claude_numbers((28, 2 * HOUR), (12, DAY))
+        self.assertIn("within 20 points, so starting on opus high (claude)", self.dry("hard: fix login")[1])
+
+    def test_codex_first_without_route_setting_and_neither_running_high(self):
+        self.claude_numbers((5, 2 * HOUR), (15, DAY))
+        self.codex_numbers((36, HOUR), (10, DAY))
+        self.assertIn("more than 20 points apart, so starting on haiku medium (claude)", self.dry("bulk: rename a")[1])
+        self.assertIn("so starting on sonnet low (claude)", self.dry("small: rename a")[1])
+        self.set_config(balance={"max_gap": 21})
+        self.assertIn("so starting on gpt-6-luna medium (codex)", self.dry("bulk: rename a")[1])
+
+    def test_fuller_backup_cannot_win_on_one_window_and_is_not_counted_as_a_shift(self):
+        # Weekly is ahead of pace on Claude. Codex has more weekly room, but is nearly out for five hours.
+        self.claude_numbers((5, HOUR), (65, 3.5 * DAY + MIN))
+        self.codex_numbers((95, 10 * MIN), (10, DAY))
+        code, out = self.baton("run", "feature: add a timer")
+        self.assertEqual(code, 0, out)
+        self.assertIn("more than 20 points apart, so starting on sonnet medium (claude)", out)
+        s = self.state()
+        self.assertFalse(s["balance"]["shifted"])
+        self.assertIn("balance (usage gap): stayed on the first choice", self.baton("show", s["id"])[1])
+        self.assertIn("started on the backup by balancing 0", self.baton("usage")[1])
+
+    def test_both_high_still_uses_the_less_used_plan(self):
+        self.claude_numbers((90, HOUR), (10, DAY))
+        self.codex_numbers((10, HOUR), (65, 3.5 * DAY + MIN))
+        self.assertIn("more than 20 points apart, so starting on gpt-6.2-sol", self.dry("feature: add a timer")[1])
+
+    def test_missing_windows_skip_gap_and_keep_the_route_rule(self):
+        self.claude_numbers((90, HOUR), (None, DAY))
+        self.codex_numbers(*CALM)
+        self.assertIn("gap is unknown, so starting on opus high", self.dry("hard: fix login")[1])
+        self.assertIn("Claude 5-hour is 90% used, Codex 10%, so starting on gpt-6.2-sol", self.dry("feature: add a timer")[1])
+        self.claude_numbers((None, HOUR), (10, DAY))
+        self.assertIn("weekly 10% used", self.dry("small: rename a")[1])
+        self.assertEqual(self.checks_made(), 0)
+
+    def test_ask_only_bypasses_hold_for_a_move_to_the_less_used_backup(self):
+        self.set_config(routes=dict(ROUTES, feature=dict(ROUTES["feature"], balance="ask")))
+        self.claude_numbers((81, HOUR), (10, DAY))
+        self.codex_numbers(*CALM)
+        self.assertIn("so starting on gpt-6.2-sol", self.dry("feature: add a timer")[1])
+        self.claude_numbers((10, HOUR), (65, 3.5 * DAY + MIN))
+        self.codex_numbers((95, HOUR), (10, DAY))
+        self.assertEqual(self.baton("run", "feature: add a timer")[0], 5)
+        self.assertFalse(self.runs())
+
+    def test_ask_still_holds_when_the_less_used_backup_cannot_see_the_job(self):
+        from picture_helpers import png
+        self.set_config(routes=dict(ROUTES, feature=dict(ROUTES["feature"], balance="ask")))
+        self.claude_numbers((81, HOUR), (10, DAY))
+        self.codex_numbers(*CALM)
+        picture = self.project / "sample.png"
+        picture.write_bytes(png())
+        models = self.tmp / "user" / ".codex" / "models_cache.json"
+        models.write_text(json.dumps({"models": [{"slug": "gpt-6.2-sol", "input_modalities": ["text"]}]}))
+        code, out = self.baton("run", "feature: match this", "--picture", str(picture))
+        self.assertEqual(code, 5, out)
+        self.assertFalse(self.runs())
+
+    def test_failed_refresh_is_not_repeated_for_the_normal_rule(self):
+        self.codex_numbers((90, HOUR), (15, DAY))
+        self.scenario(check=["error"])
+        self.assertIn("Claude's usage is unknown", self.dry("small: rename a")[1])
+        self.assertEqual(self.checks_made(), 1)
+
+    def test_no_refresh_with_incomplete_codex_windows_or_balancing_disabled(self):
+        self.codex_numbers((90, HOUR), (None, DAY))
+        self.assertIn("gap is unknown, so starting on opus high", self.dry("hard: fix login")[1])
+        self.codex_numbers(*CALM)
+        self.dry("hard: fix login", "--no-balance")
+        self.set_config(balance={"on": False})
+        self.dry("feature: add a timer")
+        self.assertEqual(self.checks_made(), 0)
+
+
 class WhenToShift(BalanceTest):
+    def setUp(self):
+        super().setUp()
+        self.set_config(balance={"max_gap": 0})  # isolate the running-high rules
+
     def test_claude_five_hour_running_high_starts_on_codex(self):
         self.claude_numbers((81, 2 * HOUR), (10, 5 * DAY))
         self.codex_numbers((22, 3 * HOUR), (10, 5 * DAY))
@@ -140,10 +229,10 @@ class WhenTheFirstChoiceIsOut(BalanceTest):
 
     def test_codex_out_starts_on_claude_even_when_claude_is_running_high(self):
         self.codex_numbers((100, 2 * HOUR), (18, 5 * DAY))
-        self.claude_numbers((79, 1 * HOUR), (10, 5 * DAY))
+        self.claude_numbers((80, 1 * HOUR), (10, 5 * DAY))
         code, out = self.baton("run", "small: fix the servings rounding")
         self.assertEqual(code, 0, out)
-        self.assertIn("balance: Codex has hit its 5-hour limit and Claude still has room (5-hour 79% used but it resets in 59m, "
+        self.assertIn("balance: Codex has hit its 5-hour limit and Claude still has room (5-hour 80% used but it resets in 59m, "
                       "weekly 10% used", out)
         self.assertIn("so starting on sonnet low (claude)", out)
         self.assertEqual((len(self.calls("claude")), len(self.calls("codex"))), (1, 0))  # no wasted start
@@ -173,10 +262,17 @@ class WhenTheFirstChoiceIsOut(BalanceTest):
         self.hit_limit("codex", 4 * MIN)
         self.assertIn("balance: Codex has hit its 5-hour limit and Claude still has room", self.dry("small: fix the servings rounding")[1])
 
+    def test_limit_inferred_from_a_report_cannot_override_a_clear_gap(self):
+        self.codex_numbers((76, HOUR), (10, DAY), age=5 * MIN)
+        self.hit_limit("codex", 4 * MIN)
+        self.claude_numbers((99, HOUR), (10, DAY))
+        self.assertIn("more than 20 points apart, so starting on gpt-6.2-sol", self.dry("small: rename a")[1])
+        self.assertIn("Codex has hit its limit, so starting on opus high", self.dry("hard: fix login")[1])
+
     def test_a_limit_whose_window_has_reset_is_over(self):
         self.codex_numbers((99, 1 * HOUR), (76, 1 * DAY), age=2 * HOUR)  # reset an hour ago; weekly is high but not out
         self.hit_limit("codex", 2 * HOUR - MIN)
-        self.claude_numbers(*CALM)
+        self.claude_numbers((60, HOUR), (10, DAY))
         self.assertIn("not running high, so starting on gpt-6.2-sol medium (codex)", self.dry("small: fix the servings rounding")[1])
 
     def test_a_usage_check_claude_refuses_means_claude_is_out(self):
@@ -198,7 +294,7 @@ class UnknownNumbers(BalanceTest):
         self.codex_numbers((60, 1 * HOUR), (10, 5 * DAY), age=2 * HOUR)  # its 5-hour window reset an hour ago
         code, out = self.baton("run", "feature: add a share button to recipes")
         self.assertEqual(code, 0, out)
-        self.assertIn("balance: Claude 5-hour is 81% used, Codex 5-hour: reset since last report, treated as empty, "
+        self.assertIn("balance: Claude is 81% used and Codex is 10% used, more than 20 points apart, "
                       "so starting on gpt-6.2-sol medium (codex)", out)
         self.assertEqual((len(self.calls("claude")), len(self.calls("codex"))), (0, 1))
         code, shown = self.baton("show", self.state()["id"])
@@ -216,8 +312,8 @@ class UnknownNumbers(BalanceTest):
         self.claude_numbers((10, 3 * HOUR), (70, 3.5 * DAY))  # 20 points ahead of pace
         self.codex_numbers((5, 1 * HOUR), (95, 1 * HOUR), age=2 * HOUR)  # both windows reset an hour ago
         line = self.dry("feature: add a timer")[1]
-        self.assertIn("Claude weekly is 70% used with 50% of the week gone, Codex weekly: reset since last report, "
-                      "treated as empty, so starting on gpt-6.2-sol medium (codex)", line)
+        self.assertIn("Claude is 70% used and Codex is 0% used, more than 20 points apart, "
+                      "so starting on gpt-6.2-sol medium (codex)", line)
         code, out = self.baton("usage")
         self.assertIn("5-hour: unknown (it was 5% used, but that window reset at", self.plan_line(out, "codex"))
 
@@ -265,15 +361,12 @@ class UnknownNumbers(BalanceTest):
         self.assertIn("balance: Claude's usage is unknown (its last report is 45m old, and the usage check got "
                       "error: Error: check crashed), so starting on sonnet medium (claude)", self.dry("feature: add a timer")[1])
 
-    def test_the_backups_old_claude_number_is_refreshed_only_when_needed(self):
+    def test_the_backups_old_claude_number_is_refreshed_even_when_codex_is_calm(self):
         self.claude_numbers(*CALM, age=2 * HOUR)
         self.codex_numbers(*CALM)
-        self.assertIn("Codex 5-hour 10% used", self.dry("small: fix the servings rounding")[1])
-        self.assertEqual(self.checks_made(), 0)  # Codex isn't running high, so Claude's number isn't needed
-        self.codex_numbers((90, 3 * HOUR), (10, 5 * DAY))
-        self.scenario(check=[{"do": "ok", "usage": {"five_hour": [20, 2 * HOUR], "seven_day": [10, 5 * DAY]}}])
-        self.assertIn("Codex 5-hour is 90% used, Claude 20%, so starting on sonnet low (claude)",
-                      self.dry("small: fix the servings rounding")[1])
+        self.scenario(check=[{"do": "ok", "usage": {"five_hour": [40, 2 * HOUR], "seven_day": [10, 5 * DAY]}}])
+        for _ in range(2):
+            self.assertIn("Claude is 40% used and Codex is 10% used", self.dry("small: fix the servings rounding")[1])
         self.assertEqual(self.checks_made(), 1)
 
 
@@ -282,19 +375,19 @@ class RouteSettings(BalanceTest):
         self.claude_numbers((81, 2 * HOUR), (10, 5 * DAY))
         self.codex_numbers(*CALM)
 
-    def test_no_never_balances_and_makes_no_check(self):
+    def test_zero_gap_restores_no_and_makes_no_check(self):
+        self.set_config(balance={"max_gap": 0})
         self.codex_numbers(*CALM)  # and no Claude number at all
         out, line = self.dry("hard: fix the login token refresh")
-        self.assertEqual(line, "balance: off, because the hard route doesn't balance; it switches only on a real limit.")
+        self.assertIn("because the hard route doesn't balance", line)
         self.assertEqual(self.checks_made(), 0)
         self.high_claude_calm_codex()
         self.baton("run", "hard: fix the login token refresh")
         self.assertEqual((len(self.calls("claude")), len(self.calls("codex"))), (1, 0))
 
-    def test_a_route_without_the_setting_does_not_balance(self):
-        self.claude_numbers(*CALM)
-        self.codex_numbers((90, 3 * HOUR), (10, 5 * DAY))
-        self.assertIn("because the bulk route doesn't balance", self.dry("bulk: rename getRecipe to fetchRecipe")[1])
+    def test_no_check_just_for_a_gap_when_codex_is_unknown(self):
+        self.assertIn("gap is unknown", self.dry("hard: fix login")[1])
+        self.assertEqual(self.checks_made(), 0)
 
     def test_ask_stops_before_starting_when_the_plan_is_running_high(self):
         self.high_claude_calm_codex()
@@ -332,7 +425,7 @@ class RouteSettings(BalanceTest):
 
     def test_thresholds_live_in_the_config(self):
         self.high_claude_calm_codex()
-        self.set_config(balance={"five_hour_high": 90})  # the other settings keep their defaults
+        self.set_config(balance={"five_hour_high": 90, "max_gap": 80})
         self.assertIn("Claude 5-hour 81% used", self.dry("feature: add a timer")[1])
         self.assertIn("not running high", self.dry("feature: add a timer")[1])
 
@@ -340,6 +433,8 @@ class RouteSettings(BalanceTest):
         for change, expected in (({"routes": dict(ROUTES, small=dict(ROUTES["small"], balance="maybe"))},
                                   "route 'small': 'balance' should be \"yes\", \"no\" or \"ask\""),
                                  ({"balance": {"more_room": -1}}, "balance 'more_room' should be a number, 0 or more"),
+                                 ({"balance": {"max_gap": -1}}, "balance 'max_gap' should be a number, 0 or more"),
+                                 ({"balance": {"max_gap": False}}, "balance 'max_gap' should be a number, 0 or more"),
                                  ({"balance": {"claude_check": "gpt-6-luna low"}}, "balance 'claude_check' should be a Claude model"),
                                  ({"balance": True}, "'balance' should be an object")):
             self.set_config(**change)
@@ -351,6 +446,43 @@ class RouteSettings(BalanceTest):
 
 
 class OnlyWhenARunStarts(BalanceTest):
+    def test_stronger_uses_the_same_plan_as_an_automatic_upgrade(self):
+        self.shifted_run("error")
+        code, out = self.baton("continue", "--stronger")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([a["model"] for a in self.state()["attempts"]], ["gpt-6.2-sol", "gpt-6.3-astra"])
+
+    def test_checks_move_up_on_the_chosen_plan_until_it_runs_out(self):
+        self.claude_numbers((60, HOUR), (10, DAY))
+        self.codex_numbers(*CALM)
+        self.assertIn("after 2 failed checks: gpt-6.3-astra high (codex)", self.dry("feature: add a timer")[0])
+        self.scenario(codex=["checks_fail", "checks_fail", "limit"], claude=["ok"])
+        code, out = self.baton("run", "feature: add a timer")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([(a["plan"], a["model"]) for a in self.state()["attempts"]],
+                         [("backup", "gpt-6.2-sol"), ("backup", "gpt-6.2-sol"),
+                          ("escalate", "gpt-6.3-astra"), ("first", "sonnet")])
+
+    def test_giving_up_and_resuming_stay_on_the_less_used_plan(self):
+        self.claude_numbers(*CALM)
+        self.codex_numbers((60, HOUR), (10, DAY))
+        self.scenario(claude=["gives_up", "needs_decision", "ok"])
+        self.baton("run", "bulk: rename a")
+        self.claude_numbers((95, HOUR), (10, DAY))
+        code, out = self.baton("continue", self.state()["id"], "blue")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([a["model"] for a in self.state()["attempts"]], ["haiku", "sonnet", "sonnet"])
+
+    def test_no_upgrade_on_the_selected_tool_stops_after_failed_checks(self):
+        self.set_config(routes=dict(ROUTES, hard=dict(ROUTES["hard"], backup="stop")))
+        self.claude_numbers((60, HOUR), (10, DAY))
+        self.codex_numbers(*CALM)
+        self.scenario(codex=["checks_fail", "checks_fail"])
+        code, out = self.baton("run", "feature: add a timer")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.state()["status"], "checks_failed")
+        self.assertFalse(self.calls("claude"))
+
     def shifted_run(self, codex_step):
         self.claude_numbers((81, 2 * HOUR), (10, 5 * DAY))
         self.codex_numbers((22, 3 * HOUR), (10, 5 * DAY))
@@ -380,15 +512,15 @@ class OnlyWhenARunStarts(BalanceTest):
         self.shifted_run("ok")
         run_id = self.state()["id"]
         code, shown = self.baton("show", run_id)
-        self.assertIn("balance (yes): SHIFTED to the backup", shown)
-        self.assertIn("  balance: Claude 5-hour is 81% used, Codex 22%, so starting on gpt-6.2-sol medium (codex)", shown)
+        self.assertIn("balance (usage gap): SHIFTED to the backup", shown)
+        self.assertIn("  balance: Claude is 81% used and Codex is 22% used, more than 20 points apart, so starting on gpt-6.2-sol medium (codex)", shown)
         self.assertIn("    claude: 5-hour 81% used, resets", shown)
         self.assertIn("    codex: 5-hour 22% used, resets", shown)
         self.assertIn("started on the backup by balancing (see balance above)", shown)
         self.assertIn("mismatches: none", shown)
         code, used = self.baton("usage")
         self.assertIn("started on the backup by balancing 1", used)
-        self.assertIn(f"    {run_id}  feature: Claude 5-hour is 81% used, Codex 22%, so starting on gpt-6.2-sol", used)
+        self.assertIn(f"    {run_id}  feature: Claude is 81% used and Codex is 22% used, more than 20 points apart", used)
 
 
 if __name__ == "__main__":

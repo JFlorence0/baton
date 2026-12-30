@@ -21,6 +21,7 @@ PROJECT_CONFIG = {
         "bulk":    {"use_for": "renames, bulk edits", "first": "gpt-6-luna medium", "backup": "haiku medium", "cost": 1},
     },
     "refuse": [{"name": "recipe photos", "pattern": "publish\\w*.{0,20}photos?", "command": "cd app && npm run photos:publish"}],
+    "review": {"on": False},  # the review tests turn it on
 }
 
 

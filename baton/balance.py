@@ -1,9 +1,5 @@
-"""Balancing: decided once, before a run starts. A route with balance "yes" starts on its backup when
-the first choice's plan is running high and the backup's plan clearly has more room, or when the first
-choice's plan has hit its limit and the backup's hasn't. "ask" stops before starting when the first
-choice's plan is running high. "no" (the default) never balances.
-
-Only the numbers the tools reported are used. A number baton doesn't have means the first choice.
+"""Balance once per run. A large usage gap takes precedence on every Claude/Codex pair.
+Otherwise "yes" can shift for high usage or a limit, "ask" holds when high, and "no" stays put.
 """
 import time
 from datetime import datetime
@@ -13,30 +9,59 @@ from .config import describe
 
 WEEK = 7 * 86400
 LABEL = {"five_hour": "5-hour", "seven_day": "weekly"}
-NAME = {"claude": "Claude", "codex": "Codex", "grok": "Grok"}
+NAME = {"claude": "Claude", "codex": "Codex", "grok": "Grok", "ollama": "Ollama"}
 EMPTY = "reset since last report, treated as empty"
 
 
-def decide(cfg, route_name, project, no_balance=False, now=None):
+def decide(cfg, route_name, project, no_balance=False, now=None, pictures=False):
     """Returns {'setting', 'start': 'first' or 'backup', 'hold', 'shifted', 'line', 'numbers', 'checks'}."""
     route = cfg["routes"][route_name]
     b = cfg["balance"]
     d = {"setting": route.get("balance", "no"), "start": "first", "hold": False, "shifted": False,
          "line": None, "numbers": {}, "checks": []}
     first, backup = config.plan(route["first"], cfg), config.plan(route["backup"], cfg)
+    gap = b.get("max_gap", config.DEFAULT_MAX_GAP)
+    compare = gap > 0 and backup is not None and {first["tool"], backup["tool"]} == {"claude", "codex"}
     if no_balance:
         d["setting"], d["off"] = "off", "--no-balance was given for this run"
     elif not b["on"]:
         d["setting"], d["off"] = "off", "balance is turned off in the config"
-    elif d["setting"] == "no":
-        d["off"] = f"the {route_name} route doesn't balance; it switches only on a real limit"
+    elif first["tool"] == "ollama":
+        d["off"] = "Ollama has no subscription balance"
+    elif d["setting"] == "no" and not compare:
+        d["off"] = f"the {route_name} route doesn't balance and the usage gap rule doesn't apply"
     elif tools.missing(first["tool"]):
         d["off"] = f"{first['tool']} isn't available, so the backup starts anyway"
+    elif pictures and not tools.sees(first):
+        d["off"] = f"{describe(first)} can't see pictures"
     if "off" in d:
         return d
 
     now = now or time.time()
     F, start_first = NAME[first["tool"]], f"so starting on {describe(first)}"
+    if compare:
+        if tools.missing(backup["tool"]) or (pictures and not tools.sees(backup)):
+            preferred, reason = None, f"{describe(backup)} can't take this job"
+        else:
+            preferred, reason = compare_usage(cfg, project, now, d, gap)
+        if preferred == backup["tool"]:
+            if used_up(preferred, d["numbers"][preferred], b, now):
+                reason = f"{NAME[preferred]} has hit its limit"
+                if d["setting"] != "ask":
+                    return said(d, f"balance: {reason}, {start_first}")
+            else:
+                d.update(start="backup", shifted=True, gap_tool=preferred)
+                return said(d, f"balance: {reason}, so starting on {describe(backup)}")
+        elif preferred:
+            # Keep the first choice even if a different window would normally suggest a shift.
+            # An ask route still holds when this choice is running high.
+            mine = d["numbers"][preferred]
+            if d["setting"] != "ask" or not (running_high(mine, b, now) or used_up(preferred, mine, b, now)):
+                d["gap_tool"] = preferred
+                return said(d, f"balance: {reason}, {start_first}")
+        if d["setting"] == "no":
+            return said(d, f"balance: {reason}, {start_first}")
+
     mine = reading(first["tool"], cfg, project, now, d)
     # A usage check that Claude refused gives no number, but it does say the plan is out.
     refused = mine is None and d["setting"] == "yes" and any(c["outcome"] == "usage limit" for c in d["checks"])
@@ -53,7 +78,8 @@ def decide(cfg, route_name, project, no_balance=False, now=None):
     if d["setting"] == "ask":
         resets = ", ".join(f"{LABEL[w]} at {when(mine['windows'][w][1])}" for w in high)
         d["hold"] = True
-        return said(d, f"{why}. The {route_name} route can't switch models partway, so baton didn't start it. "
+        rule = "can't switch models partway" if backup is None else "is set to ask before starting"
+        return said(d, f"{why}. The {route_name} route {rule}, so baton didn't start it. "
                        f"Start it anyway with --no-balance, or wait for {F}'s reset ({resets}).")
     if backup is None:
         return said(d, f"{why}, but this route has no backup, {start_first}")
@@ -62,6 +88,11 @@ def decide(cfg, route_name, project, no_balance=False, now=None):
         return said(d, f"{why}, but its backup uses the same plan, {start_first}")
     if tools.missing(backup["tool"]):
         return said(d, f"{why}, but {backup['tool']} isn't available here, {start_first}")
+    if pictures and not tools.sees(backup):
+        return said(d, f"{why}, but {describe(backup)} can't see pictures, {start_first}")
+    if backup["tool"] == "ollama":
+        d.update(start="backup", shifted=True)
+        return said(d, f"{why}. Ollama has no subscription limit, so starting on {describe(backup)}")
     theirs = reading(backup["tool"], cfg, project, now, d)
     if theirs is None:
         return said(d, f"{why}, but {B}'s usage is unknown ({d['numbers'][backup['tool']]['why']}), {start_first}")
@@ -89,6 +120,23 @@ def decide(cfg, route_name, project, no_balance=False, now=None):
     return said(d, f"{why}, {B} {room}, so starting on {describe(backup)}")
 
 
+def compare_usage(cfg, project, now, d, gap):
+    """Return the less used tool (None without a decisive gap) and the reason."""
+    peaks = {}
+    for tool in ("codex", "claude"):  # Don't refresh Claude just for a comparison we can't make.
+        report = reading(tool, cfg, project, now, d)
+        if not report or LABEL.keys() - report["windows"].keys():
+            return None, f"{NAME[tool]}'s usage is incomplete, so the gap is unknown"
+        peaks[tool] = max(report["windows"][w][0] for w in LABEL)
+
+    # Claude's fractions can acquire a tiny rounding error when converted to percentages.
+    difference = round(abs(peaks["claude"] - peaks["codex"]), 10)
+    if difference <= gap:
+        return None, f"Claude and Codex are within {gap:g} points"
+    return min(peaks, key=peaks.get), (f"Claude is {peaks['claude']:g}% used and Codex is {peaks['codex']:g}% used, "
+                                      f"more than {gap:g} points apart")
+
+
 def said(d, line):
     d["line"] = line
     return d
@@ -97,6 +145,12 @@ def said(d, line):
 def reading(tool, cfg, project, now, d):
     """This tool's numbers that still apply now, refreshing Claude's first if they're old.
     Saves what was read in d['numbers'] and returns it, or None when baton has no number."""
+    if tool in d["numbers"]:  # Reuse the comparison's result, including a failed usage check.
+        report = d["numbers"][tool]
+        return report if report.get("windows") else None
+    if tool == "ollama":
+        d["numbers"][tool] = {"why": "no subscription balance"}
+        return None
     if tool == "grok":
         d["numbers"][tool] = {"why": usage.GROK_UNBALANCED}
         return None

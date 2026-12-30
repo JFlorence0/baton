@@ -1,4 +1,4 @@
-"""How to call Claude Code, Codex and Grok Build: where they are, a clean environment, and the exact commands."""
+"""Worker commands, executable discovery and clean environments."""
 import base64
 import glob
 import json
@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import limits, pictures
+from . import limits, pictures, reader
 
 # Removed from every worker's environment so runs use your plans, not API billing.
 API_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY")
@@ -56,6 +56,9 @@ def binary(tool, path=None):
 
 def missing(tool):
     """None if the tool can run, else why not."""
+    if tool == "ollama":
+        # Bundled with Baton. Only a real attempt checks the server and tag. Failure must stop here.
+        return None
     try:
         binary(tool)
         return None
@@ -64,6 +67,9 @@ def missing(tool):
 
 
 def clean_env(tool=None):
+    if tool == "ollama":
+        # No cloud credentials, user Python settings, proxy or provider overrides.
+        return {"PATH": "/usr/bin:/bin", "BATON_WORKER": "1"}
     env = {k: v for k, v in os.environ.items() if k not in API_KEYS}
     if tool == "grok":
         env = dict({k: v for k, v in env.items() if k not in GROK_KEYS}, **GROK_ENV)
@@ -84,6 +90,8 @@ def shell_commands(cfg, key="claude_allowed_tools"):
 def sees(plan):
     """False when this model can't look at pictures, by Codex's own list of its models. Every Claude and Grok model
     takes them so far; whether Grok really looked is checked while it works (GrokEvents)."""
+    if plan["tool"] == "ollama":
+        return False
     if plan["tool"] != "codex":
         return True
     listed = os.path.join(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"), "models_cache.json")
@@ -124,14 +132,40 @@ def core_tools(cfg):
     return list(dict.fromkeys([*CORE_TOOLS, *(t for t in yours if t and t != "TodoWrite" and not t.startswith("mcp__"))]))
 
 
+def baton_home():
+    """runs.home(), asked for here because runs.py imports this file."""
+    from . import runs
+    return runs.home()
+
+
+# In baton's home: your saved commands, what your terminals printed, and the page's sign-in key
+CLOSED = ("commands.json", "commands.json.tmp", "terminals/**", "app/**")
+
+
+def closed_to_workers():
+    """Claude's deny rules for those, so no project's config can leave them out. A // path is one from the top of the disk.
+    A run's own folder, in runs/, stays open. Code a worker runs isn't held by these: only a sandbox would hold it."""
+    home = os.path.abspath(baton_home())
+    homes = dict.fromkeys([home, os.path.realpath(home)])  # both ways of writing it, when it's behind a link
+    return [f"{tool}(/{at}/{what})" for at in homes for tool in ("Read", "Edit") for what in CLOSED]
+
+
 def worker_command(plan, project, run_dir, cfg, session=None, shown=(), plan_only=False):
     """The command for one worker step. The prompt goes in on stdin. shown is the picture files to give it now.
     plan_only is a job that writes a plan and can't change anything."""
     model, effort = plan["model"], plan["effort"]
+    if plan["tool"] == "ollama":
+        if shown:
+            raise ToolMissing(f"{model} can't see pictures")
+        cmd = ollama_command(model, project)
+        if plan_only:
+            return cmd  # only reader.py, without a run directory or write tools
+        rules = {"allow": cfg["claude_allowed_tools"], "deny": cfg["claude_denied_tools"]}
+        return cmd + ["--worker", str(run_dir), json.dumps(rules)]
     if plan["tool"] == "claude" and plan_only:
         return [binary("claude"), "-p", *CLAUDE_PICTURES[:2 * bool(shown)], "--output-format", "stream-json", "--verbose",
                 "--model", model, "--effort", effort, "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-                "--tools", ",".join(PLAN_TOOLS), "--allowedTools", *PLAN_TOOLS, "--disable-slash-commands",
+                "--tools", ",".join(PLAN_TOOLS), "--allowedTools", *PLAN_TOOLS, "--disallowedTools", *closed_to_workers(), "--disable-slash-commands",
                 "--permission-mode", "dontAsk", "--permission-prompts", "none", *(["--resume", session] if session else [])]
     if plan["tool"] == "claude":
         # CLAUDE.md still loads by itself: only --setting-sources and --bare would leave it out.
@@ -141,7 +175,7 @@ def worker_command(plan, project, run_dir, cfg, session=None, shown=(), plan_onl
                "--permission-mode", "acceptEdits", "--permission-prompts", "none",
                "--add-dir", str(run_dir),
                "--allowedTools", *cfg["claude_allowed_tools"],
-               "--disallowedTools", *cfg["claude_denied_tools"]]
+               "--disallowedTools", *cfg["claude_denied_tools"], *closed_to_workers()]
         if session:
             cmd += ["--resume", session]
         return cmd
@@ -175,17 +209,35 @@ CHAT_OFF = ("shell_tool", "unified_exec", "apps", "plugins", "view_image", "imag
             "browser_use", "browser_use_external", "computer_use", "in_app_browser", "hooks", "goals", "tool_suggest",
             "sleep_tool", "shell_snapshot", "skill_mcp_dependency_install", "workspace_dependencies", "memories", "remote_plugin")
 READER = Path(__file__).with_name("reader.py")
-READER_TOOLS = ("list_files", "read_file", "search", "git_status", "git_log", "git_show", "git_diff", "git_branches")
+FILE_TOOLS = ("list_files", "read_file", "search")
+READER_TOOLS = (*FILE_TOOLS, "git_status", "git_log", "git_show", "git_diff", "git_branches")
 
 
-def chat_command(plan, project, instructions, session=None, shown=()):
-    """The command for one reply in `baton app`. The message goes in on stdin, and shown is the pictures that go with it. It has no tools of its own: only
-    reader.py, which reads files and git in this one project. Your settings, skills, hooks and connectors stay out."""
-    reads = [sys.executable, "-I", str(READER), str(project)]
+def ollama_command(model, project=None, instructions="", files_only=False):
+    """One local turn. Without an explicit project the runner has no tools."""
+    cmd = [sys.executable, "-I", str(READER.with_name("ollama.py")), model, instructions]
+    if project is not None:
+        cmd += [os.path.realpath(project), os.path.realpath(baton_home())]
+        if files_only:
+            cmd.append("--files-only")
+    return cmd
+
+
+def chat_command(plan, project, instructions, session=None, shown=(), files_only=False):
+    """The command for one reply in `baton app`, and for a review. The message goes in on stdin, and shown is the pictures that go with it. It has no
+    tools of its own: only reader.py, which reads files and git in this one project. Your settings, skills, hooks and connectors stay out.
+    files_only takes the git tools away. When the project holds baton's home, or is in it, the reader is told to keep out of it."""
+    if plan["tool"] == "ollama":
+        if shown:
+            raise ToolMissing("Ollama chat can't see pictures.")
+        return ollama_command(plan["model"], project, instructions, files_only=files_only)
+    home = os.path.realpath(baton_home())
+    overlap = reader.holds(home, os.path.realpath(project)) or reader.holds(os.path.realpath(project), home)
+    reads = [sys.executable, "-I", str(READER), str(project), *(["--keep-out", home] if overlap else []), *(["--files-only"] if files_only else [])]
     if plan["tool"] == "claude":
         server = {"mcpServers": {"project": {"command": reads[0], "args": reads[1:]}}}
         return [binary("claude"), "-p", *CLAUDE_PICTURES[:2 * bool(shown)], "--output-format", "stream-json", "--verbose", "--model", plan["model"], "--effort", plan["effort"],
-                "--tools", "", "--allowedTools", *(f"mcp__project__{t}" for t in READER_TOOLS),
+                "--tools", "", "--allowedTools", *(f"mcp__project__{t}" for t in (FILE_TOOLS if files_only else READER_TOOLS)),
                 "--strict-mcp-config", "--mcp-config", json.dumps(server), "--permission-mode", "dontAsk", "--permission-prompts", "none",
                 "--setting-sources", "", "--disable-slash-commands", "--system-prompt", instructions, *(["--resume", session] if session else [])]
 

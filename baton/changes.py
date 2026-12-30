@@ -9,6 +9,8 @@ workers touched is compared with that. The run's own baton does this, never the 
   changes.json       the counts: {"at", "files": [{"path", "how", "added", "removed", "why", "shared"}]}
   changes.diff.json  the lines themselves: {path: diff}
 
+footprint.py notes the rest of the project next to this, and uses these copies.
+
 Only git's own answers are used, through reader.py's git, which can't change anything or run another program. A count
 baton can't be sure of is left unknown, with the reason.
 """
@@ -22,7 +24,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import runs
+from . import footprint, runs
 from .reader import BIG, Git, No, shown
 
 COPIED = 60_000_000      # bytes of copies per job
@@ -262,11 +264,14 @@ class Counter:
                         (self.run.dir / "start" / "files" / kept["copy"]).unlink(missing_ok=True)
                         self.base["files"][path] = {"why": HIDDEN}
                 runs.save_private(self.run.dir / "start" / "base.json", self.base)
+                footprint.forget(self.run, self.secret)  # the whole project's record may have copies of them too
         return self.secret
 
     def others(self):
         """The files another job in this project edited while this one was going, by the times baton saw."""
         since, out = self.base["at"], set()
+        for gone in footprint.handed(self.run).values():  # jobs that were cleared away since
+            out.update(filter(None, (footprint.within(self.root, full) for full, edit in gone["edits"] if edit["t"] >= since)))
         try:
             folders = [e.path for e in os.scandir(runs.home() / "runs") if e.is_dir() and e.name != self.run.id]
         except OSError:

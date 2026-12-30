@@ -13,7 +13,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import chatsize, jobs, limits, runs, testruns, tools
+from . import chatsize, footprint, jobs, limits, runs, testruns, tools
 
 CANT_SEE = re.compile(r"^[\s*_`]*CANT_SEE_PICTURES\b[\s*_`:]*(.*)$", re.M)
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -26,8 +26,9 @@ BLOCKED = re.compile(r"operation not permitted|sandbox|read-only file system|per
                      r"could not resolve host|network is unreachable", re.I)
 
 
-def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None):
-    """shown is the names of the run's pictures to give it now. live counts what changed meanwhile (changes.Live)."""
+def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None, fixes=False):
+    """shown is the names of the run's pictures to give it now. live counts what changed meanwhile (changes.Live). fixes is for
+    a turn on what the review found."""
     project = Path(run.state["project"])
     s = run.state
     att = {"n": len(s["attempts"]) + 1, "plan": key, "tool": plan["tool"], "model": plan["model"],
@@ -37,11 +38,13 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
     if shown:
         att["pictures"] = list(shown)
     att["savings"] = dict(cfg["savings"])  # which were on, so jobs with and without one can be compared
+    if fixes:
+        att["fixes"] = True
     run.state["attempts"].append(att)
     run.save()
     grok = plan["tool"] == "grok"
     run.keep_tasks()
-    events = {"claude": ClaudeEvents, "codex": CodexEvents, "grok": GrokEvents}[plan["tool"]](att, project, run.dir, cfg)
+    events = {"claude": ClaudeEvents, "codex": CodexEvents, "grok": GrokEvents, "ollama": OllamaEvents}[plan["tool"]](att, project, run.dir, cfg)
     if plan["tool"] == "codex":
         events.earlier = run.state["attempts"][:-1]
     if plan["tool"] == "claude":
@@ -58,6 +61,8 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
         proc = subprocess.Popen(cmd, cwd=project, env=tools.clean_env(plan["tool"]), stdin=subprocess.PIPE, umask=tools.USER_UMASK,
                                 stdout=subprocess.PIPE, stderr=stderr, text=True)
         att["pid"], att["pid_started"] = proc.pid, runs.started_at(proc.pid)  # so `baton stop` only ever stops this one
+        if plan["tool"] == "ollama":
+            run.save()  # a model may be loading for some time before the first event
         if turn and grok:
             turn.worker(proc.pid)
         try:
@@ -77,7 +82,10 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
                     continue
                 before = len(att["actions"])
                 events.feed(event)
-                if live and any("edit" in x for x in att["actions"][before:]):
+                edited = [x["edit"] for x in att["actions"][before:] if "edit" in x]
+                footprint.saw(run, att, edited)
+                footprint.began(run, att, *events.under_way())
+                if live and edited:
                     live.changed.set()
                 att["said_at"] += [time.time()] * (len(att["messages"]) - len(att["said_at"]))
                 if events.session:
@@ -92,11 +100,18 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
             jobs.stop_worker(att)  # really gone, with what it started, before anything else touches the project
             if proc.poll() is None:
                 proc.kill()
+            footprint.cut_off(run, att)
             if grok:
                 run.collect_note(done=True)
             att["outcome"], att["detail"], att["ended"] = "interrupted", "stopped before it finished", runs.now()
             run.save()
             raise
+    footprint.cut_off(run, att)
+    if plan["tool"] == "ollama" and not events.complete:
+        if not att["errors"]:
+            from . import ollama
+            att["errors"].append(f"Ollama {plan['model']} at http://{ollama.HOST}:{ollama.PORT}{ollama.CHAT}: {ollama.PROTOCOL}")
+        att["messages"], att["said_at"], code = [], [], 1
     if plan["tool"] == "codex" and events.session:
         att["model_id"], att["confirmed_effort"] = codex_session_model(events.session)
         if not events.totals:  # it was cut off before it gave its totals, but its session file has them
@@ -110,6 +125,15 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
     att["ended"] = runs.now()
     run.save()
     return att
+
+
+def more_than_reading(event, allowed=tools.READER_TOOLS):
+    """For the chat and the reviewer: whether a tool says it has, or used, anything besides reader.py's `allowed` tools. The
+    command turns all of it off; this notices if a new version of the tool ever brings something back."""
+    if event.get("type") == "system" and event.get("subtype") == "init":
+        return bool(set(event.get("tools") or []) - {f"mcp__project__{t}" for t in allowed})
+    item = event.get("item") if isinstance(event.get("item"), dict) else {}
+    return item.get("type") == "web_search" or (item.get("type") == "mcp_tool_call" and item.get("server") != "project")
 
 
 def used_before(earlier, session):
@@ -236,7 +260,7 @@ def checks(att, final):
 
 
 SUMMARY = re.compile(r"^[ \t*_`]*SUMMARY:[ \t*_]*(\S.*?)[ \t*_]*$", re.M)
-BOOKKEEPING = re.compile(r"^[ \t]*(RESULT|CHECKS|ALREADY_FAILING|RUN_YOURSELF|NOT_RUN|MISSING|DECIDED|MIGRATION|CHANGES_NEXT):.*$\n?|^[ \t]*```[ \t]*baton-plan\b(?s:.*?)(?:^[ \t]*```[ \t]*$\n?|\Z)|^[ \t*_`]*SUMMARY:.*$\n?", re.M)
+BOOKKEEPING = re.compile(r"^[ \t]*(RESULT|CHECKS|ALREADY_FAILING|RUN_YOURSELF|NOT_RUN|MISSING|DECIDED|MIGRATION|CHANGES_NEXT):.*$\n?|^[ \t]*```[ \t]*baton-plan\b(?s:.*?)(?:^[ \t]*```[ \t]*$\n?|\Z)|^[ \t*_`]*SUMMARY:.*$\n?|^[ \t*_`-]*REVIEW[ \t]+\d+[ \t*_`]*:[ \t*_`]*(?i:fixed|rejected)\b.*$\n?", re.M)
 
 
 def answer_text(text):
@@ -281,6 +305,7 @@ class Events:
         self.att, self.project, self.run_dir, self.session = att, project, str(run_dir), None
         self.test_pattern = re.compile(cfg["test_command_pattern"], re.I)
         self.expected = cfg.get("expected_claude_models", {})
+        self.pending = {}  # calls that haven't come back yet: id -> (tool, what it was given)
 
     def doing(self, name, args):
         """What the worker has just begun, for "Working". Whatever comes back from it puts an end to it."""
@@ -305,18 +330,37 @@ class Events:
         if path not in self.att["files"]:
             self.att["files"].append(path)
 
-    def ran(self, command, failed, output):
-        # Text inside heredocs is data (often the handoff note), not commands.
-        visible = HEREDOC.sub("", runs.plain(command))
-        checks_only = SHELL_TEST.sub(" ", visible)  # `test -e file` is a shell check, not a test run
+    def under_way(self):
+        """(files that edits which haven't come back yet are changing, files that such commands are changing)."""
+        edits, commands = [], []
+        for name, args in self.pending.values():
+            args = args if isinstance(args, dict) else {}
+            if name in EDIT_TOOLS | GROK_EDITS:
+                edits.append(str(args.get("file_path") or args.get("notebook_path") or "?"))
+            elif name == "file_change":
+                edits += [str(c.get("path", "?")) for c in args.get("changes") or []]
+            elif args.get("command"):
+                commands += self.writes(HEREDOC.sub("", runs.plain(str(args["command"]))))
+        return edits, commands
+
+    def writes(self, visible):
+        """The files a shell command changes, as far as its words say: it leaves no edit event."""
         at = re.match(r"\s*cd\s+(['\"]?)([^\s'\";&|]+)\1\s*(?:&&|;|\n)", visible)  # paths after it start there
         at = os.path.join(self.project, os.path.expanduser(at.group(2)) if at else "")
         wrote = [p for p in shell_writes(visible) if not os.path.isdir(os.path.join(at, p))]
-        for path in dict.fromkeys(os.path.normpath(os.path.join(at, p)) for p in wrote + moved(visible, at)):  # files changed by the shell leave no edit event
-            self.touched(path)
-        blocked = bool(failed and BLOCKED.search(output or ""))
+        return list(dict.fromkeys(os.path.normpath(os.path.join(at, p)) for p in wrote + moved(visible, at)))
+
+    def ran(self, command, failed, output, blocked=None):
+        # Text inside heredocs is data (often the handoff note), not commands.
+        visible = HEREDOC.sub("", runs.plain(command))
+        checks_only = SHELL_TEST.sub(" ", visible)  # `test -e file` is a shell check, not a test run
         is_test = bool(self.test_pattern.search(checks_only))
-        self.att["actions"].append({"t": time.time(), "ran": visible.strip()[:160], "failed": bool(failed), "test": is_test})
+        if not blocked:
+            for path in self.writes(visible):
+                self.touched(path)
+            self.att["actions"].append({"t": time.time(), "ran": visible.strip()[:160], "failed": bool(failed), "test": is_test})
+        if blocked is None:  # Only external CLIs need a guess from their output.
+            blocked = bool(failed and BLOCKED.search(output or ""))
         if is_test:
             test = {"command": command[:500], "failed": bool(failed),
                     "before_edits": not self.att["files"], "output_tail": (output or "")[-800:], "found": testruns.read(output)}
@@ -332,7 +376,6 @@ class ClaudeEvents(Events):
 
     def __init__(self, *a):
         super().__init__(*a)
-        self.pending = {}
         self.helped, self.squeezed = False, 0  # whether helper agents ran, and the tokens each compaction read
 
     def feed(self, e):
@@ -510,10 +553,15 @@ class CodexEvents(Events):
             item = e.get("item") or {}
             if item.get("type") == "command_execution":
                 cmd = item.get("command")
-                self.doing("shell", {"command": " ".join(cmd) if isinstance(cmd, list) else cmd})
+                given = {"command": " ".join(cmd) if isinstance(cmd, list) else cmd}
+                self.pending[item.get("id")] = ("shell", given)
+                self.doing("shell", given)
+            elif item.get("type") == "file_change":
+                self.pending[item.get("id")] = ("file_change", item)
         elif kind == "item.completed":
             self.att["now"] = ""
             item = e.get("item") or {}
+            self.pending.pop(item.get("id"), None)
             sort = item.get("type") or item.get("item_type")
             if sort == "agent_message" and item.get("text", "").strip():
                 self.att["messages"].append(item["text"])
@@ -543,6 +591,50 @@ class CodexEvents(Events):
             before = {k: sum(a["tokens"][k] for a in self.earlier if self.session and a.get("session") == self.session) for k in total}
             own = all(total[k] >= before[k] for k in total)
             self.att["tokens"].update({k: total[k] - before[k] for k in total} if own else total)
+
+
+class OllamaEvents(CodexEvents):
+    """Native streams have no thread. Only the local dispatcher reports effects."""
+    complete = False
+    request_size = None
+
+    def feed(self, e):
+        kind, item = e.get("type"), e.get("item") or {}
+        if kind == "ollama.response":
+            self.att["model_id"] = e["model"]
+            self.att.setdefault("responses", []).append(e)
+        elif kind == "ollama.usage":
+            self.use(e["usage"])
+        elif kind == "ollama.command":
+            command = e["command"]
+            if e["blocked"] and (not command.strip() or not re.fullmatch(r"[\w./:= -]+", command)):
+                self.att["blocked"].append("command not run: " + repr(command)[:200])
+            else:
+                self.ran(command, e["failed"], e["output"], blocked=e["blocked"])
+        elif item.get("type") == "mcp_tool_call":
+            name = item["tool"]
+            if kind == "item.started":
+                args = item["arguments"]
+                if name == "edit_file":
+                    self.pending[item["id"]] = ("Edit", {"file_path": args["path"]})
+                if name in ("list_files", "search"):
+                    self.att["now"] = "Searching the project"
+                else:
+                    self.doing("Edit" if name == "edit_file" else name, args)
+            elif kind == "item.completed":
+                self.pending.pop(item["id"], None)
+                self.att["now"] = ""
+                if name == "edit_file" and item["status"] == "completed":
+                    self.touched(item["path"])
+                elif item["status"] == "failed" and name != "run_command":
+                    self.att["blocked"].append(f"{name} failed: {item.get('path', '')[:150]}".strip())
+        elif kind in ("turn.completed", "error") or (kind == "item.completed" and item.get("type") == "agent_message"):
+            tokens = self.att["tokens"]
+            before = tokens["input"] + tokens["cached"]
+            super().feed(e)
+            if kind == "turn.completed":
+                self.request_size = (tokens["input"] + tokens["cached"] - before) or None
+                self.complete = bool(self.att.get("responses") and self.att["messages"] and not self.att["errors"])
 
 
 WRITES = [re.compile(p) for p in (

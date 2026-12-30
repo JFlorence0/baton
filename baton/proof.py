@@ -1,14 +1,16 @@
 """`baton show <run>`: the evidence for one run, from what the tools themselves reported. Read-only."""
-from . import counting, finding
+from . import counting, finding, reviewed
 from .balance import numbers_lines
 from .config import describe
 from .overview import short, status_of
-from .runs import plain
+from .runs import GONE, gone, plain
 from .workers import answer_text
 
 
 def show(run, cfg):
     s = run.state
+    if gone(s):
+        return numbers_only(run)
     atts = s["attempts"]
     body, problems = [], []
     for i, a in enumerate(atts):
@@ -17,6 +19,10 @@ def show(run, cfg):
         body.append(f"  {a['n']}. {a['plan']:8} asked for {describe(a)}; {reported}")
         detail = f": {a['detail']}" if a.get("detail") else ""
         body.append(f"     session {a.get('session') or 'none'} · {a.get('outcome') or 'unfinished'}{detail}"[:220])
+        if a["tool"] == "ollama" and a.get("responses"):
+            last = a["responses"][-1]
+            body.append(f"     http://{last['host']}:{last['port']}{last['path']} · {len(a['responses'])} completed stream(s)"
+                        f" · last stream {last['frames']} frames, done ({last['done_reason']})")
         why = takeover_reason(atts, i, s)
         if why:
             body.append(f"     {why}")
@@ -46,6 +52,7 @@ def show(run, cfg):
         lines.append(f"  {result:8}{plain(t['command']).splitlines()[0][:150]}" + ("  (before any edit)" if t["before_edits"] else ""))
     if not run.tests():
         lines.append("  none")
+    lines += reviewed.evidence(s)
     for label, items in (("MISSING here, so it couldn't finish", s.get("missing")), ("not run here, for you to run", run.not_run()),
                          ("already failing before the run (not counted)", _all(atts, "already_failing")),
                          ("blocked", _all(atts, "blocked")),
@@ -61,6 +68,16 @@ def show(run, cfg):
     return "\n".join(lines)
 
 
+def numbers_only(run):
+    """A run of a deleted chat: what it used and how it ended, with none of its text."""
+    s = run.state
+    body = [f"  {a['n']}. {a['plan']:8} {a['tool']} {a.get('model_id') or a['model']} {a['effort']} · {a.get('outcome') or 'unfinished'}"
+            for a in s["attempts"]]
+    return "\n".join([f"run {s['id']} · {s['route']} · {status_of(run)}", GONE, f"project: {s['project']}",
+                      f"started {s.get('started') or 'unknown'}, last update {s['updated']}", "attempts:"] + (body or ["  none"])
+                     + counting.of_run(run, short) + [finding.line(run)] + reviewed.numbers(s))
+
+
 def reported_model(a, cfg):
     """What the tool said it ran, and every way that differs from what baton asked for."""
     wrong = []
@@ -72,6 +89,13 @@ def reported_model(a, cfg):
         if want and not got.startswith(want):
             wrong.append(f"asked for {a['model']}, which should be {want}, but Claude Code reported {got}")
         return f"Claude Code reported {got} (it doesn't report effort)", wrong
+    if a["tool"] == "ollama":
+        got = a.get("model_id")
+        if not got:
+            return "Ollama didn't report a model (unconfirmed)", wrong
+        if got != a["model"]:
+            wrong.append(f"asked for {a['model']}, but Ollama reported {got}")
+        return f"Ollama reported {got} (model defaults)", wrong
     if a["tool"] == "grok":
         got = a.get("model_id")
         if not got:
@@ -108,7 +132,8 @@ def balance_lines(s):
     if d.get("off"):
         return [f"balance: off, because {d['off']}"]
     head = "SHIFTED to the backup" if d.get("shifted") else "stayed on the first choice"
-    return [f"balance ({d['setting']}): {head}", f"  {d['line']}", "  the numbers behind it, as the tools reported them:"] \
+    setting = "usage gap" if d.get("gap_tool") else d["setting"]
+    return [f"balance ({setting}): {head}", f"  {d['line']}", "  the numbers behind it, as the tools reported them:"] \
         + numbers_lines(d, "    ")
 
 
@@ -124,6 +149,8 @@ def takeover_reason(atts, i, s=None):
         return ""
     before = atts[i - 1]
     if a["plan"] == before["plan"]:
+        if a["tool"] != before["tool"] or a["model"] != before["model"]:
+            return f"handoff: the configured model changed from {describe(before)}"
         return ""
     if a["plan"] == "escalate":
         after = "because it gave up" if before.get("outcome") == "not_finished" else "after failed checks"

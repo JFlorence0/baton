@@ -8,7 +8,7 @@ import re
 import time
 from pathlib import Path
 
-from . import balance, card
+from . import balance, card, reviewed
 
 STATES = {"done": "✓ Done", "check": "⚠︎ Done, check a test", "unfinished": "✕ Not finished", "working": "Still working", "waiting": "Waiting for you", "stopped": "■ Stopped"}
 REPORTS = {"done": "✓ Done", "needs_decision": "Waiting for you", "not_finished": "✕ Not finished", "checks_failed": "✕ Checks failed"}  # the rest: stopped
@@ -25,7 +25,7 @@ def job(run, shown):
     if on and shown["doing"]:
         blocks.append(f"Now: {shown['doing']}")
     blocks += [tasks(shown["tasks"]), files(found["files"], found["totals"], on), tests(shown["tests"], shown["state"], full["failing_before"], on),
-               section("Decided for you", [f"- {x}" for x in shown["decided"]]), section("For you", [f"- {x}" for x in shown["for_you"]])]
+               *review(shown["review"], full["review"]), section("Decided for you", [f"- {x}" for x in shown["decided"]]), section("For you", [f"- {x}" for x in shown["for_you"]])]
     asked = [(card.plain_question(a["asked"]), a["answer"]) for a in s.get("answers", [])]
     if shown["question"]:
         asked.append((shown["question"], ""))
@@ -97,6 +97,15 @@ def tests(t, state, before, on):
     if state != "check":
         out.append(section("Failing before it started, says the worker", [f"- {x}" for x in before]))
     return "\n\n".join(x for x in out if x)
+
+
+def review(shown, lists):
+    """The review's line, what to check, and the full report's lists."""
+    if not shown:
+        return []
+    return [section("Review", [lists["line"]]), section("Check this", [f"- {x}" for x in reviewed.check_this(shown)]),
+            section("Files the reviewer didn't see", [f"- {x}" for x in lists["unseen"]]), section("Rejected findings", [f"- {x}" for x in lists["rejected"]]),
+            lists["fixes"]]
 
 
 # Words

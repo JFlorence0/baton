@@ -127,6 +127,8 @@ def cmd_run(args, project, cfg):
     repairs = overview.find(args.repair, project) if args.repair else None
     if args.repair and not repairs:
         raise ConfigError(f"there's no run '{args.repair}' in this project to repair.")
+    if repairs and repairs.state.get("cleared"):
+        raise ConfigError(f"run {repairs.id} belongs to a deleted chat, so there's nothing left to repair it from.")
     areas.named(args.area or [], cfg)  # a typo stops here, before any model is asked
     loaded = pictures.load(args.picture or [])  # so does one that isn't a picture
     choice = router.choose(args.task, cfg, args.route, context=PART if args.part else plan_text[:2000], reviewed=args.reviewed, plan=plan_text, pictures=len(loaded), part=args.part)
@@ -144,7 +146,7 @@ def cmd_run(args, project, cfg):
     choice["areas"] = areas.look_up(names, cfg, project)
     for text in areas.lines(choice["areas"], how):
         print(text)
-    balanced = balance.decide(cfg, choice["route"], project, args.no_balance)
+    balanced = balance.decide(cfg, choice["route"], project, args.no_balance, pictures=bool(loaded))
     if balanced["line"]:
         print(balanced["line"])
     elif args.dry_run:
@@ -158,7 +160,7 @@ def cmd_run(args, project, cfg):
         print(f"dry run: {asked}. Project {project}, config {Path(cfg['source']).name}")
         run_dir = runs.home() / "runs" / "<run-id>"
         for label, p in (("first", first), ("backup", backup), ("third", third)):
-            why = p and (tools.missing(p["tool"]) or engine.blind(p, {"plan_only": args.plan_only}))
+            why = p and (tools.missing(p["tool"]) or engine.blind(p, {"plan_only": args.plan_only, "pictures": loaded}))
             if why:
                 print(f"{label + ':':8}{describe(p)}: not available ({why})")
             elif p:
@@ -166,7 +168,8 @@ def cmd_run(args, project, cfg):
         if choice["areas"]:
             print("the worker is told:" + areas.prompt(choice["areas"]).rstrip())
         if "escalate" in route:
-            print(f"after {cfg['failed_checks_before_escalate']} failed checks: {describe(plan(route['escalate'], cfg))}")
+            up = engine.plan_for(cfg, choice["route"], "escalate", balanced)
+            print(f"after {cfg['failed_checks_before_escalate']} failed checks: {describe(up) if up else 'stop'}")
         return 0
     return engine.start(cfg, project, choice, plan_text, balanced, loaded, args.plan_only, planned_by(args.plan) if args.part else None,
                         args.keep_going, repairs)
@@ -212,6 +215,9 @@ def cmd_continue(args, project, cfg):
             print(f"baton: nothing unfinished in {project}. `baton status --all` lists every run.{skipped}")
             return 1
         run = waiting[0]
+    if run.state.get("cleared"):
+        print(f"baton: run {run.id} belongs to a deleted chat, so there's nothing left to continue.")
+        return 1
     state = overview.status_of(run)
     if state == "running":
         print(f"baton: run {run.id} is still running (pid {run.state['pid']}).")
@@ -277,7 +283,7 @@ def cmd_dismiss(args, project, cfg):
         return code
     changed = False
     for run in chosen.values():
-        what = f"{run.id} ({overview.status_of(run)}): {' '.join(run.state['task'].split())[:60]}"
+        what = f"{run.id} ({overview.status_of(run)}): {' '.join(runs.task_of(run.state).split())[:60]}"
         if bool(run.state.get("dismissed")) != args.undo:  # already the way you asked
             print(f"{'not dismissed, so nothing to undo' if args.undo else 'already dismissed'}: {what}")
             continue
@@ -393,6 +399,8 @@ def cmd_show(args, project, cfg):
 
 def show(cmd):
     """A command for display: program name only, long tool lists shortened to a count."""
+    if "--worker" in cmd and cmd[2] == str(tools.READER.with_name("ollama.py")):
+        cmd = cmd[:-1] + ["<command rules from config>"]
     for flag in ("--allow", "--deny"):  # Grok takes one flag per rule
         at = [i for i, part in enumerate(cmd) if part == flag]
         if at:

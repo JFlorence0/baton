@@ -212,7 +212,7 @@ class LiveJobs(AppTest):
         self.assertEqual((first["why"], first["switched"]), ("the fake sorter said so", ""))
         self.assertIn("gpt-6-luna: ", first["reason"])
         self.assertEqual((last["model"], last["why"]), ("gpt-6.2-sol medium", "named at the start of the task"))
-        self.assertIn("Claude 5-hour is 90% used, Codex 10%, so starting on gpt-6.2-sol medium", last["switched"])
+        self.assertIn("Claude is 90% used and Codex is 10% used, more than 20 points apart, so starting on gpt-6.2-sol medium", last["switched"])
         self.assertEqual((last["plans"], last["events"][0]["text"]), (last["switched"], last["switched"]))
 
     def test_a_job_whose_baton_died_says_so_and_can_be_retried(self):

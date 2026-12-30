@@ -218,6 +218,7 @@ class EveryChat(SidebarTest):
             self.make_chat(f"c{n}", f"Chat {n}", ago=60 + n * 24 * HOUR, says=[("you", f"About thing {n}")], jobs=jobs)
         page = self.browse("chats")
         page.wait(self.READY)
+        self.assertEqual(page.js("document.querySelectorAll('#all-list .all-row > .open + .chat-menu-button').length"), 5)
         rows = page.js("[...document.querySelectorAll('#all-list .all-row')].map(e => [e.querySelector('.title + .sub').textContent, e.querySelector('.state').textContent])")
         self.assertEqual([state for _, state in rows], ["1 job · ✓ done", "2 jobs · 1 active", "1 job · 1 needs you", "1 job · ✕ error", "no jobs · idle"])
         for when, _ in rows:
@@ -283,7 +284,7 @@ class SettingsMenu(SidebarTest):
     def test_it_opens_above_its_row_and_only_you_close_it(self):
         self.chats(2)
         page = self.browse()
-        self.assertEqual(page.js("[...document.querySelectorAll('#settings > .bottom')].map(e => e.id)"), ["notify", "sounds", "voice", "app"])
+        self.assertEqual(page.js("[...document.querySelectorAll('#settings > .bottom')].map(e => e.id)"), ["notify", "sounds", "voice", "app", "dictionary"])
         self.assertFalse(page.js(self.OPEN))
         page.js("document.getElementById('settings-open').focus()")
         self.enter()

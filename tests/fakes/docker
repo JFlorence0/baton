@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""A pretend docker with one made-up Compose project called "shop". No real container is ever touched. In the folder FAKE_DOCKER:
+
+  services.json    what `docker compose config` says. "x-fake" in a service is for this file: {"exit": a one-time container's code,
+                   "health": how its health check stands once started}
+  containers.json  the containers, by number
+  calls.jsonl      every call, with its folder and STAGE from its environment, and each Ctrl+C that `up` got
+  off              Docker isn't running
+  hold             `up` waits before it touches a container, as if it were building
+  stubborn         `stop` fails
+"""
+import fcntl
+import json
+import os
+import signal
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+HERE = Path(os.environ["FAKE_DOCKER"])
+
+
+@contextmanager
+def containers():
+    """All of them, saved again afterwards. One program at a time."""
+    with open(HERE / "lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = HERE / "containers.json"
+        found = json.loads(path.read_text()) if path.exists() else {}
+        yield found
+        (HERE / "fresh").write_text(json.dumps(found))
+        os.replace(HERE / "fresh", path)
+
+
+def log(*what):
+    with open(HERE / "calls.jsonl", "a") as f:
+        f.write(json.dumps({"args": what, "cwd": os.getcwd(), "stage": os.environ.get("STAGE")}) + "\n")
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def halt(which, code=0):
+    with containers() as found:
+        for c in found.values():
+            if which(c) and c["State"]["Status"] == "running":
+                c["State"].update(Status="exited", ExitCode=code)
+
+
+def service_of(c):
+    return c["Config"]["Labels"]["com.docker.compose.service"]
+
+
+def up(args, services):
+    detached = "-d" in args
+    todo, wanted = [a for a in args if a in services] or list(services), []
+    while todo:
+        name = todo.pop(0)
+        if name not in wanted:
+            wanted.append(name)
+            todo += services[name].get("depends_on", {})
+    names = [(s, f"shop-{s}-{n}") for s in wanted for n in range(1, services[s].get("scale", 1) + 1)]
+    signal.signal(signal.SIGINT, lambda *_: interrupted(wanted))
+    while (HERE / "hold").exists():
+        time.sleep(0.05)
+    for service, name in names:
+        fake = services[service].get("x-fake", {})
+        with containers() as found:
+            same = next((c for c in found.values() if c["Name"] == "/" + name), None)
+            if same and same["State"]["Status"] == "running" and "--force-recreate" not in args:
+                say(f" Container {name}  Running")
+                continue
+            if same and "--force-recreate" in args:
+                del found[same["Id"]]
+                same = None
+            number = same["Id"] if same else os.urandom(8).hex()
+            state = {"Status": "exited" if "exit" in fake else "running", "ExitCode": fake.get("exit", 0), "StartedAt": f"at {time.time_ns()}"}
+            if "health" in fake:
+                state["Health"] = {"Status": fake["health"]}
+            found[number] = {"Id": number, "Name": "/" + name, "State": state, "Config": {"Labels": {
+                "com.docker.compose.service": service, "com.docker.compose.oneoff": "False"}}}
+        say(f" Container {name}  Started")
+    if detached:
+        return 0
+    say("Attaching to " + ", ".join(name for _, name in names))
+    while True:
+        with containers() as found:
+            if not any(c["State"]["Status"] == "running" for c in found.values() if service_of(c) in wanted):
+                return 0
+        time.sleep(0.1)
+
+
+def interrupted(wanted):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    log("ctrl-c")
+    os._exit(130 if not_running(wanted) else 137)
+
+
+def not_running(wanted):
+    """Read without the lock: the interrupted program may hold it."""
+    found = json.loads((HERE / "containers.json").read_text()) if (HERE / "containers.json").exists() else {}
+    return not any(c["State"]["Status"] == "running" for c in found.values() if service_of(c) in wanted)
+
+
+def main(args):
+    log(*args)
+    if args[0] != "compose":
+        if (HERE / "off").exists():
+            return 1
+        if args[0] == "inspect":
+            with containers() as found:
+                say(json.dumps([found[a] for a in args[3:]]))
+        elif args[0] == "stop":
+            halt(lambda c: c["Id"] in args[1:])
+        return 0
+    args = args[1:]
+    while args[0].startswith("-"):  # options of compose itself, each with a value here
+        args = args[2:]
+    services = json.loads((HERE / "services.json").read_text())
+    if args[0] == "config":  # works without Docker, as the real one does
+        say(json.dumps({"name": "shop", "services": {n: s for n, s in services.items() if "profiles" not in s or n in args}}))
+        return 0
+    if (HERE / "off").exists():
+        print("Cannot connect to the Docker daemon.", file=sys.stderr)
+        return 1
+    if args[0] == "ps":
+        with containers() as found:
+            say("\n".join(found))
+    elif args[0] == "stop":
+        if (HERE / "stubborn").exists():
+            return 1
+        halt(lambda c: service_of(c) in args[1:])
+    elif args[0] == "up":
+        return up(args[1:], services)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

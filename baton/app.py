@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import background, card, chats, checklist, config, copied, dashboard, dots, jobs, launch, onward, pictures, runs, signin, sounds, starter, update, usage, watch
+from . import background, card, chats, checklist, commands, config, copied,dashboard, dots, gitcard, jobs, launch, onward, pictures, runs, shells, signin, sounds, starter, terminals, update, usage, watch
 from .chats import No
 from .config import ConfigError
 from .pictures import NotAPicture
@@ -56,6 +56,8 @@ class App:
         self.asked, self.passed, self.failed = False, None, (None, "")  # a restart: wanted, the code that passed its trial, and the code that didn't with why
         self.access = {}  # project -> what keeps workers out of it, or None; only in the background
         self.watch = watch.Watch()
+        self.git_cards = gitcard.Cache()
+        self.shells = shells.Sessions()
         self.chats = chats.Chats(self.watch)
         self.settings_file = signin.folder() / "settings.json"
         try:
@@ -86,6 +88,12 @@ class App:
     def project(self):
         return self.settings["project"]
 
+    def select_project(self, path):
+        # Under the same lock as shell input. Even a quick switch away and back retires the old IDs.
+        if path != self.project:
+            self.shells.clean(all_sessions=True)
+            self.settings["project"] = path
+
     def picked(self, known):
         """The projects with a tab, in the order you picked them."""
         return [p for p in dict.fromkeys(self.settings["picked"]) if p in known][:PICKS]
@@ -96,7 +104,7 @@ class App:
             path, picked = self.pickable(body)
             if path not in picked:
                 self.settings["picked"] = self.with_one_more(picked, path)
-            self.settings["project"] = path
+            self.select_project(path)
             runs.save_private(self.settings_file, self.settings)
         return {}
 
@@ -116,10 +124,10 @@ class App:
                 n = picked.index(path)
                 picked.remove(path)
                 if path == self.project:
-                    self.settings["project"] = picked[max(0, n - 1)]
+                    self.select_project(picked[max(0, n - 1)])
             self.settings["picked"] = picked
             if self.project not in picked:  # its folder is gone, or there was none yet
-                self.settings["project"] = picked[0]
+                self.select_project(picked[0])
             runs.save_private(self.settings_file, self.settings)
         return {}
 
@@ -180,7 +188,7 @@ class App:
         ids = body.get("jobs")
         if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
             raise No("That isn't a list of jobs.")
-        fresh = {r.id: watch.seconds(r.state["updated"]) for r in self.watch.runs()
+        fresh = {r.id: watch.seconds(r.state["updated"]) for r in self.chats.runs()
                  if r.id in ids and r.state["project"] == self.project and watch.status_of(r) == "done" and not self.opened(r)}
         if fresh:
             with self.lock:
@@ -195,7 +203,8 @@ class App:
         return dict(j, dot=dots.of(j, self.opened(run)))
 
     def state(self, _):
-        every, mine = self.watch.runs(), self.chats.jobs()
+        with self.chats.lock:  # so a chat deleted right now takes its jobs along
+            whole, every, mine = self.watch.runs(), self.chats.runs(), self.chats.jobs()  # whole: also the runs of deleted chats
         here, needs, going, handled = {}, {}, {}, self.chats.onward.handled()  # what baton sees to itself doesn't need you
         shown, known = {}, {r.id for r in every}  # shown: project -> the dots its own is the most urgent of
         with self.chats.lock:
@@ -204,7 +213,7 @@ class App:
                 if asks:
                     needs[c["project"]] = needs.get(c["project"], 0) + asks
                 begins = any(m["kind"] == "job" and m["starting"] and m["job"] not in known for m in c["messages"])
-                shown.setdefault(c["project"], []).extend(dots.of_chat_itself(asks, c["busy"] or begins, onward.active(c) and not c.get("paused")))
+                shown.setdefault(c["project"], []).extend(dots.of_chat_itself(asks, c["busy"] or begins, self.chats.busy_itself(c)))
         for r in every:
             status = watch.status_of(r)
             if r.state["project"] == self.project or not (status == "done" and self.opened(r)):  # another project's old ones have nothing to show
@@ -222,7 +231,7 @@ class App:
                 routes = list(self.watch.config(self.project)["routes"])
             except ConfigError as e:
                 problem = f"This project's settings have a mistake, so nothing can start: {e}"
-        plans, thresholds = self.watch.plans(self.project or "")
+        plans, thresholds = self.watch.plans(self.project or "", every)
         others = [j for j in reversed(here.values()) if j["id"] not in mine]
         rest = [j for j in others if not in_sight(j)]
         listed = self.chats.listed(self.project, here)
@@ -230,12 +239,12 @@ class App:
             for j in c["jobs"]:
                 j.setdefault("dot", dots.of(j, False))  # one that's still choosing its route
             c["dot"] = dots.first(dots.of_chat_itself(c["asks"], c["busy"], c["going"]) + [j["dot"] for j in c["jobs"]])
-        known_projects = self.projects(every)
-        return {"code": self.code.running, "update": self.news_of_update(every), "login": self.login(), "blocked": self.access.get(self.project),
+        known_projects = self.projects(whole)
+        return {"code": self.code.running, "update": self.news_of_update(whole), "login": self.login(), "blocked": self.access.get(self.project),
                 "project": self.project, "problem": problem, "plans": plans, "thresholds": thresholds, "routes": routes,
-                "news": self.bell.news, "chime": self.bell.chime,
+                "news": self.bell.told(), "chime": self.bell.chime,
                 "sounds": dict(self.settings["sounds"], names=sounds.NAMES, by="server" if sounds.player() else "page"),
-                "chats": listed, "other": [j for j in others if in_sight(j)],
+                "chats": listed, "deleted": self.chats.deleting.listed(self.project), "other": [j for j in others if in_sight(j)],
                 "done": {"count": len(rest), "failed": sum(j["status"] in watch.NEEDS_YOU and not j["dismissed"] for j in rest), "dot": dots.first(j["dot"] for j in rest)},
                 "picked": self.picked(known_projects), "picks": PICKS,
                 "projects": [{"path": p, "name": os.path.basename(p) or p, "needs": needs.get(p, 0), "running": going.get(p, 0), "dot": dots.first(shown.get(p, ()))} for p in known_projects]}
@@ -245,12 +254,63 @@ class App:
         n, mine, handled = query.get("n", ""), self.chats.jobs(), self.chats.onward.handled()
         if not re.fullmatch(r"[1-9]\d{0,5}", n, re.A):
             raise No("That isn't a number of jobs.")
-        outside = (self.listed(r, watch.status_of(r), handled) for r in reversed(self.watch.runs()) if r.state["project"] == self.project and r.id not in mine)
+        outside = (self.listed(r, watch.status_of(r), handled) for r in reversed(self.chats.runs()) if r.state["project"] == self.project and r.id not in mine)
         rest = [j for j in outside if not in_sight(j)]
         return {"jobs": rest[:int(n)], "count": len(rest)}
 
     def search(self, query):
         return {"chats": self.chats.search(self.project, query.get("q", ""))}
+
+    def git(self, query):
+        project = self.project
+        if not project or query.get("project") != project:
+            raise No("This project was changed in another tab. Reload the page.")
+        data = self.git_cards.get(project)
+        if self.project != project:
+            raise No("This project was changed in another tab. Reload the page.")
+        return data
+
+    # Your dictionary of commands: not about any one project, and never part of api/state
+    def saved_commands(self, query):
+        return {"commands": commands.load(), "folder": self.project}
+
+    def save_command(self, body):
+        commands.save(body)
+
+    def delete_command(self, body):
+        commands.delete(body.get("name"))
+
+    # The terminal cards: the same in every project, and never part of api/state either
+    def terminals(self, _):
+        return terminals.listed()
+
+    def terminal_output(self, query):
+        return terminals.output(query.get("id"), query.get("since"))
+
+    def start_terminal(self, body):
+        return terminals.start(terminals.only(body, "name"), body.get("values"))
+
+    def stop_terminal(self, body):
+        terminals.stop(terminals.only(body, "id"))
+
+    def terminal_again(self, body):
+        return terminals.again(terminals.only(body, "id"))
+
+    def close_terminal(self, body):
+        terminals.close(terminals.only(body, "id"))
+
+    def shell_action(self, body, action):
+        with self.lock:
+            if self.closing or not self.project or body.get("project") != self.project:
+                raise No("This project is no longer open.")
+            if action == "open":
+                return self.shells.open(self.project, body)
+            return self.shells.use(self.project, body, close=action == "close")
+
+    def close_shells(self):
+        with self.lock:
+            self.closing = True
+            self.shells.clean(all_sessions=True)
 
     def job(self, query):
         run = self.run(query.get("id"))
@@ -338,7 +398,7 @@ class App:
             self.chats.onward.migrated(self.chats.get(self.project, text_of(body, "chat")), text_of(body, "message"))
 
     def run(self, run_id):
-        run = self.project and self.watch.run(run_id, self.project)
+        run = self.project and next((r for r in self.chats.runs() if r.id == run_id and r.state["project"] == self.project), None)
         if not run:
             raise No("That job isn't in this project.")
         return run
@@ -362,6 +422,7 @@ class App:
         tickets = body.get("pictures") or []
         text = "The answer is in the attached pictures." if tickets and not body.get("text") else text_of(body, "text")
         run = self.offered(body, "answer")
+        self.may_go_on(run, held=True)
         files = self.chats.waiting.paths(tickets, ("job", self.project, run.id))
         chat, names = self.chats.jobs().get(run.id), []
         if chat and files:  # they're part of its chat too, under the same names as in the job
@@ -401,12 +462,24 @@ class App:
             raise No(f"That job is {watch.status_of(run).replace('_', ' ')} now, so that can't be done.")
         return run
 
+    def may_go_on(self, run, held=False):
+        """Raises No when this job may not be picked up now: its chat is being deleted, or files are being put back in its project. held: a
+        chat that keeps going can keep an answer until then."""
+        with self.chats.lock:
+            chat = self.chats.jobs().get(run.id)
+            if chat:
+                self.chats.deleting.free(chat)
+            if not (held and chat and onward.on(chat)):
+                self.chats.deleting.ready(run.state["project"])
+
     def pick_up(self, body, what, flags, answer=None, names=()):
         """`baton continue` in the background, like a chat outside would do it. Returns once it's going."""
         run = self.offered(body, what)
-        with self.lock:
+        with self.chats.lock:  # its chat isn't deleted between this look and noting that the job is on its way
+            self.run(run.id)
             if run.id in self.chats.moving:
                 raise No("That's already on its way.")
+            self.may_go_on(run)
             self.chats.moving.add(run.id)
         try:
             shown = self.watch.card(run)
@@ -436,6 +509,28 @@ class App:
 
     def part(self, body):
         self.chats.part(self.project, text_of(body, "chat"), text_of(body, "part"), text_of(body, "do"))
+
+    def rename(self, body):
+        self.chats.rename(self.project, text_of(body, "chat"), body.get("title"))
+
+    # Deleting chats
+    def delete(self, body):
+        return self.chats.deleting.delete(self.project, body.get("chats"))
+
+    def restore(self, body):
+        return self.chats.deleting.restore(self.project, body.get("chats"))
+
+    def forget(self, body):
+        return self.chats.deleting.forget(self.project, body.get("chats"))
+
+    def leaving(self, body):
+        self.chats.deleting.keep(self.project, text_of(body, "chat"), body.get("on"))
+
+    def undo(self, query):
+        return {"undo": self.chats.deleting.undo_of(self.project, query.get("id"))}
+
+    def do_undo(self, body):
+        return self.chats.deleting.do(self.project, text_of(body, "chat"), body.get("do"))
 
     # Starting when you log in
     def login(self):
@@ -486,6 +581,9 @@ class App:
     def busy_with(self):
         """What a restart has to wait for, or None."""
         with self.chats.lock:
+            undoing = self.chats.deleting.at_work()
+            if undoing:
+                return undoing
             if self.chats.talking:
                 return "the chat has answered"
             if self.chats.moving or any(m["kind"] == "job" and m["starting"] for c in self.chats.all.values() for m in c["messages"]):
@@ -522,11 +620,18 @@ class App:
             while time.time() < until and self.project == project:
                 time.sleep(0.5)
 
-    READS = {"api/state": state, "api/done": done, "api/search": search, "api/job": job, "api/job/changes": changes, "api/chat": chat, "api/chat/carry": carry, "api/copy": copy}
-    ACTS = {"api/project": choose, "api/project/pick": pick, "api/project/add": add, "api/background": set_login, "api/restart": restart, "api/sounds": set_sounds, "api/sounds/hear": hear, "api/chat/send": send, "api/chat/stop": quiet, "api/chat/part": part,
+    READS = {"api/state": state, "api/git": git, "api/done": done, "api/search": search, "api/job": job, "api/job/changes": changes, "api/chat": chat, "api/chat/carry": carry, "api/chat/undo": undo, "api/copy": copy, "api/commands": saved_commands,
+             "api/terminals": terminals, "api/terminals/output": terminal_output}
+    ACTS = {"api/project": choose, "api/project/pick": pick, "api/project/add": add, "api/background": set_login, "api/restart": restart, "api/sounds": set_sounds, "api/sounds/hear": hear, "api/chat/send": send, "api/chat/stop": quiet, "api/chat/part": part, "api/chat/rename": rename, "api/chats/delete": delete, "api/chats/restore": restore, "api/chats/forget": forget, "api/chat/leaving": leaving, "api/chat/undo": do_undo,
             "api/chat/override": override, "api/chat/start": start, "api/chat/control": control, "api/chat/decide": decide, "api/chat/migrated": migrated, "api/seen": see,
-            "api/job/stop": stop, "api/job/answer": answer, "api/job/retry": retry, "api/job/handover": hand_over, "api/job/stronger": stronger, "api/job/dismiss": dismiss}
-    ANYWHERE = ("api/project", "api/project/pick", "api/project/add", "api/background", "api/restart", "api/sounds", "api/sounds/hear")  # the ones that aren't about the project the page is showing
+            "api/job/stop": stop, "api/job/answer": answer, "api/job/retry": retry, "api/job/handover": hand_over, "api/job/stronger": stronger, "api/job/dismiss": dismiss,
+            "api/commands/save": save_command, "api/commands/delete": delete_command,
+            "api/shell/open": lambda self, body: self.shell_action(body, "open"),
+            "api/shell/exchange": lambda self, body: self.shell_action(body, "exchange"),
+            "api/shell/close": lambda self, body: self.shell_action(body, "close"),
+            "api/terminals/start": start_terminal, "api/terminals/stop": stop_terminal, "api/terminals/again": terminal_again, "api/terminals/close": close_terminal}
+    ANYWHERE = ("api/project", "api/project/pick", "api/project/add", "api/background", "api/restart", "api/sounds", "api/sounds/hear",
+                "api/commands/save", "api/commands/delete", "api/terminals/start", "api/terminals/stop", "api/terminals/again", "api/terminals/close")  # the ones that aren't about the project the page is showing
 
     def act(self, path, body):
         if path not in self.ANYWHERE and body.get("project") != self.project:
@@ -801,16 +906,19 @@ def serve(project, behind=False):
     if behind and background.is_on():
         background.put_starter()
     tell(port=server.port, waiting=None)
-    work = [server.serve_forever, app.keep_grok_fresh, app.post_reports, app.listen]
+    work = [server.serve_forever, app.keep_grok_fresh, app.post_reports, app.listen, app.chats.deleting.keep_clearing]
     for one in work + ([lambda: app.keep_access(tell), keep_log_short] if behind else []):
         threading.Thread(target=one, daemon=True).start()
     print(f"baton app: http://{server.host}/" + ("" if behind else "\nPress Ctrl-C to stop the page. Jobs keep running without it."), flush=True)
     if not behind and not again:
         launch.open_page(server.port)
     while not told["end"]:
+        with app.lock:
+            app.shells.clean()
         if app.may_restart() and not told["end"]:
             server.shutdown()
             server.server_close()
+            app.close_shells()
             app.chats.lock.acquire()  # and kept: no job is being sent off while this process is replaced
             print("baton: restarting with the new code.", flush=True)
             os.set_inheritable(lock.fileno(), True)  # it's never let go of, so no other app gets in between
@@ -818,6 +926,7 @@ def serve(project, behind=False):
             os.execv(update.COMMAND[0], [*update.COMMAND, *sys.argv[1:]])  # the same process carries on with the new code, so its jobs and launchd notice nothing
         time.sleep(0.2)
     server.shutdown()
+    app.close_shells()
     app.chats.close()
     print("\nbaton: the page is closed. Jobs keep running; `baton app` shows them again.", flush=True)
     return 0

@@ -89,6 +89,61 @@ class Counting(DashboardTest):
         self.assertEqual(self.row(self.baton("stats")[1], "+ chat replies"), ["1", "2k", "30k", "400"])
         self.assertEqual(self.row(self.baton("stats", "--all")[1], "+ chat replies"), ["2", "4k", "60k", "800"])
 
+    def reviewed(self):
+        """A run with a review that found two things, one that found nothing, and one whose reviewer was out."""
+        self.baton("run", "hard: x")
+        path = self.runs()[0] / "state.json"
+        state = json.loads(path.read_text())
+        none = {"compaction": {"input": 0, "cached": 0, "output": 0}, "helpers": {"input": 0, "cached": 0, "output": 0}}
+        one = {"state": "done", "skip": None, "why": "", "tool": "codex", "model": "gpt-6.2-sol", "effort": "medium", "counted": True,
+               "tokens": {"input": 2000, "cached": 30000, "output": 400}, "extra": {}, "findings": [], "unseen": [], "dropped": 0, "untested": False}
+        found = [{"file": "app.py", "line": n, "kind": "bug", "problem": f"problem {n}", "fails": f"failure {n}", "is": how, "answer": why}
+                 for n, how, why in ((1, "fixed", "handled it"), (2, "rejected", "it can't happen"))]
+        state["reviews"] = [dict(one, findings=found, unseen=[{"path": "big.bin", "why": "a binary file"}], dropped=1),
+                            dict(one, tool="claude", model="sonnet", extra=none),
+                            dict(one, state="skipped", skip="plan", tokens={"input": 0, "cached": 0, "output": 0})]
+        state["attempts"].append(dict(state["attempts"][0], n=2, fixes=True))
+        path.write_text(json.dumps(state))
+        return state["id"]
+
+    def test_reviews_are_counted_apart(self):
+        run_id = self.reviewed()
+        for view in ("stats", "usage"):
+            out = self.baton(view)[1]
+            rows = [line.split() for line in out.split("review by", 1)[1].splitlines()[1:3]]
+            self.assertEqual(rows, [["gpt-6.2-sol", "1", "0", "2", "1", "1", "0", "1", "1", "2k", "30k", "400"],
+                                    ["sonnet", "1", "1", "0", "0", "0", "0", "0", "0", "2k", "30k", "400"]])
+            self.assertIn("didn't see every changed file, 1 file in all", out)
+            self.assertIn("fix turns after a review: 1 · input 1k · cached 5k · output 300 (already in the workers' own numbers)", out)
+            self.assertEqual(self.row(out, "workers, as listed above"), ["2", "2k", "10k", "600"])
+            self.assertEqual(self.row(out, "+ reviews"), ["2", "4k", "60k", "800"])  # the one that was skipped asked nobody
+            self.assertEqual(self.row(out, "= together")[1:], ["6k", "70k", "1k"])
+        self.assertIn("reviews                 4k · 60k · 800", self.baton("show", run_id)[1])
+
+    def test_show_lists_every_finding_and_every_file_not_seen(self):
+        out = self.baton("show", self.reviewed())[1]
+        for line in ("Reviewed by gpt-6.2-sol: 2 found, 1 fixed, 1 rejected, 1 file not seen",
+                     "1. fixed (bug): app.py:1: problem 1. How it fails: failure 1", "the worker said: handled it",
+                     "2. rejected (bug): app.py:2: problem 2. How it fails: failure 2", "the worker said: it can't happen",
+                     "left out: 1 finding without a real file, a line or how it fails", "not seen: big.bin: a binary file",
+                     "Reviewed by sonnet: nothing found", "Not reviewed: Codex's plan is out", "The fixes weren't reviewed again: "):
+            self.assertIn(line, out)
+
+    def test_without_reviews_there_is_no_block(self):
+        self.baton("run", "hard: x")
+        for view in ("stats", "usage"):
+            self.assertNotIn("review by", self.baton(view)[1])
+        self.assertNotIn("review:", self.baton("show", self.state()["id"])[1])
+
+    def test_a_review_cut_off_without_totals_is_undercounted(self):
+        run_id = self.reviewed()
+        path = self.runs()[0] / "state.json"
+        state = json.loads(path.read_text())
+        state["reviews"] = [dict(state["reviews"][1], state="cut off", tokens={"input": 0, "cached": 0, "output": 0})]
+        path.write_text(json.dumps(state))
+        self.assertIn("UNDERCOUNTED: a review was cut off", self.baton("show", run_id)[1])
+        self.assertIn("cut off before the end: 1 review", self.baton("stats")[1])
+
     def test_the_dashboard_has_the_same(self):
         self.scenario(claude=[{"do": "ok", "compacts": [90000]}])
         self.baton("run", "hard: x")

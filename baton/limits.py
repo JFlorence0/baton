@@ -16,7 +16,7 @@ WORDING = json.loads((Path(__file__).parent / "limits.json").read_text())
 def asked_too_often(tool, error_text):
     """The line that says this tool was sent requests too quickly, else None. That passes by itself: it is
     never a used-up plan, so check it before detect()."""
-    words = WORDING[tool]
+    words = WORDING.get(tool, {})
     for line in error_text.splitlines():
         if any(re.search(p, line, re.I) for p in words.get("not_wait", [])):
             continue
@@ -27,7 +27,9 @@ def asked_too_often(tool, error_text):
 
 def detect(tool, error_text):
     """Return {'raw': the line, 'resets': when or None} if this is a usage limit, else None."""
-    words = WORDING[tool]
+    words = WORDING.get(tool)
+    if not words:
+        return None
     for line in error_text.splitlines():
         if any(re.search(p, line, re.I) for p in words["not_limit"]):
             continue
@@ -81,7 +83,7 @@ def moment(words, hit):
 
 
 def reset_time(tool, line):
-    for pattern in WORDING[tool]["resets"]:
+    for pattern in WORDING.get(tool, {}).get("resets", []):
         m = re.search(pattern, line, re.I)
         if m:
             when = m.group(1).strip()

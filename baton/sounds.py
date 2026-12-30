@@ -29,7 +29,9 @@ TITLES = {"done": "Job finished", "needs_decision": "A job is waiting for you", 
           "reply": "The chat replied", "no_reply": "The chat couldn't answer",
           # a chat that keeps going: only when it needs you, and once at the end
           "decisions": "A decision is waiting for you", "migration": "A migration is waiting for you", "halted": "Everything stopped: three parts in a row failed",
-          "finished": "Everything is finished", "leftover": "Finished, but not everything worked"}
+          "finished": "Everything is finished", "leftover": "Finished, but not everything worked",
+          # a chat you wanted gone and that is still there
+          "kept": "A chat wasn't deleted", "undo_left": "An undo needs a look"}
 
 
 def settings(saved):
@@ -101,7 +103,7 @@ class Bell:
                 doubt.add(run.id)
                 continue
             self.known[run.id] = ended
-            if ended and not self.chats.quiet(run.id) and not (new and watch.seconds(run.state["updated"]) < self.began) and not yours(run, status):
+            if ended and not runs.gone(run.state) and not self.chats.quiet(run.id) and not (new and watch.seconds(run.state["updated"]) < self.began) and not yours(run, status):
                 self.add(status, job=run.id)
 
     def look_at_starts(self, doubt):
@@ -138,6 +140,7 @@ class Bell:
     # Telling
     def tell(self, batch, found):
         batch = [e for e in batch if not (e["job"] in found and found[e["job"]].state.get("dismissed"))]
+        batch = [e for e in batch if not (e["chat"] or {}).get("deleted") and not self.chats.deleting.has(e["job"])]  # deleted in the meantime
         if not batch:
             return
         chosen, kind = self.chosen(), "needs" if any(kind_of(e["what"]) == "needs" for e in batch) else "done"
@@ -160,13 +163,17 @@ class Bell:
             going = self.chats.still_going(chat, found, stopped)
             if going:
                 lines.append(f"{going} job{'' if going == 1 else 's'} still running in this chat")
-            elif e["what"] not in ("reply", "no_reply", "decisions", "migration", "halted", "finished", "leftover"):
+            elif e["what"] not in ("reply", "no_reply", "decisions", "migration", "halted", "finished", "leftover", "kept", "undo_left"):
                 needy = kind_of(e["what"]) == "needs" or self.chats.needing(chat, found)
                 lines.append("No other jobs in this chat are running" if needy else "All jobs in this chat are finished")
         else:
             lines.append(f"Started outside the app{where}")
         return {"n": self.number(), "title": TITLES.get(e["what"], "Job stopped"), "body": "\n".join(x for x in lines if x), "project": project,
                 "job": run.id if run else None, "chat": chat and chat["id"], "tag": e["job"] or f"chat-{chat['id']}"}
+
+    def told(self):
+        """The news for the page, without what was about a chat that is deleted now."""
+        return [n for n in self.news if not n["chat"] or n["chat"] in self.chats.all]
 
     def number(self):
         """Always higher than the last, also after a restart, so a page left open knows what's new."""

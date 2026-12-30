@@ -6,8 +6,8 @@
 
 You describe a coding task. Baton picks a route for it, runs it in **Claude Code** or **Codex**
 with the right model and effort, and if that plan's usage runs out partway through, it hands
-the work to a backup with a handoff note. Before a run starts, it can also start on the backup
-when the first choice's plan is running high and the other has more room ([Balancing](#balancing)).
+the work to a backup with a handoff note. When Claude and Codex are more than 20 percentage
+points apart in usage, it starts on the less used plan ([Balancing](#balancing)).
 You never pick a model. A route can also have an optional third choice, [Grok](#grok), for when both plans are out.
 
 ```
@@ -80,7 +80,12 @@ Everything baton saves goes in `~/.baton/`, never in your project:
   the output of commands they ran), baton's handoff note and the worker's own note.
 - `runs/<id>/start/`, `changes.json` and `changes.diff.json`: private copies of the files that had uncommitted changes when
   the run started (up to 2 MB each and 60 MB in all, never hidden or ignored files), and the lines the run changed since.
+- `runs/<id>/start/project.json.gz` and `end.json`: names, sizes, times and hashes of the project's files when the job
+  started and ended (hidden files by size and time only), so an undo can tell what the job changed. `runs/<id>/undo/`:
+  the job's version of what an undo put back, as copies and a patch.
 - `jobs/`: the output of background runs. `limits.jsonl`: every usage-limit message seen.
+- `commands.json`: your terminal dictionary, including full shell commands, working folders, argument names, categories and ready words.
+  `terminals/<id>/` keeps the definition and values each command started with, its status and up to 2 MB of recent output.
 - `grok.lock`: which run has Grok's turn, while a Grok worker runs.
 - `sorter.jsonl`: every call to the sorter: when, for which project and run, the model and its tokens. Not the task.
 - `runs/<id>/plan.md`: the whole plan, for a run that only planned.
@@ -102,7 +107,10 @@ can't write in `~/.baton`. Baton copies the note into the run folder as it chang
 
 Folders are made readable by you only (700) and files likewise (600); baton fixes older ones each
 time it runs. Nothing is uploaded anywhere and nothing is deleted for you: it's kept until you
-delete it. To delete one run, remove its folder; to delete everything, `rm -rf ~/.baton`.
+delete it. The one thing that happens later by itself is finishing a delete you asked for: a chat you delete in
+`baton app` can be restored for 14 days, and then only numbers are left of it and its jobs, so the totals in `baton stats`,
+`baton usage` and the dashboard stay the same (see [Deleting chats](#deleting-chats)). To delete one run by hand, remove its
+folder; to delete everything, `rm -rf ~/.baton`.
 
 ## A two-minute example
 
@@ -136,7 +144,7 @@ work to baton and answers quick questions itself. If a chat dies, open the other
 | Command | What it does |
 |---|---|
 | `baton run "<task>" [--route NAME] [--plan FILE [--part]] [--plan-only] [--picture FILE] [--area NAME] [--dry-run] [--no-balance] [--background] [--reviewed]` | Route and run a task. `-` as the task reads it from stdin. `--plan` gives the worker a spec or plan to follow, and with `--part` the task is one part of it. `--plan-only` writes a plan and changes nothing (see [Planning first](#planning-first)). `--picture` gives it a picture, and can be repeated. `--area` names the part of the project it's about (see [Areas](#areas)). `--no-balance` starts on the first choice whatever the plans' usage. `--reviewed` runs a task baton refused, for that one run, once you've checked it only mentions the action (see [Refusals](#refusals)). |
-| `baton continue [RUN] ["answer"] [--switch \| --stronger] [--background]` | Resume the latest unfinished run here (or RUN). Give an answer if it is waiting for a decision; `-` reads it from stdin. RUN is a full run id or its first 6 or more characters, from this project; anything else is taken as your answer. `--switch` hands it to the route's other choice, or to the next one when it has three. `--stronger` hands it to the route's own stronger model (`escalate`), if it has one. |
+| `baton continue [RUN] ["answer"] [--switch \| --stronger] [--background]` | Resume the latest unfinished run here (or RUN). Give an answer if it is waiting for a decision; `-` reads it from stdin. RUN is a full run id or its first 6 or more characters, from this project; anything else is taken as your answer. `--switch` hands it to the route's other choice, or to the next one when it has three. `--stronger` uses the same upgrade as failed checks, if available. |
 | `baton stop [RUN]` | Stop a running run and its worker, and save it so `baton continue` picks it up where it left off. Without RUN it stops the one running here. It only ever stops processes baton started. |
 | `baton wait [RUN]` | Wait for a `--background` run (up to 9 minutes per call) and print its report. |
 | `baton status [--all]` | Recent runs in this project. |
@@ -169,7 +177,7 @@ Runs in the last 7 days (this project): 9
   claude claude-opus-5-6             1     1      12k     190k       6k
   codex  gpt-6.2-sol                 3     3      35k     410k       9k
   handoffs 1 · moves up 1 · failures 1 (checks_failed 1) · waiting for you 0 · started on the backup by balancing 1
-    20260107-110512-4a7b  feature: Claude 5-hour is 81% used, Codex 22%, so starting on gpt-6.2-sol medium (codex)
+    20260107-110512-4a7b  feature: Claude is 81% used and Codex is 22% used, more than 20 points apart, so starting on gpt-6.2-sol medium (codex)
   usage checks (tiny Claude calls to refresh its numbers before balancing): 2 (haiku low), 2 got a report · input 7k · cached 1k · output 8
 
 Last 9 runs (this project; `baton show <id>` for the evidence):
@@ -178,8 +186,8 @@ Last 9 runs (this project; `baton show <id>` for the evidence):
   ...
 ```
 
-- **Where the numbers come from.** Claude Code reports usage in the events its workers print,
-  so the Claude line only changes when baton runs a Claude worker. Codex writes its usage into its
+- **Where the numbers come from.** Claude Code reports usage during worker runs, app chats and
+  usage checks. Codex writes its usage into its
   own session files (`~/.codex/sessions`), so the Codex line also reflects your own Codex chats.
   Baton reads only the usage lines near the end of the newest few files, and never a login file.
   Grok doesn't save its usage, so if you use Grok, baton asks the `grok` program each time.
@@ -202,11 +210,11 @@ run 20260107-110512-4a7b · feature · done
 mismatches: none
 task: add servings to the shopping list
 route: feature, because gpt-6-luna: a new feature in one area
-balance (yes): SHIFTED to the backup
-  balance: Claude 5-hour is 81% used, Codex 22%, so starting on gpt-6.2-sol medium (codex)
+balance (usage gap): SHIFTED to the backup
+  balance: Claude is 81% used and Codex is 22% used, more than 20 points apart, so starting on gpt-6.2-sol medium (codex)
   the numbers behind it, as the tools reported them:
-    claude: 5-hour 81% used, resets Thu 07 Jan 13:00; weekly 30% used, resets Mon 11 Jan 09:00 · reported 11:05 in a usage check (haiku)
     codex: 5-hour 22% used, resets Thu 07 Jan 14:40; weekly 12% used, resets Sun 10 Jan 18:45 · reported 10:52 in Codex's session files
+    claude: 5-hour 81% used, resets Thu 07 Jan 13:00; weekly 30% used, resets Mon 11 Jan 09:00 · reported 11:05 in a usage check (haiku)
     usage check: haiku low, ok, Claude Code reported claude-haiku-5-5
 attempts:
   1. backup   asked for gpt-6.2-sol medium (codex); Codex reported gpt-6.2-sol, effort medium
@@ -346,6 +354,118 @@ editor. Ctrl-C closes it. Jobs carry on without it, and the next `baton app` sho
   jobs still run, and opens the job when you click it. Browsers slow down a hidden tab, so one can be
   up to a minute late.
 
+### Terminals and Git
+
+The chat sits next to the sidebar. The 400px **Terminals** panel is on the right, with Git first.
+Below 1360px, use **Terminals** above the chat to open it and Escape to close it.
+
+**Git → Terminal** opens your interactive login shell in the selected project's folder, even
+outside a Git repository. Try `pwd`, then `read answer && echo "$answer"` and type a reply.
+Commands such as `git add`, `git commit`, `git push` and `docker image ls` run as you, with
+your account's permissions. You can change folders and access files outside the project.
+
+Use **Ctrl-C** to interrupt a command. Drag the lower right corner to resize the text display.
+While typing, Escape goes to the shell and Shift-Tab moves focus back to the buttons.
+**Status** brings back Git and **Details**. Choose **Terminal** again to resume the same shell.
+**Close shell**, changing projects (even in another tab), reloading or leaving the page, and
+restarting the app end the session. The app also closes the shell if it loses contact with the
+page for three minutes. Finish any work you want to keep before switching projects.
+Baton keeps shell output out of chat, worker inputs and saved-command logs. Your shell may
+still save command history.
+
+**Saved commands** and their cards below Git are shared across projects.
+
+1. In **Settings**, open **Terminal dictionary** and choose **+ Add command**.
+2. For a first try, name it `Baton sample` and enter `printf '%s\n' 'Baton sample is ready'`
+   in **Command**. Use the suggested project folder or enter an existing full path or a path
+   starting with `~`. Leave **Ready words** empty to see **Finished** on success.
+3. Optionally enter a **Category** such as `docker` or `database-migrations`. Baton saves
+   `Database Migrations` as `database-migrations` and groups commands in the dictionary.
+   Leave the category blank to put the command under **Uncategorized**.
+4. Click **Save**, then **Back to chat**. In **Terminals**, choose **+ New terminal**.
+   Choose the category you saved the command in, then choose `Baton sample` and click **Start**.
+   You can also type `Baton sample` and click **Start**. Use **Show output** to read what it printed.
+
+**All categories** shows every saved command. Names typed in the Start box ignore case, repeated spaces and one final full stop.
+
+**Passing values to a saved command**
+
+For an Expo project, add a command in **Terminal dictionary**. Set **Name** to `Run simulator`,
+**Argument names** to `Simulator` and **Folder** to the project folder. Enter this in **Command** and save it.
+
+```sh
+npx expo run:ios --no-install --device "$BATON_ARG_SIMULATOR"
+```
+
+In **+ New terminal**, type `Run simulator iPhone Duo` or `Run simulator iPhone 18 Pro` and click
+**Start**. You can also pick **Run simulator** and enter just `iPhone Duo` in **Simulator**.
+Keep the double quotes around the variable in the saved command. Type the value without adding
+quotes. Baton treats quotes, shell characters and spaces inside the value literally.
+
+An exact saved name wins. Otherwise Baton looks for commands that take arguments and uses
+the longest name followed by whitespace. With one argument, the rest of the line is its value, including the original
+case and internal spacing. With several, list their names separated by commas, for example
+`Simulator, Scheme`, and use `"$BATON_ARG_SIMULATOR"` and `"$BATON_ARG_SCHEME"` in the command.
+The picker shows one required field per name. Typing the name alone or typing a command with
+several arguments opens those fields when you click **Start**.
+
+**Run again** reuses values by argument name and asks for new input if a required name is missing.
+Values stay in the private card folder until you close or replace the card. Keep secrets out of
+these fields. The program can also print its arguments or expose them in the process list.
+
+**Managing cards**
+
+A name already running keeps its card. Start or **Run again** uses the current saved definition
+and replaces the old finished card and output. An active command keeps its original definition.
+**Stop** asks the command and its children to shut down. **Close** removes a finished card and
+its saved output. Saved commands have no interactive input. Their helper keeps running and records
+the result while the app is closed. If the Mac restarts or the helper dies before recording
+the result, the card may only know that the command ended.
+
+For supported Docker Compose launches, **Docker is running** means Docker confirmed all expected
+containers, including passing health checks where configured. A one-time container can finish
+successfully and still count. Detached launches must finish successfully first. For an attached
+launch, existing containers count once Compose reports it attached and kept them running.
+Ready words, if set, replace the ready line. The card can report a container going down later.
+Commands outside the supported Compose syntax run as ordinary commands.
+
+Git **Details** shows working changes and other branches. The unpushed count uses remote branches
+already known to this Mac. Reading status makes no network requests. The last push comes from local Git
+logs, which commonly expire entries after about 90 days and can be disabled. A squash-merged branch
+can still show commits because its original commits are absent from main's history.
+
+On a saved-command card, **Send to chat** appends the
+name and up to eight output lines to your draft for review. The lines can contain whatever the
+command printed. Claude's file tools and the chat's reader have explicit restrictions. Code run
+by Claude or Grok can still read these files as your account and can use the app's local sign-in
+key to reach the page. That code can already run commands as you. The added exposure is the saved
+commands and their output. Keep passwords and tokens out of both. See [how the panel works](HOW-IT-WORKS.md#the-terminals-panel).
+
+### Deleting chats
+
+The "⋯" on a chat has Rename and Delete. In "All chats", "Select" deletes several at once.
+
+- A chat goes at once when nothing in it is running and Baton is sure its jobs left nothing uncommitted. Otherwise it asks
+  first. Deleting leaves your files as they are.
+- With a job that isn't finished you choose **Delete when it finishes** (any other ending than done keeps the chat; "Keep it"
+  calls it off) or **Stop, undo and delete**: Baton stops the job, shows what it would put back, and puts nothing back until
+  you press "Undo and delete". With several chats selected, those are left out unless you choose for each.
+- An undo saves the job's version first, and "Put the job's changes back" undoes the undo.
+- Deleted chats wait 14 days in **Recently deleted**, at the bottom of "All chats". "Undo" or "Restore" brings back the chat, not
+  files that were put back. After 14 days, or "Delete for good", only numbers are left (this happens while `baton app`
+  runs). Claude, Codex and Grok keep their own session files, which Baton doesn't delete.
+
+**What an undo can't put back.** Only files Baton can prove the job changed and can restore exactly are put back; the rest
+stays and is listed with the reason:
+
+- files changed by a script, a formatter or you, also when the job had edited the same file before that
+- hidden files such as `.env`, and files git ignores
+- files over 2 MB, and anything past 60 MB of copies per job
+- anything in a project without git, in a repository inside the project, or outside the project
+- files committed since the job started, and what the job staged or committed in git
+- file times and Finder tags, databases, and anything the job did online
+- jobs that started before this version
+
 **Who can use the page.** It listens on 127.0.0.1 only. `baton app` opens it with a code that works once, for a minute, and your browser
 then keeps a cookie no script can read, until you run `baton app --sign-out`. The key behind it is in `~/.baton/app/key`, for you alone. A
 request without the cookie gets nothing but the logo and the app's name, and one from another website or for another host name gets nothing at all. Text
@@ -463,6 +583,59 @@ changes files anyway, the report lists them.
 Glob and Grep, Codex a read-only sandbox, and Grok is left out). The plan is printed whole and saved as `plan.md` in the run's
 folder. `baton run --plan <that file> --part "part 2: ..."` then does one part of it: the worker gets the whole plan
 and does only that part, and the sorter sorts the part by itself. The app's chat does this for you with big work, and starts the parts by itself ([The app](#the-app)).
+
+## Review
+
+**On by default.** To turn it off, put `"review": {"on": false}` in your project's `.baton.json`.
+
+When a worker says it's finished with nothing wrong in its tests, a model from the other company checks the work
+before baton calls it done. Codex (`gpt-6.2-sol medium`) checks Claude's and Grok's work, and Claude (`sonnet medium`) checks Codex's.
+
+- **What gets reviewed:** `hard`, `feature`, `backend` and `ui` jobs, and any sensitive job, whatever its route (`sensitive_route`,
+  a `sensitive_words` match in the task, or the sorter said so). `small`, `bulk`, `blog` and `docs` jobs aren't, unless sensitive.
+  A job that only plans, or changes no files, isn't reviewed.
+- **What the reviewer gets:** it starts fresh and can only list, read and search the project's files. It is given the task, your
+  answers and pictures, the plan if the job is part of one, the project's rules, this job's own changes and the test runs baton saw.
+  It never gets the worker's messages or notes.
+- **What happens to findings:** they go back to the same worker, in the same session, once. It fixes each one or says why it's
+  wrong, runs the tests again, and the job ends.
+- **What you see:** one line on the card and in the report, such as "Reviewed by gpt-6.2-sol: 2 found, 2 fixed", or "Not reviewed"
+  with the reason. Findings still open are under "Check this". The full report has the rejected ones with their reasons, and
+  `baton show` lists every finding.
+- **Stats:** `baton stats` and `baton usage` count, per reviewing model, reviews, findings and what came of them, skipped reviews
+  and the tokens, plus the tokens of the fix turns. These numbers survive deleting a chat. The findings' text doesn't.
+
+**Limits**
+
+- **It needs git.** Without it baton can't tell which lines are the job's, so the review is skipped and says so.
+- **One review per job, and one fix turn.** The fixes aren't reviewed again. A review that a stop or a crash cut off may be done again.
+- **"Files not seen"** counts changed files the reviewer didn't get whole: ones baton isn't sure are this job's or that another job
+  changed too, hidden, binary and too-big files, long or withheld diffs, files git ignores or outside the project, and files first
+  changed in the fix turn. The full report lists each with its reason. If none could be shown, it says "Not reviewed".
+- **It never fails a job.** If the other plan is out, the tool is missing, or the call errors, takes over 10 minutes or can't be
+  read, the review is skipped and the job ends as done.
+- **It uses your other plan.** Each review is one more call, and the fix turn adds to the worker's own tokens.
+- **A review is a second opinion, not proof.** It can miss bugs and can report ones that aren't there.
+
+**The check with real models** plants 5 bugs in tiny throwaway projects, next to correct changes, and makes at most 6 calls in all,
+counted in `scratch/live-review/calls.json`. The normal test run doesn't pick it up. Its first command asks no model:
+
+```sh
+python3 -m unittest discover -s tests -p live_review.py -k Readiness   # are both programs there, and the network?
+python3 -m unittest discover -s tests -p live_review.py                # the real calls
+```
+
+It passed on 29 December 2026, and reviews went on by default: **5 of 5 planted bugs caught, no false alarm on the 2 correct changes**,
+in 6 calls (all answered).
+
+| Reviewer | Calls | Input tokens | Cached | Output | Cost |
+|---|---|---|---|---|---|
+| `gpt-6.2-sol medium` | 3 | 5,900 | 77,877 | 885 | Codex gives no dollar figure |
+| `sonnet medium` | 3 | 4,928 | 4,956 | 803 | $0.028 by Claude's own figure |
+| All | 6 | 10,828 | 82,833 | 1,688 | |
+
+These were tiny projects, so a review of real work reads more and costs more. The calls tried only the reviewer. The fix turn is
+tested with pretend tools.
 
 ## Using less
 
@@ -598,83 +771,92 @@ Codex sandbox are the same as always, and the worker is still told not to deploy
 
 ## Balancing
 
-Before a run starts, baton looks at how much of each plan is left, and can start on the route's
-backup instead of its first choice. It decides once, when the run starts. A running task is never
-moved, and `baton continue` stays on the same tool unless you pass `--switch`.
+Before each run, baton compares Claude and Codex when one is the route's first choice and the
+other is its backup. **If they're more than 20 percentage points apart, the less used plan
+starts.** This works in both directions, even on `hard` with `"balance": "no"`. Neither plan
+has to be running high. Grok stays out of the comparison.
 
-It starts on the backup only when both of these are true:
-
-- **The first choice's plan is running high.** Its 5-hour window is 75% or more used, or its
-  weekly window is 15 or more points ahead of pace. Pace is the share of the week that has passed:
-  60% used halfway through the week is 10 points ahead. Pace is ignored in a weekly window's
-  first 24 hours, and a 5-hour window that resets within 15 minutes is no reason to shift.
-- **The backup's plan clearly has more room.** It isn't running high itself, and it has at least
-  20 points more left in the window that triggered the shift.
-
-There's one exception: **a first choice that has hit its limit.** Starting there only wastes a start,
-so the run starts on the backup as long as the backup hasn't hit its own limit, even if it's running
-high. Baton knows a plan is out from a window at 100%, a limit a run hit since the last report, or
-a usage check that Claude refused. Once the window resets, this no longer applies.
-
-It works both ways, Claude to Codex and Codex to Claude. If both plans are running high, the run
-starts on the first choice and says so. A number baton doesn't have means the first choice:
-baton never guesses. Every run on a balancing route prints one line saying why, and so does a dry
-run:
+Baton takes the higher of each plan's 5-hour and weekly percentages used. For example, Claude
+at 12% for five hours and 84% for the week counts as 84%. Codex at 8% and 5% counts as 8%.
+A run or dry run prints the choice and its reason.
 
 ```
 $ baton run "feature: add a cooking timer to each recipe step"
 baton → feature: sonnet medium (claude), backup gpt-6.2-sol medium (codex) · named at the start of the task
-balance: Claude 5-hour is 81% used, Codex 22%, so starting on gpt-6.2-sol medium (codex)
+balance: Claude is 84% used and Codex is 8% used, more than 20 points apart, so starting on gpt-6.2-sol medium (codex)
 ```
 
-Other lines you may see:
+Each new run checks again. At exactly 20 points or less the usual route rules apply. To change
+the threshold, put `"balance": {"max_gap": 15}` in `.baton.json`. Omitting `max_gap` gives you 20.
+Set it to `0` to turn off just the gap rule. `--no-balance` skips all balancing for one run,
+and `"balance": {"on": false}` skips it for every run.
 
-```
-balance: Codex weekly is 70% used with 50% of the week gone, Claude 30%, so starting on sonnet low (claude)
-balance: Claude 5-hour 40% used, weekly 22% used with 35% of the week gone: not running high, so starting on sonnet medium (claude)
-balance: Claude 5-hour is 81% used, and Codex 5-hour is 78% used: both are running high, so starting on sonnet medium (claude)
-balance: Codex has hit its 5-hour limit and Claude still has room (5-hour 79% used but it resets in 1h, weekly 40% used with 75% of the week gone), so starting on sonnet low (claude)
-balance: Claude 5-hour is 81% used, but Codex's usage is unknown (no report yet), so starting on sonnet medium (claude)
-balance: Claude 5-hour is 81% used, and Codex weekly is 80% used with 50% of the week gone: both are running high, so starting on sonnet medium (claude)
-```
+**Where the numbers come from.** Baton reads Codex's session files and the latest Claude
+report from a worker, app chat or usage check. When Claude's report is needed and is missing
+or over 30 minutes old, baton makes one small haiku call with no tools or project. That can
+happen even on a dry run or when Claude is the backup. Checks are saved in
+`~/.baton/checks.jsonl` and counted in `baton usage`.
 
-If a balanced run's backup then hits a real usage limit, it hands over to the first choice in the
-usual way, with the handoff note.
+A window that reset since the report counts as 0% used for balancing. `baton usage` shows
+it as unknown until the next report. If any window is missing, baton skips the gap comparison
+and uses the route's usual rules. `baton show` lists the numbers behind the decision.
 
-**Where the numbers come from.** The same places as `baton usage`. Codex's come from its own
-session files. Claude's come from the last report a Claude worker printed. When that's more than
-30 minutes old, baton makes one tiny call to haiku, with no tools and no project, only to get a
-fresh report. It does that only when a balancing route needs Claude's number. Each check is saved
-in `~/.baton/checks.jsonl` and counted in `baton usage`.
+**The usual route rules** apply when the gap doesn't decide.
 
-**A window that has reset since its last report has room.** For the decision it counts as 0%
-used, and the plan's other window is still checked. `baton usage` keeps showing it as `unknown`,
-because baton doesn't know the new number, and the balance line says so:
+- `"no"` (also the default when omitted) keeps the first choice.
+- `"ask"` stops before starting if the first choice is running high or out, with exit code 5.
+  Only a gap that moves the run to a usable, less used backup bypasses that stop.
+  A route with `"backup": "stop"` has no backup to take the job.
+- `"yes"` can start on the backup if the first choice is running high. The backup must have
+  at least 20 points more room in **each** window that triggered the shift and mustn't be
+  running high itself. If the first choice is out, any room on the backup will do.
+  Baton recognizes a limit from a full window, a limit hit since the last report or a
+  Claude usage check refused because the plan ran out.
 
-```
-balance: Claude 5-hour is 81% used, Codex 5-hour: reset since last report, treated as empty, so starting on gpt-6.2-sol medium (codex)
-```
+A plan runs high at 75% used in five hours, unless that window resets within 15 minutes.
+Weekly usage runs high at 15 points ahead of pace after the first 24 hours. For example,
+65% used halfway through the week is 15 points ahead. These thresholds are separate from
+`max_gap`.
 
-A plan that has never reported a number is unknown, and baton never shifts work onto it.
+**Once a run starts**, `baton continue` keeps the decision. When the gap picked a plan,
+upgrades after failed checks or unfinished work stay on that plan. If the usual upgrade
+would cross plans, baton looks for a different model or effort on the same plan among
+stronger routes. If none is configured, the run stops for you. A real limit or a model
+that can't handle the job can still cause a handoff, and you can request one with
+`baton continue --switch`. Balancing leaves the app chat model and the other company's
+review of finished work alone.
 
-**Each route says whether it balances**, with `"balance"`:
+## Ollama
 
-- `"yes"`: as above.
-- `"no"`: always start on the first choice, and switch only on a real limit. For work you want to
-  keep on one model, such as sync, auth or database changes. A route without the setting is `"no"`.
-- `"ask"`: for a route whose backup is `stop` because a batch can't change models partway, such
-  as illustrations in one style. If its plan is running high, baton doesn't start the run, tells
-  you, and exits with code 5:
+Ollama is opt-in for worker routes and page chat. This checkout's default routes use Claude and Codex.
+A project's `routes` object replaces the entire example route table. Copy all the routes you want to
+keep into `.baton.json` before overriding a slot in an inherited route.
 
-  ```
-  balance: Claude 5-hour is 81% used. The art route can't switch models partway, so baton didn't start it. Start it anyway with --no-balance, or wait for Claude's reset (5-hour at Thu 07 Jan 16:00).
-  ```
+Replace `"third": "grok-4.7 medium"` with `"third": "ollama:qwen3.8:27b default"` to switch an
+existing Grok third slot. Restore `"third": "grok-4.7 medium"` to roll back. A third slot requires
+a backup plan. Ollama also works in `first`, `backup` and `escalate` under the usual route rules.
+For page chat, set `"chat": {"first": "ollama:qwen3.8:27b default", "backup": "ollama:qwen3.8:27b default"}`.
+Restore the previous pair on rollback, or remove the key if the project previously inherited it.
+Change the tag after `ollama:` to select another installed model. Use `default` for the model's own
+reasoning settings.
 
-**An explicit choice wins.** `--no-balance` turns it off for one run. `"balance": {"on": false}`
-in `.baton.json` turns it off for every route. The thresholds are in the same object (see Config).
+Run Ollama on `127.0.0.1:11434` with the exact local tag installed and native tool calling available.
+Baton's bundled Python runner checks `POST /api/show` and streams newline-delimited JSON from
+`POST /api/chat`. It needs no API key, environment setting or separate client CLI. Ollama handles
+text only. Page chat and planning use read-only tools. Workers can make confined edits, and commands
+require an approved argument form and a verified macOS sandbox. Local connection, model and
+protocol errors stop without an automatic cloud retry.
 
-Balancing only chooses where a run starts, from what the tools report. It doesn't measure money or
-usage saved, and baton makes no claim about either.
+Mixed configurations can still use cloud models for sorting, refusal judgments even with `--route`,
+balancing checks, picture fallback, escalation, review and jobs launched from chat. Review selects
+Codex for Ollama work when review applies. Usage views can still refresh billing for historical Grok runs.
+
+With Ollama already running, run `python3 -m unittest discover -s tests -p live_ollama.py` to exercise
+the worker and page chat in a disposable project. The smoke test isolates Baton state, blocks cloud
+executables and checks the loopback peer, completed streams and file-read round trips. Run it
+from the checkout in an environment that permits localhost connections, a temporary app listener
+and process inspection with `ps`. The test prints transport evidence for the worker, page chat
+and page chat follow-up.
 
 ## Grok
 
@@ -765,15 +947,16 @@ where the settings you name replace only those ones.
 
 | Key | Meaning |
 |---|---|
-| `routes.*.first`, `backup` | A plan: a model and an effort, like `"sonnet medium"`. Claude models are the aliases `opus`, `sonnet`, `haiku` and `fable`, or a full `claude-` name; Codex models are `gpt-` names. Anything else is rejected, with the closest name suggested. `"backup": "stop"` means never switch models mid-task: stop and tell you. Grok models are `grok-` names. |
-| `routes.*.third` | Optional: a plan used only when the first choice and the backup are both out or can't run (see [Grok](#grok)). |
+| `routes.*.first`, `backup` | A model and effort, such as `"sonnet medium"`. Claude models use `opus`, `sonnet`, `haiku`, `fable` or a full `claude-` name. Codex uses `gpt-`, Grok uses `grok-`, and Ollama uses `ollama:<tag> default`. Set `"backup": "stop"` to stop when the first plan runs out. |
+| `routes.*.third` | Optional plan used when both the first plan and backup are out or unavailable. See [Grok](#grok) and [Ollama](#ollama). |
 | `routes.*.use_for` | What the sorter reads to pick the route. Be concrete. |
 | `routes.*.cost` | 1 (cheapest) to 5 (strongest), used when the sorter is unsure. |
-| `routes.*.escalate` | A stronger plan to move up to after `failed_checks_before_escalate` (2) failed attempts, or as soon as a worker says it didn't finish, unless something it needs isn't there. Without one, a worker that gives up hands over to a stronger route's first choice (`default_route` if that's stronger). |
-| `routes.*.balance` | `"yes"`, `"no"` or `"ask"`: whether a run may start on the backup when the first choice's plan is running high (see [Balancing](#balancing)). Missing means `"no"`. |
+| `routes.*.escalate` | A stronger model to use after `failed_checks_before_escalate` (2) failed attempts or when a worker gives up. Without one, only a worker that gives up can move to a stronger route. A [usage gap](#balancing) keeps upgrades on the chosen plan. |
+| `routes.*.balance` | `"yes"`, `"no"` (default) or `"ask"` controls high usage and limit decisions. The [usage gap](#balancing) applies to all three. |
 | `areas` | A map of the project: where each part lives, so workers start there (see [Areas](#areas)). Empty by default. |
-| `balance` | `on` (true; false turns balancing off for every route), `five_hour_high` (75: percent used), `weekly_ahead_of_pace` (15: points), `weekly_ignore_first_hours` (24), `more_room` (20: points), `ignore_five_hour_reset_within_minutes` (15), `claude_check_after_minutes` (30) and `claude_check` (`"haiku low"`: the model for the usage check). |
+| `balance` | `on` (true by default, false disables balancing), `max_gap` (20 points, 0 disables only the gap rule), `five_hour_high` (75% used), `weekly_ahead_of_pace` (15 points), `weekly_ignore_first_hours` (24), `more_room` (20 points), `ignore_five_hour_reset_within_minutes` (15), `claude_check_after_minutes` (30) and `claude_check` (`"haiku low"`). |
 | `default_route`, `sensitive_route`, `sensitive_words` | When the sorter can't be reached, sync/auth/payments words send a task to `sensitive_route` and the rest go to `default_route`. When the sorter is unsure about `sensitive_route`, the same words keep the task on it (see [How a route is chosen](#how-a-route-is-chosen)). |
+| `review` | The check of finished jobs by the other company's model (see [Review](#review)): `on` (true: on by default), `codex` (`"gpt-6.2-sol medium"`, checks Claude's and Grok's work), `claude` (`"sonnet medium"`, checks Codex's), each with effort `low` or `medium`, and `on_for` and `off_for` (route names; a sensitive job is reviewed anyway). A project's `review` replaces only the keys it names. |
 | `savings` | Four ways to use less of your plans, each true or false (see [Using less](#using-less)). |
 | `refuse` | Patterns for the words of tasks baton won't run (deploys, store releases, OTA updates, publishing, running a release script, migrations, social posting, production), each with the command to show you. A match makes the sorter decide whether the task asks for the action or only mentions it (see [Refusals](#refusals)). |
 | `claude_allowed_tools`, `claude_denied_tools` | What Claude workers may run, in Claude Code's permission syntax. Anything not allowed is denied. Put your test commands here (see Limits: this is a guardrail, not a sandbox). Grok workers get the `Bash(...)` commands from both lists; other entries in the denied list are for Claude only. The example also denies `Artifact`, `ArtifactComments` and `ArtifactData` (see above), so keep them if you write your own list. |
@@ -782,7 +965,7 @@ where the settings you name replace only those ones.
 | `translation_script` | If set, workers add English strings only and tell you to run this. |
 | `codex_cant_run` | Tests Codex's sandbox can't run, such as ones that need a local database. Codex workers skip them, run what they can, and baton lists the skipped ones for you to run. |
 | `expected_claude_models` | What `opus`/`sonnet`/`haiku` should resolve to. Baton warns when the installed Claude Code maps them differently, which usually means it needs updating. |
-| `chat` | The models you talk to in `baton app`: a `first` and a `backup`, Claude or Codex. |
+| `chat` | The `first` and `backup` plans for `baton app`. Choose Claude, Codex or Ollama. |
 | `chat_size` | When the app suggests a new chat, in tokens: `tip_from` (50000), `warn_over` (120000), `firm_over` (200000: firmer words), and `away_minutes` (60). |
 | `sorter`, `test_command_pattern` | The sorting plans, and how baton spots test commands in a worker's events. |
 
@@ -842,6 +1025,7 @@ Claude Code has no sandbox by default. It asks before each `baton` command until
   it's there. A worker that leaves the line out is caught only when its reason clearly says the same, so some still move up.
 - **Checks are the worker's own.** Baton judges a result by the worker's final `CHECKS:` line, or
   else by the last test command it ran. Baton doesn't run your test suite itself.
+- **The review has limits of its own** (see [Review](#review)).
 - **Some tests can't run under Codex.** Its sandbox has no network, not even localhost. A test it
   stops is listed as "NOT run here, run these yourself", never as passed. Set `codex_cant_run`
   so Codex workers know which tests not to try, or route that work to Claude first.
@@ -860,6 +1044,14 @@ Claude Code has no sandbox by default. It asks before each `baton` command until
 
 ## What isn't proven yet
 
+Terminal checks used disposable Git repositories, sample shell commands, headless page tests and a
+pretend Docker. They covered saving and starting by name, keeping a command alive when the app
+closes, stopping child processes, and showing Docker readiness and failures. Live Docker startup,
+container failure reporting and graceful Stop still need a check on your Mac. The Claude tests
+check the rules Baton passes to its tools. Check the refusal in a live Claude session as well.
+If Baton starts at login, try a saved command there too, since macOS gives it a different
+environment and may give it different folder access.
+
 Run for real (tiny tasks, both tools): normal runs, a handoff after a worker was cut off (both
 directions), a decision answered with `baton continue` (both tools, same session resumed), a
 failed check retried in the same session (both tools), a move up from sonnet to opus after two
@@ -872,6 +1064,9 @@ one run that balancing started on Codex (with temporary low thresholds). Not yet
   baton recognised Codex's 20 times and Claude's 7 times, each with its reset time. After a Codex limit, Claude took over 13 runs,
   and finished 11 of them. The other way round, all 7 times Claude ran out, Codex was out too. A limit whose words
   baton doesn't know would look like an ordinary error, and none has been seen.
+- **The review, on real work.** Real models have reviewed only the 6 tiny planted changes ([Review](#review)), so how many bugs
+  it catches in real jobs, how often it raises a false alarm there and what it costs aren't known. No real worker has done a fix
+  turn: that is tested with pretend tools only.
 - **The savings settings, beyond a job's start.** The smaller start was measured with one call. Not yet known: whether workers really read less
   when asked to, and whether that or having no helper agents costs quality; how many jobs `unsure_hard_lower` changes (in one week's
   runs, nearly every job it could have touched was protected work, so expect little); and whether planning big work first uses less in total.

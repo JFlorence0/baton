@@ -1,10 +1,11 @@
 """The chats in `baton app`: a model that can only read the project, and the jobs it asks baton for.
 
-A chat is one file, ~/.baton/chats/<id>.json, and the app is the only one that writes it. Each model keeps its
-own session. A message brings a session what it hasn't seen yet, so reports and the other model's part of the
-talk reach it, and a new session gets the whole conversation. The chat never starts anything itself: it writes a
+A chat is one file, ~/.baton/chats/<id>.json, and the app is the only one that writes it. Claude and Codex keep
+their own sessions. A message brings a session what it hasn't seen yet, so reports and the other model's part of the
+talk reach it. A new session or a stateless Ollama reply gets the saved conversation. The chat writes a
 job request, and baton starts that as an ordinary background run, with its refusals, routing and limits.
 In a chat that keeps going (the default), it writes all of them at once, and onward.py works through them.
+A deleted chat has "deleted" in its file. It's kept apart from the others here, so nothing looks at it or goes on in it; see deleting.py.
 """
 import contextlib
 import json
@@ -19,7 +20,8 @@ import threading
 import time
 import traceback
 
-from . import card, carry, chatsize, checklist, config, jobs, limits, onward, pictures, planning, prompts, resets, runs, search, tools, watch, workers
+from . import card, carry, chatsize, checklist, config, deleting, jobs, limits, ollama, onward, pictures, planning, prompts, resets, runs, search, tools, watch, workers
+from .workers import more_than_reading
 
 NEWS_MAX = 60000     # characters of earlier conversation a session is given
 REPLY_SECONDS = 900  # for one answer
@@ -48,15 +50,21 @@ class Chats:
         self.folder = runs.home() / "chats"
         self.folder.mkdir(parents=True, exist_ok=True)
         self.waiting = pictures.Waiting(self.folder / "waiting")
-        self.all = {}
+        self.all, self.bin = {}, {}  # chat id -> chat; the deleted ones that can still be restored are in bin
+        self.deleting = deleting.Deleting(self, clock)
         for path in self.folder.glob("*.json"):
             try:
                 chat = json.loads(path.read_text())
-                self.all[chat["id"]] = chat
+                chat_id = chat["id"]
             except (OSError, ValueError, KeyError, TypeError):
                 continue  # damaged: left alone, not shown
+            if chat.get("cleared"):
+                continue  # only its numbers are left
+            (self.bin if chat.get("deleted") else self.all)[chat_id] = chat
             if chat.get("busy"):
                 chat["busy"], chat["sessions"] = None, {}  # its session may have half an answer, so start from what's saved
+                if chat.get("deleted"):
+                    continue
                 if onward.on(chat):
                     self.onward.cut_short(chat)
                     self.save(chat)
@@ -67,8 +75,19 @@ class Chats:
     def get(self, project, chat_id):
         chat = self.all.get(chat_id)
         if not chat or chat["project"] != project:
-            raise No("That chat isn't in this project.")
+            raise No("That chat was deleted." if self.bin.get(chat_id, {}).get("project") == project else "That chat isn't in this project.")
         return chat
+
+    def rename(self, project, chat_id, title):
+        if not isinstance(title, str) or title != "".join(title.splitlines()) or "\0" in title:
+            raise No("Enter a title on one line, from 1 to 120 characters.")
+        title = title.strip()
+        if not 1 <= len(title) <= 120:
+            raise No("Enter a title on one line, from 1 to 120 characters.")
+        with self.lock:
+            chat = self.get(project, chat_id)
+            self.save(dict(chat, title=title))
+            chat["title"] = title
 
     def add(self, chat, kind, **more):
         with self.lock:
@@ -93,9 +112,15 @@ class Chats:
                     self.save(chat)
 
     def save(self, chat):
-        if chat["id"] in self.whole:
+        if chat["id"] in self.whole or chat["id"] in self.deleting.cleared:
             return
         runs.save_private(self.folder / f"{chat['id']}.json", chat)
+
+    def runs(self):
+        """Every run except those of deleted chats. The chat's own file decides: `binned` in a run follows it a moment later."""
+        with self.lock:
+            here, away = ({job for c in some.values() for job in deleting.owned(c)} for some in (self.all, self.bin))
+        return [r for r in self.watch.runs() if r.id in here or not (r.id in away or runs.gone(r.state))]
 
     def jobs(self):
         """Job id -> its chat, for every job a chat started."""
@@ -107,8 +132,13 @@ class Chats:
         with self.lock:
             mine = sorted((c for c in self.all.values() if c["project"] == project), key=lambda c: -c["updated"])
             return [{"id": c["id"], "title": c["title"], "updated": c["updated"], "asks": self.onward.asks(c), "busy": bool(c["busy"]),
-                     "going": onward.active(c) and not c.get("paused"),  # also between two of its jobs
+                     "going": self.busy_itself(c), "leaving": deleting.leaving(c), "undo": deleting.brief_undo(c),
                      "jobs": [b for b in (briefs.get(m["job"]) or starting(m) for m in reversed(c["messages"]) if m["kind"] == "job") if b]} for c in mine]
+
+    @staticmethod
+    def busy_itself(chat):
+        """Whether baton is at work here, also between two of its jobs, or on putting files back."""
+        return bool(onward.active(chat) and not chat.get("paused")) or deleting.undo_state(chat) in deleting.AT_WORK
 
     def search(self, project, asked):
         """Where these words are in this project's saved chats, with the titles their jobs' cards have."""
@@ -124,12 +154,12 @@ class Chats:
                 models = self.watch.config(project)["chat"]
             except config.ConfigError:
                 models = {"first": "none", "backup": "none"}
-            away = chat["first_back"] > time.time()
+            away = first_is_away(chat, models)
             hidden = ("flags", "by", "tell")
             size = self.size(chat)
             reading = self.talking.get(chat_id, {}).get("reading", [])
             return {"id": chat["id"], "title": chat["title"], "busy": chat["busy"], "looked": len(reading), "reading": reading[-READING_SHOWN:], "model": models["backup" if away else "first"],
-                    "model_why": f"{models['first']} hit its limit" if away else "", "parts": checklist.shown(chat, self.watch), "size": size, "onward": self.onward.shown(chat),
+                    "model_why": f"{models['first']} hit its limit" if away else "", "parts": checklist.shown(chat, self.watch), "size": size, "onward": self.onward.shown(chat), "leaving": deleting.leaving(chat), "undo": deleting.brief_undo(chat),
                     "messages": [{k: v for k, v in m.items() if k not in hidden} for m in chat["messages"]]}
 
     # Its size, and a new chat in time
@@ -140,7 +170,7 @@ class Chats:
             cfg = self.watch.config(chat["project"])
         except config.ConfigError:
             return None
-        key = "backup" if chat["first_back"] > time.time() else "first"
+        key = "backup" if first_is_away(chat, cfg["chat"]) else "first"
         session, limits = chat["sessions"].get(key) or {}, cfg["chat_size"]
         tokens, said = session.get("size"), chatsize.last_said(chat)
         if not tokens or session.get("plan") != " ".join(cfg["chat"][key].split()):
@@ -208,6 +238,10 @@ class Chats:
                 raise No("The chat is still answering your last message.")
             if chat and carried:
                 raise No("Only a new chat can take a note along.")
+            if chat:
+                self.deleting.free(chat)
+            if direct and not (onward.on(chat) if chat else keep):  # one that keeps going waits by itself
+                self.deleting.ready(project)
             old = self.get(project, carried["from"]) if carried else None
             loaded = [pictures.read(path) for path in self.waiting.paths(tickets or [], ("chat", project, chat_id or ""))]
             if not chat:
@@ -277,6 +311,9 @@ class Chats:
             m = next((m for m in chat["messages"] if m["id"] == message_id and m["kind"] == kind), None)
             if not m or m.get("done"):
                 raise No("That was already started." if m else "There's nothing to start there.")
+            self.deleting.free(chat)
+            if not onward.on(chat):
+                self.deleting.ready(project)
             m["done"] = time.time()
             if onward.on(chat):
                 s = onward.step_of(chat, m.get("job")) if m.get("job") else None
@@ -306,6 +343,8 @@ class Chats:
             chat = self.get(project, chat_id)
             if not do or (what not in ("on", "off") and not onward.on(chat)):
                 raise No("That can't be done here.")
+            if what in ("on", "off") or deleting.in_undo(chat):
+                self.deleting.free(chat)
             do(chat)
         if what == "stop_all":
             self.stop(project, chat_id)
@@ -325,23 +364,30 @@ class Chats:
                 if onward.on(chat):
                     ended = self.onward.answered(chat, onward.asked(chat), ended)
                 self.save(chat)
-            if ended:
+            if ended and not chat.get("deleted"):
                 self.heard(chat, ended)
 
     def answer(self, chat):
         """Ask the first choice, or the backup while the first is out. A limit moves on to the other one, once.
         Returns what you should hear: 'reply', 'not_started' or 'no_reply', or None when a job is on its way or you stopped it."""
         cfg = self.watch.config(chat["project"])
-        key, out, waits = "backup" if chat["first_back"] > time.time() else "first", {}, {}
+        key, out, waits = "backup" if first_is_away(chat, cfg["chat"]) else "first", {}, {}
         while True:
             plan = config.plan(cfg["chat"][key], cfg)
+            local = plan["tool"] == "ollama"
             name, other = f"{plan['model']} {plan['effort']}", "backup" if key == "first" else "first"
+            if local:
+                name = "ollama:" + name
             missing = tools.missing(plan["tool"])
             got = {"how": "limit", "why": f"can't run here ({missing})"} if missing else self.ask(chat, key, plan, name, cfg)
             if got["how"] == "said":
-                if got["older"]:
-                    self.add(chat, "note", text=f"{name} was given this chat's latest {pictures.MOST} pictures. Older ones left out: {', '.join(got['older'])}.")
-                return self.said(chat, got["text"], name, got["session"])
+                with self.lock:
+                    if local and self.talking[chat["id"]]["stopped"]:
+                        got = {"how": "stopped"}
+                    else:
+                        if got["older"]:
+                            self.add(chat, "note", text=f"{name} was given this chat's latest {pictures.MOST} pictures. Older ones left out: {', '.join(got['older'])}.")
+                        return self.said(chat, got["text"], name, got["session"])
             if got["how"] == "stopped":
                 self.add(chat, "note", text="You stopped the answer.")
                 return None
@@ -350,7 +396,8 @@ class Chats:
             if got["how"] == "lost":
                 continue
             if got["how"] == "error":
-                self.add(chat, "note", text=f"{name} couldn't answer: {got['why']}. Send a message to try again.")
+                why = got["why"] if local else f"{name} couldn't answer: {got['why']}"
+                self.add(chat, "note", text=f"{why.rstrip('.')}. Send a message to try again.")
                 return "no_reply"
             out[key] = f"{name} {got['why']}"
             if key == "first" and got["how"] != "blind":
@@ -369,7 +416,11 @@ class Chats:
             key = other
 
     def ask(self, chat, key, plan, name, cfg):
+        tool = plan["tool"]
+        local = tool == "ollama"
         with self.lock:
+            if local:
+                chat["sessions"].pop(key, None)
             known = chat["sessions"].get(key) or {}
             known = known if known.get("plan") == name and known.get("on", False) == onward.on(chat) else {}  # a setting changed, so it's a new conversation for this model
             session, last = known.get("id"), chat["messages"][-1]["n"]
@@ -380,13 +431,17 @@ class Chats:
             given = [name for name in given if name not in gone]
             files = self.files(chat, given)
             stands = "\n".join(x for x in (checklist.told(chat, self.watch), self.onward.told(chat, not session)) if x)
-            prompt = message_for(chat, session, known.get("seen", 0), about_pictures(given, older, gone), stands)
+            try:
+                prompt = message_for(chat, session, known.get("seen", 0), about_pictures(given, older, gone), stands, require_history=local)
+            except ollama.Error as e:
+                return {"how": "error", "why": ollama.failure(plan["model"], e)}
             sent = tools.stdin_for(plan, prompt, files)
             talk = self.talking[chat["id"]]
             talk["reading"] = []  # the backup starts looking for itself
         att = {"tokens": {"input": 0, "output": 0, "cached": 0}, "files": [], "tests": [], "messages": [], "errors": [], "blocked": [],
                "actions": [], "model": plan["model"]}
-        events = (workers.ClaudeEvents if plan["tool"] == "claude" else workers.CodexEvents)(att, chat["project"], "-", cfg)
+        event_type = {"claude": workers.ClaudeEvents, "codex": workers.CodexEvents, "ollama": workers.OllamaEvents}[tool]
+        events = event_type(att, chat["project"], "-", cfg)
         events.before = known.get("used") if session else {}  # so what Claude leaves out of a reply's numbers can be told
         desk = runs.home() / "app" / "desk"  # always the same empty folder: Claude finds a session by where it began
         desk.mkdir(parents=True, exist_ok=True)
@@ -396,7 +451,7 @@ class Chats:
                 if talk["stopped"]:
                     return {"how": "stopped"}
                 proc = talk["proc"] = subprocess.Popen(
-                    tools.chat_command(plan, chat["project"], prompts.chat(chat["project"], cfg["savings"]["plan_big_chat_work"], onward.on(chat)), session, files), cwd=desk, env=tools.clean_env(),
+                    tools.chat_command(plan, chat["project"], prompts.chat(chat["project"], cfg["savings"]["plan_big_chat_work"], onward.on(chat)), session, files), cwd=desk, env=tools.clean_env(tool),
                     umask=tools.USER_UMASK, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True, errors="replace", start_new_session=True)
             timer = threading.Timer(REPLY_SECONDS, lambda: (late.set(), end(proc)))
             timer.start()
@@ -436,6 +491,11 @@ class Chats:
             return {"how": "stopped"}
         if acted:
             return {"how": "error", "why": "it had tools beyond reading this project, so baton stopped it"}
+        if local and (late.is_set() or code or not events.complete or att["errors"]):
+            why = att["errors"][-1] if att["errors"] else ollama.failure(plan["model"], ollama.PROTOCOL)
+            if late.is_set():
+                why = ollama.failure(plan["model"], "timed out. Check the local server or shorten the message.")
+            return {"how": "error", "why": why}
         hit = limits.detect(plan["tool"], errors) if code or att["errors"] else None
         if hit:
             runs.log_limit(dict(hit, tool=plan["tool"], model=plan["model"], run=f"chat {chat['id']}", time=runs.now()))
@@ -446,16 +506,23 @@ class Chats:
             said = [x.strip() for x in errors.splitlines() if x.strip()] or [f"it ended without an answer (exit code {code})"]
             return {"how": "error", "why": f"no answer within {REPLY_SECONDS // 60} minutes" if late.is_set() else said[-1][:300].rstrip(".")}
         resumed, session = session, events.session or session
-        used = {"size": size, **att["tokens"]} if plan["tool"] == "claude" and size else chatsize.codex_reply(session) if plan["tool"] == "codex" else None
+        used = {"size": size, **att["tokens"]} if tool == "claude" and size else chatsize.codex_reply(session) if tool == "codex" else None
+        if local and events.totals:
+            used = {"size": events.request_size, **att["tokens"]}
         used = used or {"size": None, "input": None, "cached": None, "output": None}
         with self.lock:
-            chat["sessions"][key] = {"id": session, "plan": name, "seen": last, **with_some(on=onward.on(chat), size=used["size"], tip=known.get("tip") if resumed else None, used=att.get("session_usage"))}
+            if not local:
+                chat["sessions"][key] = {"id": session, "plan": name, "seen": last, **with_some(on=onward.on(chat), size=used["size"], tip=known.get("tip") if resumed else None, used=att.get("session_usage"))}
             replies = chat.setdefault("replies", [])
             replies.append({"at": time.time(), "model": name, **{k: used[k] for k in ("size", "input", "cached", "output")}, **talk["about"],
                             "used": bool(chat.get("from")) and not replies, **with_some(extra={k: v for k, v in (att.get("extra") or {}).items() if any(v.values())})})
         return {"how": "said", "text": att["messages"][-1], "session": session, "older": older}
 
     def said(self, chat, text, name, session):
+        with self.lock:  # the whole answer is taken in before the chat can be deleted, or none of it
+            return None if chat.get("deleted") else self.take_in(chat, text, name, session)
+
+    def take_in(self, chat, text, name, session):
         if onward.on(chat):
             return self.onward.said(chat, text, name, session)
         text, lists, unlisted = checklist.wanted(text)
@@ -486,6 +553,10 @@ class Chats:
             if asked and wait:
                 self.add(chat, "note", text=f"The chat asked for {'a job' if len(asked) == 1 else f'{len(asked)} jobs'}, which baton didn't start: {wait}.")
                 return "not_started"
+            holds = self.deleting.holds(chat)
+            if to_plan and holds:
+                self.add(chat, "held", task=to_plan["task"], touches=[], flags=planning.flags(cfg), text=f"This one {holds}. Start it when you want.", **with_some(attached=to_plan.get("attached")))
+                return "not_started"
             if to_plan:
                 self.launch(chat, to_plan["task"], [], planning.flags(cfg), to_plan.get("attached", ()))
                 return "not_started" if left else None
@@ -501,8 +572,8 @@ class Chats:
                 if ask.get("part") and not part:
                     self.add(chat, "note", text=f"The chat said a job is for “{short(ask['part'], 80)}”, which isn't on the checklist, so the job doesn't count for any part.")
                 clash = next((g for g in going if overlap(g["touches"], ask["touches"])), None)
-                if clash or n >= AT_ONCE:
-                    why = (f"Comes after “{short(clash['task'], 80)}”. Both may change the same files, so baton doesn't run them together. "
+                if holds or clash or n >= AT_ONCE:
+                    why = f"This one {holds}. Start it when you want." if holds else (f"Comes after “{short(clash['task'], 80)}”. Both may change the same files, so baton doesn't run them together. "
                            "Start it when that one is done." if clash else f"Baton starts at most {AT_ONCE} jobs at once.")
                     self.add(chat, "held", task=ask["task"], touches=ask["touches"], flags=flags, text=why, **with_some(attached=ask.get("attached"), part=part))
                     left = True
@@ -523,9 +594,12 @@ class Chats:
         return out
 
     def quiet(self, job):
-        """Whether a job's end is no news by itself, because its chat keeps going and says when it needs you or is finished."""
+        """Whether a job's end is no news by itself: its chat keeps going and says when it needs you or is finished, or was deleted."""
         with self.lock:
-            return any(onward.on(c) and onward.step_of(c, job) for c in self.all.values())
+            told = next((c["hushed"][job] for c in self.all.values() if job in c.get("hushed", {})), None)  # the chat said already how this one ended
+            if told and any(r.id == job and onward.mark(r) == told for r in self.watch.runs()):
+                return True
+            return any((onward.on(c) and onward.step_of(c, job)) or ((c.get("leaving") or deleting.in_undo(c)) and job in deleting.owned(c)) for c in self.all.values()) or any(job in deleting.owned(c) for c in self.bin.values())
 
     def of_job(self, job):
         """The chat that asked for a job, also when it never started."""
@@ -554,6 +628,7 @@ class Chats:
         if str(config.find_project(project)) != project:
             raise No("Baton would start this job in another folder, because this one has no .baton.json of its own. Add one first.")
         with self.lock:
+            self.deleting.ready(project)
             job = job or runs.new_id()
             checklist.started(chat, part, job, time.time())
             m = self.add(chat, "job", job=job, task=task, touches=list(touches), flags=list(flags), starting=True, **with_some(attached=list(attached), part=part))
@@ -569,7 +644,7 @@ class Chats:
         asked, except when a result changes what comes next."""
         with self.lock:
             found = {r.id: r for r in self.watch.runs()}
-            for chat in self.all.values():
+            for chat in list(self.all.values()):
                 for m in [m for m in chat["messages"] if m["kind"] == "job"]:
                     run = found.get(m["job"])
                     if run:
@@ -583,6 +658,7 @@ class Chats:
                         self.not_started(chat, m)
                 try:
                     self.onward.tick(chat, found)
+                    self.deleting.look(chat, found)
                 except config.ConfigError:
                     pass  # the page says that the project's settings have a mistake. It goes on once that's put right
                 except Exception:
@@ -618,6 +694,7 @@ class Chats:
             same["flags"] = m["flags"] + ["--no-balance"]
             self.add(chat, "held", **same, text=text)
         elif code == 130:
+            deleting.spent(chat, m["job"])
             self.add(chat, "note", text=f"Stopped before it started: “{short(m['task'], 80)}”.")
         else:
             self.add(chat, "failed", **same, text=text[-3000:] or "Baton ended before the job started, and didn't say why.")
@@ -637,15 +714,6 @@ def end(proc):
             os.killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
-
-
-def more_than_reading(event):
-    """Whether a tool says it has, or used, anything besides reader.py. The command turns all of it off; this
-    notices if a new version of the tool ever brings something back."""
-    if event.get("type") == "system" and event.get("subtype") == "init":
-        return bool(set(event.get("tools") or []) - {f"mcp__project__{t}" for t in tools.READER_TOOLS})
-    item = event.get("item") if isinstance(event.get("item"), dict) else {}
-    return item.get("type") == "web_search" or (item.get("type") == "mcp_tool_call" and item.get("server") != "project")
 
 
 def looking_at(event):
@@ -795,7 +863,11 @@ def overlap(a, b):
 
 
 # What a session is told
-def message_for(chat, session, seen, about="", parts=""):
+def first_is_away(chat, models):
+    return chat["first_back"] > time.time() and not models["first"].lstrip().startswith("ollama:")
+
+
+def message_for(chat, session, seen, about="", parts="", *, require_history=False):
     """The prompt for a chat's latest message: what this session hasn't seen, then your words. about says which
     pictures come with it, and parts is the checklist as it stands."""
     asked = onward.asked(chat)
@@ -806,6 +878,8 @@ def message_for(chat, session, seen, about="", parts=""):
         line = told(m)
         room -= len(line)
         if room < 0:
+            if require_history:
+                raise ollama.Error(ollama.TOO_LONG)
             left_out = True
             break
         lines.append(line)

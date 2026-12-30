@@ -18,6 +18,8 @@ SCRIPT_FIRST = {"sed", "awk"}  # their first plain argument is a script, not a f
 
 def before_first_edit(run):
     """{'searches': n, 'files': n, 'edited': whether it ever edited a project file}, or None with no events."""
+    if "saved" in run.state:  # a cleared run: worked out before its events were removed (cleared.py)
+        return run.state["saved"]["looked"]
     searches, files, seen = 0, set(), False
     root, own = run.state["project"], str(run.dir)
 
@@ -73,7 +75,13 @@ def steps(event):
     elif event.get("type") == "item.completed":
         item = event.get("item") or {}
         kind = item.get("type") or item.get("item_type")
-        if kind == "command_execution":
+        if kind == "mcp_tool_call" and item.get("server") == "project" and item.get("status") == "completed":
+            tool, path = item.get("tool"), item.get("path")
+            if tool in ("list_files", "search"):
+                yield "search", ""
+            elif path and tool in ("read_file", "edit_file"):
+                yield "read" if tool == "read_file" else "edit", path
+        elif kind == "command_execution":
             command = item.get("command") or ""
             yield from command_steps(" ".join(command) if isinstance(command, list) else command)
         elif kind == "file_change":
@@ -118,7 +126,7 @@ def compare(chosen):
         if run.state["status"] == "done":
             found = before_first_edit(run)
             if found and found["edited"]:
-                groups[bool(run.state.get("areas"))].append(found)
+                groups[bool(run.state.get("areas") or run.state.get("saved", {}).get("area"))].append(found)
     if not any(groups.values()):
         return []
     lines = [f"{'before first edit':20}{'runs':>5}{'searches':>10}{'files read':>12}   (average per finished run)"]

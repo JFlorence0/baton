@@ -263,7 +263,7 @@ def view(project, everywhere=False, days=7, now=None, cfg=None):
         out.append(f"  handoffs {handoffs} · moves up {moves_up} · failures {sum(failed.values())}{detail}"
                    f" · waiting for you {ended.count('needs_decision')} · started on the backup by balancing {len(shifted)}")
         for r in shifted:
-            line = r.state["balance"]["line"].replace("balance: ", "", 1)
+            line = runs.GONE if runs.gone(r.state) else r.state["balance"]["line"].replace("balance: ", "", 1)
             out.append(f"    {r.id}  {r.state['route']}: {line}")
     made = [c for c in runs.checks() if c["at"] >= now - days * 86400 and (everywhere or c.get("project") == str(project))]
     if made:
@@ -272,7 +272,7 @@ def view(project, everywhere=False, days=7, now=None, cfg=None):
         got = sum(1 for c in made if c.get("plan_usage"))
         out.append(f"  usage checks (tiny Claude calls to refresh its numbers before balancing): {len(made)} ({models}), "
                    f"{got} got a report · input {short(tokens['input'])} · cached {short(tokens['cached'])} · output {short(tokens['output'])}")
-    out += ["  " + line for line in counting.lines(period, project, everywhere, short, now - days * 86400)]
+    out += ["  " + line for line in counting.review_lines(period, short) + counting.lines(period, project, everywhere, short, now - days * 86400)]
 
     last = scope[-10:]
     out += ["", f"Last {len(last)} run{'s' if len(last) != 1 else ''} ({where}; `baton show <id>` for the evidence):"
@@ -280,7 +280,7 @@ def view(project, everywhere=False, days=7, now=None, cfg=None):
     for r in reversed(last):
         s = r.state
         when = datetime.fromtimestamp(s.get("created", 0)).strftime("%m-%d %H:%M")
-        task = " ".join(s["task"].split())
+        task = " ".join(runs.task_of(s).split())
         task = task[:29] + "…" if len(task) > 30 else task
         model = ran_as(s["attempts"][-1]) if s["attempts"] else "-"
         out.append(f"  {when}  {task:30}  {s['route']:10} {model:22} {tests_result(r):18} {status_of(r):15} {r.id}")
@@ -303,8 +303,12 @@ def ran_as(att):
 
 
 def tests_result(run):
-    ran = [t for t in run.tests() if not t.get("blocked")]
-    result = ("FAILED" if ran[-1]["failed"] else "passed") if ran else "none run"
-    missing = run.not_run()
-    return result + (f", {len(missing)} not run" if missing else "")
+    saved = run.state.get("saved")  # a cleared run's test runs are gone, but how they ended was saved
+    if saved:
+        failed, missing = saved["tests_failed"], saved["not_run"]
+    else:
+        ran = [t for t in run.tests() if not t.get("blocked")]
+        failed, missing = ran[-1]["failed"] if ran else None, len(run.not_run())
+    result = "none run" if failed is None else "FAILED" if failed else "passed"
+    return result + (f", {missing} not run" if missing else "")
 

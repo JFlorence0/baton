@@ -1,3 +1,10 @@
 {
-  "_about": "Baton's own settings for this repo. Everything not set here comes from baton.example.json."
+  "_about": "Baton's own settings for this repo. Everything not set here comes from baton.example.json.",
+  "routes": {
+    "hard":    {"use_for": "sync, auth, payments, hard bugs, large features across several parts of the system", "first": "opus high",     "backup": "gpt-6.3-astra high", "cost": 5, "balance": "no"},
+    "feature": {"use_for": "a normal new feature or a change to how something works; performance problems; bugs whose cause is unknown",                         "first": "sonnet medium", "backup": "gpt-6.2-sol medium", "cost": 3, "escalate": "opus medium", "balance": "yes"},
+    "small":   {"use_for": "a scoped fix, a small change, writing or fixing tests",                            "first": "gpt-6.2-sol medium", "backup": "sonnet low",    "cost": 2, "balance": "yes"},
+    "docs":    {"use_for": "README, comments and other writing",                                              "first": "sonnet low",    "backup": "gpt-6.2-sol low",    "cost": 2, "balance": "yes"},
+    "bulk":    {"use_for": "renames, bulk edits, finding files, mechanical text swaps",                        "first": "ollama:qwen3.8:27b default", "backup": "gpt-6-luna medium", "cost": 1, "escalate": "opus high", "balance": "no"}
+  }
 }

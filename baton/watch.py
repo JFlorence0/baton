@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import card, config, dashboard, engine, proof, runs, testruns, usage
+from . import card, config, dashboard, engine, proof, reviewed, runs, testruns, usage
 from .overview import status_of
 from .workers import answer_text
 
@@ -73,16 +73,18 @@ class Watch:
             pass
         return self.config(str(config.BATON_DIR / "baton"))  # a folder without a .baton.json: the example's settings
 
-    def plans(self, project):
-        """(plan cards, thresholds), like the dashboard's. The tools' own files are read every few seconds at most."""
+    def plans(self, project, visible=None):
+        """Cache subscription reports, but count Qwen jobs from the page's current visible history."""
         cfg = self.config_or_example(project)
         with self.lock:
             when, cards = self.plans_read.get(project, (0, None))
-        if time.time() - when > PLANS_EVERY:
-            cards = dashboard.plan_cards(self.runs(), cfg, time.time())
+        if cards is None or time.time() - when > PLANS_EVERY:
+            cards = [p for p in dashboard.plan_cards(self.runs(), cfg, time.time()) if p["tool"] != "grok"]
             with self.lock:
                 self.plans_read[project] = (time.time(), cards)
-        return cards, dashboard.thresholds(cfg)
+        if visible is None:
+            visible = (r for r in self.runs() if not runs.gone(r.state))
+        return cards + [qwen_jobs(project, visible)], dashboard.thresholds(cfg)
 
     def card(self, run):
         """A job's card. Made again only when something it's made from changed; the counting itself is done by the job's own baton."""
@@ -141,6 +143,22 @@ class Watch:
                     handoffs=sum(usage.changes(atts)), events=events, next=onward, can=can,
                     question=card.question(s) if status == "needs_decision" else "", card=self.card(run), full=card.full(run),
                     report=report(run) if ended else "", proof=proof.show(run, cfg) if ended else "")
+
+
+def qwen_jobs(project, visible):
+    """Only worker attempts are saved in attempts. Sorter calls, chats and reviews live elsewhere."""
+    def local(attempt):
+        return attempt.get("tool") == "ollama" and attempt.get("model") == "qwen3.8:27b"
+
+    jobs = {}
+    for run in visible:
+        s = run.state
+        if s["project"] != project or s.get("plan_only"):
+            continue
+        attempts = s["attempts"]
+        if attempts and local(attempts[0]):
+            jobs[run.id] = s["status"] == "done" and all(map(local, attempts))
+    return {"tool": "qwen", "name": "Qwen", "assigned": len(jobs), "finished": sum(jobs.values())}
 
 
 def _mtime(path):
@@ -243,8 +261,21 @@ def timeline(run, cfg):
         out.append({"n": len(out), "t": t, "kind": kind, "text": text[:8000], "ok": ok, "what": what})
 
     atts, answers = s["attempts"], [x for x in s.get("answers", []) if x.get("at")]
+    reviews = list(reviewed.all_of(s))
+
+    def put_reviews(before):
+        while reviews and seconds(reviews[0].get("ended") or reviews[0].get("started")) <= before:
+            found = reviews.pop(0)
+            t = seconds(found.get("ended") or found.get("started"))
+            said = reviewed.shown(found, s["status"] == "running")
+            put(t, "note", said["line"], "being reviewed" if found.get("state") == "running" else "reviewed")
+            for x in reviewed.check_this(said):
+                put(t, "note", f"Check this: {x}", "reviewed")
+
     for i, a in enumerate(atts):
         began = seconds(a["started"])
+        if i:
+            put_reviews(began)
         while i and answers and answers[0]["at"] < began + 1:
             put(answers[0]["at"], "answer", answers.pop(0)["answer"], "your answer")
         why = took_over(atts, i, s)
@@ -269,6 +300,7 @@ def timeline(run, cfg):
                 rows.append((x["t"], n, "test" if test else "command", x["ran"], "ran tests" if test else "ran a command", not x["failed"]))
         for t, _, kind, text, what, ok in sorted(rows, key=lambda r: r[0]):
             put(t, kind, text, what, ok)
+    put_reviews(float("inf"))
     if s["status"] not in ("running", "done", "needs_decision") and s.get("message"):
         put(seconds(s["updated"]), "note", s["message"], "ended")
     return out

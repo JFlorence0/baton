@@ -10,7 +10,11 @@
   events.jsonl   every raw event from every attempt
   attempt-N.prompt.txt  exactly what each attempt was told
   attempt-N.stderr
+
+A run of a deleted chat has `binned` in state.json while it can still be restored. After that it is `cleared`: only
+state.json is left, with numbers (cleared.py).
 """
+import contextlib
 import fcntl
 import json
 import os
@@ -32,6 +36,18 @@ REQUIRED = ("id", "project", "task", "route", "status", "attempts", "updated")
 TASK = re.compile(r"^\s*(?:[-*]|\d+[.)])?\s*\[(.)\]\s*(.*\S)\s*$")
 TASKS_MOST, TASKS_BYTES = 12, 20000  # it's asked for 7 at most
 SHELL_WRAP = re.compile(r"""^\s*(?:/\S*/)?(?:ba|z)?sh\s+-l?c\s+(['"])(.*)\1\s*$""", re.S)
+
+
+GONE = "(deleted chat)"  # what stands where a deleted chat's text was
+
+
+def gone(state):
+    """Whether a run belongs to a deleted chat: it still counts, but it isn't listed and its text isn't shown."""
+    return bool(state.get("binned") or state.get("cleared"))
+
+
+def task_of(state):
+    return GONE if gone(state) else state["task"]
 
 
 def new_id():
@@ -293,6 +309,11 @@ class Run:
             lines.append(f"- {clock(a['t'])} {what}")
         if not actions:
             lines.append("- nothing yet")
+        from . import reviewed  # here, because reviewed imports this module
+        still = reviewed.open_findings(reviewed.latest(s))
+        if still:
+            lines += ["", "## Findings of the independent review still open (check them; they can be wrong)"]
+            lines += [f"- {f['file']}:{f['line']}: {f['problem']} How it fails: {f['fails']}" for f in still]
         answers = self.state.get("answers", [])
         if answers:
             lines += ["", "## What the user decided (follow this)"]
@@ -528,8 +549,16 @@ def last_limit(tool):
     return None
 
 
+@contextlib.contextmanager
+def limits_lock():
+    """Held to add to limits.jsonl or to rewrite it, so neither loses what the other wrote."""
+    home().mkdir(parents=True, exist_ok=True)
+    with open(home() / "limits.lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
 def log_limit(entry):
     """Every limit message ever seen, in one file, so the wording in limits.json is easy to check."""
-    home().mkdir(parents=True, exist_ok=True)
-    with open(home() / "limits.jsonl", "a") as f:
+    with limits_lock(), open(home() / "limits.jsonl", "a") as f:
         f.write(json.dumps(entry) + "\n")

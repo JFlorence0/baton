@@ -9,7 +9,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-from . import config, counting, proof, runs, usage
+from . import config, counting, proof, reviewed, runs, usage
 from .config import ConfigError
 from .overview import status_of
 from .workers import answer_text
@@ -49,15 +49,17 @@ def collect(project, cfg, now=None):
         atts = s["attempts"]
         handoffs, moves_up = usage.changes(atts)
         balance = s.get("balance") or {}
+        gone = runs.gone(s)  # a deleted chat's run: it counts, with none of its text
         found.append({
-            "id": r.id, "project": s["project"], "created": s.get("created", 0), "task": s["task"], "route": s["route"],
+            "id": r.id, "project": s["project"], "created": s.get("created", 0), "task": runs.task_of(s), "route": s["route"], "gone": gone,
             "status": status_of(r), "dismissed": bool(s.get("dismissed")), "handoffs": handoffs, "moves_up": moves_up,
-            "shifted": bool(balance.get("shifted")), "balance_line": (balance.get("line") or "").replace("balance: ", "", 1),
+            "shifted": bool(balance.get("shifted")), "balance_line": runs.GONE if gone else (balance.get("line") or "").replace("balance: ", "", 1),
             "attempts": [{"tool": a["tool"], "model": usage.ran_as(a), "plan": a["plan"],
-                          "tokens": {k: a["tokens"][k] for k in ("input", "cached", "output")}, "extra": a.get("extra") or {}} for a in atts],
-            "low": bool(counting.undercounted(r)),
+                          "tokens": {k: a["tokens"][k] for k in ("input", "cached", "output")}, "extra": a.get("extra") or {},
+                          "fixes": bool(a.get("fixes"))} for a in atts],
+            "reviews": reviewed.figures(s), "low": bool(counting.undercounted(r)),
             "tests": usage.tests_result(r),
-            "answer": answer_text(atts[-1]["messages"][-1]) if atts and atts[-1]["messages"] else "",
+            "answer": answer_text(atts[-1]["messages"][-1]) if not gone and atts and atts[-1]["messages"] else "",
             "proof": proof.show(r, _config_for(s["project"], cfg, configs)),
         })
     checks = [{"at": c["at"], "project": c.get("project"), "model": c.get("model"), "effort": c.get("effort"),

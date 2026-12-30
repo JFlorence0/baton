@@ -146,7 +146,8 @@ def judge(task, found, cfg, plan="", part=False):
 
 def choose(task, cfg, route_flag=None, context="", reviewed=False, plan="", pictures=0, part=False):
     """Returns a dict: route, task (without any route prefix), reason, sorted, refuse (None, or a list
-    of matches: {"rule", "words", "where"}), and notes (lines to print: why a match was allowed).
+    of matches: {"rule", "words", "where"}), notes (lines to print: why a match was allowed), and, unless
+    refused, sensitive (see `sensitive`).
     plan is the whole --plan file, checked like the task; context is what the routing sorter sees of it.
     part means the task is one part of that plan, so it's sorted by itself."""
     found, notes = matches(task, cfg) + matches(plan, cfg, "plan"), []
@@ -160,10 +161,22 @@ def choose(task, cfg, route_flag=None, context="", reviewed=False, plan="", pict
     choice = _route(task, cfg, route_flag, context, pictures)
     if choice["refuse"] and reviewed:
         notes.append(f"baton → not refused, because you passed --reviewed. The sorter would have refused it: {choice['reason']}")
-        choice = dict(_picked(choice["would_route"], task, choice["reason"]), sorter_areas=choice.get("sorter_areas"))
+        choice = dict(_picked(choice["would_route"], task, choice["reason"]), sorter_areas=choice.get("sorter_areas"),
+                      sorter_sensitive=choice.get("sorter_sensitive"))
     elif choice["refuse"]:  # the router's own sorter refused it, after any match was allowed: show those too
         return dict(choice, refuse=found + choice["refuse"], notes=[])
-    return dict(choice, notes=notes, sorted=choice["sorted"] or bool(found and not reviewed))
+    return dict(choice, notes=notes, sorted=choice["sorted"] or bool(found and not reviewed),
+                sensitive=bool(choice.get("sorter_sensitive")) or sensitive(choice["route"], choice["task"], cfg))
+
+
+def sensitive_words(task, cfg):
+    return bool(re.search(r"\b(" + "|".join(map(re.escape, cfg["sensitive_words"])) + r")", task, re.I))
+
+
+def sensitive(route, task, cfg):
+    """Whether a task is sensitive by what can be told without the sorter: it's on the sensitive route, or names one of the
+    sensitive words. The sorter saying so makes it sensitive too."""
+    return route == cfg["sensitive_route"] or sensitive_words(task, cfg)
 
 
 def _route(task, cfg, route_flag, context, pictures=0):
@@ -177,7 +190,8 @@ def _route(task, cfg, route_flag, context, pictures=0):
         return _picked(route_flag, task, "passed with --route")
 
     answer, who = sort(with_pictures(task, pictures) + ("\n\n" + context if context else ""), cfg)
-    return dict(decide(task, cfg, answer, who, context), sorted=True, sorter_areas=(answer or {}).get("areas"))
+    return dict(decide(task, cfg, answer, who, context), sorted=True, sorter_areas=(answer or {}).get("areas"),
+                sorter_sensitive=bool((answer or {}).get("sensitive")))
 
 
 def sort(task, cfg):
@@ -220,7 +234,7 @@ def protected(text):
 def decide(task, cfg, answer, who, context=""):
     """context is what else the sorter was shown: the start of a --plan file."""
     routes = cfg["routes"]
-    sensitive = bool(re.search(r"\b(" + "|".join(map(re.escape, cfg["sensitive_words"])) + r")", task, re.I))
+    sensitive = sensitive_words(task, cfg)
     if answer is None:
         if sensitive:
             return _picked(cfg["sensitive_route"], task, f"sorter unavailable ({who}); touches sync/auth/payments")

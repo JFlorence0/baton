@@ -10,7 +10,7 @@ from unittest import mock
 from helpers import FAKES, ROOT, BatonTest
 
 sys.path.insert(0, str(ROOT))
-from baton import checklist, chats, limits, onward, planning, prompts, resets, sounds, watch  # noqa: E402
+from baton import carry, checklist, chats, limits, onward, planning, prompts, resets, sounds, watch  # noqa: E402
 
 MIN, HOUR = 60, 3600
 
@@ -558,6 +558,17 @@ class Failing(Pretend):
         self.assertNotIn("--repair", self.sent[-1])
         self.turned_away("a", 2, "baton: can't read the plan file")
         self.assertEqual((len(self.sent), self.states()["a"], len(self.kinds("summary"))), (2, "failed", 1))
+
+    def test_the_summary_and_a_new_chats_note_have_the_review(self):
+        self.says(parts("a") + job("a"))
+        found = {"file": "app.py", "line": 3, "kind": "bug", "problem": "It crashes", "fails": "on empty input", "is": "open", "answer": ""}
+        self.ends("a", summary="A works.", reviews=[{"state": "done", "model": "gpt-x", "findings": [found], "unseen": [{"path": "p", "why": "a binary file"}]}])
+        line, check = "Reviewed by gpt-x: 1 found, 1 open, 1 file not seen", "Check this: app.py:3: It crashes. How it fails: on empty input"
+        [end] = self.kinds("summary")
+        self.assertEqual(end["done"][0]["review"], [line, check])
+        self.assertIn(f"A works.\n   - {line}\n   - {check}", end["text"])
+        note = carry.note(self.chat, self.watch, "link")
+        self.assertIn(f"{line}. {check}.", note)
 
     def test_the_summary_has_it_all_in_order(self):
         self.says(parts("a", "b", "c") + job("a") + job("b") + job("c", after=["a", "b"]))

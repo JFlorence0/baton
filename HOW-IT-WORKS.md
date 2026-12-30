@@ -41,21 +41,29 @@ A plain walk through one run, then where each part lives.
    the words in the task do when it wasn't asked. The area's files, plus files earlier finished runs
    changed there, are fixed in `state.json` when the run starts, so a backup gets the same ones.
 
-4. **Balancing** (`balance.py`), only on a route with `"balance": "yes"` or `"ask"`, and only now,
-   before the run exists. Baton reads the first choice's plan usage: Codex's from its session
-   files, Claude's from the last report a Claude worker printed, refreshed with one tiny haiku
-   call (no tools, no project) when it's over 30 minutes old. A window that has reset since its
-   report has room, so it counts as 0% used (the line says "reset since last report, treated as
-   empty"), and the other window is still checked. A plan that has never reported is unknown, and
-   work is never shifted onto it. If the first choice isn't running
-   high (5-hour at 75% or more, or weekly 15 points ahead of the week's pace after its first day,
-   and not about to reset), it starts there. If it is, baton reads the backup's numbers the same
-   way and starts on the backup only if the backup isn't running high and has 20 points more left
-   in each window that triggered it. If the first choice has hit its limit, the backup only needs
-   not to have hit its own. Anything unknown means the first choice. An `"ask"` route
-   doesn't start at all while its plan is running high. Baton prints one line saying why, and
-   saves the decision and the numbers behind it in the run's `state.json` for `baton show` and
-   `baton usage`.
+4. **Balancing** (`balance.py`) happens once, before the run exists. `--no-balance` and
+   `"balance": {"on": false}` skip it. For a Claude/Codex pair, baton reads Codex's session files
+   and Claude's latest report from a worker, chat or usage check. It refreshes Claude with
+   one small haiku call only when needed and missing or older than `claude_check_after_minutes`
+   (30 by default). It reuses that result throughout the decision.
+
+   For each plan, take the higher of 5-hour and weekly usage, counting a window that reset
+   since the report as 0%. A difference **greater than** `max_gap` (20 points by default)
+   selects the less used plan, even on a route with `"balance": "no"`. Grok never enters this
+   comparison. A missing window, a difference within the threshold or `"max_gap": 0` leaves
+   the choice to the route's usual rules.
+
+   - `"no"` keeps the first choice.
+   - `"ask"` holds if the first choice runs high or is out, unless the gap sends the job to
+     a usable backup. A `stop` backup can never take the job.
+   - `"yes"` can switch when the first choice runs high (75% used in five hours with more
+     than 15 minutes left, or 15 points ahead of weekly pace after the first day). The backup
+     needs 20 points more room in each affected window and mustn't run high. If the first
+     choice is out, the backup just needs room.
+
+   Baton prints why and saves the decision and numbers in `state.json`. A gap decision saves
+   `gap_tool` even when the first choice wins. Only a start on the backup counts as `shifted`
+   in the run's proof, usage totals, dashboard and app.
 
 5. **A run folder** is made in `~/.baton/runs/<id>/`, outside your project, so parallel runs never
    share files there. Baton keeps everything under `~/.baton` private to you (folders 700, files
@@ -138,12 +146,45 @@ A plain walk through one run, then where each part lives.
      failure is retried in the same session. After two, the route moves up to its `escalate`
      plan, or stops.
 
+   **When the usage gap picked the plan**, both kinds of upgrade stay on that tool.
+   If the usual upgrade uses the other tool, `plan_for` checks the first and backup of
+   stronger routes, preferring `default_route` if stronger, then going up in cost.
+   It skips the same model at the same effort. With no eligible upgrade the run stops.
+   If an upgraded worker hits a limit, the other plan can take over with the handoff.
+
+   **The review** (`review.py`, on by default) comes just before "done". When `engine.unfinished()` finds nothing wrong
+   and the job is due one (`review.on`, its route or a sensitive task, not plan-only, changed files), a model from the other
+   company than the one that finished it gets this job's own diff (from `footprint.py`), the task, the rules and the test runs,
+   never the worker's words. It runs like the app's chat, in an empty folder, with `reader.py --files-only` as its only tools.
+   Findings go back to the same worker's session once; its `REVIEW n: fixed` or `rejected` lines say what came of each, and a
+   finding without one stays open. There is no second review, retry, move up or handover in that turn. A review that can't be
+   done is noted as skipped, and the job still ends.
+
 10. **The report** is under 10 lines when the run changed files, and ends with the useful lines of
    the worker's answer, never on a line that only introduces a list. When the run changed no
    files, the answer is the result, so the report prints all of it, without the worker's
    `CHECKS:`, `ALREADY_FAILING:`, `RUN_YOURSELF:` and `NOT_RUN:` lines. An answer over 60 lines is
    saved as `answer.md` in the run folder; the report prints the first 60 and gives the path.
    `baton show` always prints the whole answer. Everything else stays in the run folder.
+
+### Ollama subprocesses
+
+`ollama:<tag> default` selects Baton's bundled Python subprocess. It connects directly to
+`127.0.0.1:11434`, checks the installed tag and tool capability with `POST /api/show`, and
+consumes native NDJSON from `POST /api/chat`. Each tool round sends the assistant's tool calls
+back with the named tool results. The runner bounds waits, response sizes and tool rounds, and
+requires a successfully terminated stream and final answer. It keeps reasoning separate from
+the displayed answer. Worker attempts record the actual socket peer, path, returned model and
+completed stream count. Ollama has no subscription balance or remote session to resume.
+
+Page chat rebuilds the prompt from saved messages and uses the project reader. Planning has
+read-only tools. Worker edits are confined to the project, and approved commands run only if
+the read-only macOS sandbox can be applied. An unsupported picture takes the visible capability
+path. The local model connection runs outside the command sandbox.
+
+See [Ollama in the README](README.md#ollama) for activation, rollback and the cloud paths that
+still apply to mixed configurations. The opt-in smoke test checks native transport events and
+outgoing tool results for a normal worker run and two page chat turns.
 
 ## Picking a run back up
 
@@ -157,7 +198,7 @@ It never balances again: a run stays on the tool it's on.
 out or can't run. That's for when a worker was cut
 off, or when a real limit wasn't recognised because the wording changed.
 
-`--stronger` hands it to the route's `escalate` plan instead, if there is one that can run now.
+`--stronger` uses the same upgrade as failed checks, including the usage gap decision, if it can run now.
 
 `baton dismiss <run-id>` notes `dismissed` in the run's `state.json` and changes nothing else: the
 status, `updated` time and history stay. The dashboard leaves dismissed runs out of "Needs you",
@@ -272,6 +313,133 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
   What stopped is held for 2 seconds, then told together. The server plays it with `afplay`; without that, the page makes a tone.
   A run whose baton seems gone is looked at twice, as it may just be saving its end. The page can only send a sound's name from a fixed list.
 - **Answer, retry and hand over** are `baton continue` in the background, and the page waits until it's going or says why not.
+- **Deleting** (`deleting.py`). One save in the chat's file deletes or restores a chat. Before it, the finding says what finished jobs
+  left uncommitted (`footprint.py` compares how the project was at each job's start and end) and what isn't finished, and the answer
+  carries that finding's mark, so a change since then asks again. "Stop, undo and delete" stops every process of the job, lists what
+  `undo.py` would put back, and waits for you. A file is put back only when the job has a recorded edit of it, it is still as that edit
+  left it, no other job that overlapped touched it, its starting copy matches, and it wasn't committed since. The job's version is saved
+  and a journal written before a file is touched, so an undo cut off by a restart is finished. Git is only read. After 14 days
+  `cleared.py` turns the chat and its runs into numbers.
+
+### The Terminals panel
+
+The page polls Git and terminals separately from chat. Git refreshes about every five seconds
+while visible and backs off after a slow read. `GET api/git` serves the selected project only.
+`gitcard.py` uses the reader's read-only Git calls without locks, hooks or network. Working changes
+are scoped to the project folder, even inside a larger repository. Branch history is repository-wide.
+The unpushed count is the commits reachable from HEAD that are absent from all known remote branches.
+Missing remote information yields an unknown count with a reason. Main comes from `origin/HEAD`,
+then local `main` or `master`. Other branches count commits absent from both the local and remote
+main tips when available, so squash merges can leave a count. The most recent recorded push comes
+from an `update by push` entry in a shared remote-branch reflog, including reftable repositories.
+Git can expire these entries or keep none.
+
+Choosing **Terminal** in the Git card starts a login shell on a pseudo-terminal with the
+account environment from `keeper.py` and the selected project as its working directory.
+The page uses the usual signed-in, same-origin JSON POST routes under `api/shell/`.
+`open` takes the project and screen size. Each `exchange` carries the project and a random
+session ID, any new input and size change, and returns a chunk of output. The page keeps
+one exchange in flight and draws plain text with basic VT100 cursor and editing controls.
+Ctrl-C goes through the terminal to its foreground program. The display keeps about 1,000
+lines of scrollback in memory. Shell traffic stays out of app state, chats and worker prompts.
+
+Status leaves the shell running. `close` hangs up the terminal and reaps the shell. Project
+selection and shell requests take the same lock, so switching closes all shells for the old
+project before input can reach the new one. The page discards late replies and asks to close
+on departure. The app also cleans up on shutdown, restart or three minutes without a poll.
+
+`commands.py` saves the versioned dictionary at `~/.baton/commands.json` with mode 600.
+The optional `category` field uses lowercase names with hyphens between words. Version 1 entries
+without a category appear under **Uncategorized**. The same saved-command list supplies the
+dictionary groups and the category filter in **New terminal**.
+Names share one comparison rule for lookup, duplicates and running cards. It normalizes Unicode,
+folds case, collapses whitespace and drops one trailing full stop. The limits are 80 characters for
+the name, 20,000 for the command and 100 for optional ready words. The working folder must exist.
+A damaged dictionary is reported and left on disk. The dictionary view covers the chat, keeps its
+unsent text, and restores an unfinished form across the app's own page reload.
+
+Version 1 commands can also have an `arguments` list of up to 16 required names. Each starts with
+an ASCII letter and contains up to 64 ASCII letters, digits or underscores. Names must be unique
+after uppercasing. Omitting the list leaves an existing declaration intact on edit. An empty list clears it.
+
+Dictionary and saved-command requests use the app's normal sign-in, Host and POST Origin checks.
+These requests are shared across projects. Start accepts `name`, the usual `project` field and an
+optional `values` object keyed by declared names. The server rejects extra fields, including a raw
+command. With just a name, it tries an exact match first, then the longest argument-taking name
+ending at a whitespace boundary. It takes a single value from the original text. Multiple or missing
+values prompt for separate fields. A request with `values` always uses an exact name. Each value
+must be nonblank text of at most 4,096 characters without a null character.
+
+One card per normalized name stores the definition and values for that run in `about.json`.
+Run again looks up that exact name in the current dictionary and reuses values by uppercase name.
+A newly required name opens the form and leaves the finished card intact. The helper adds only
+declared `BATON_ARG_<UPPERCASE_NAME>` variables to the saved command's environment. It never
+inserts values into shell source. Quote variable expansions and avoid evaluating their contents as code.
+Status comes from the server.
+Show output displays the command and up to 64 KB of recent output as plain text with terminal
+control characters removed. Failure cards can show the last eight lines. Send to chat fetches
+recent output and inserts the name and up to eight shortened lines in the draft. You send it yourself.
+
+`keeper.py` runs once per command, detached from the app. It uses the account shell with a small
+environment and its own startup files. zsh runs with `-ilc`, most other shells use `-lc`, and
+csh and tcsh use `-c`. Input comes from `/dev/null`. The helper saves the exit status itself.
+Each run's `about.json`, `state.json`, `output.log` and rotated `output.old.log` sit under
+`~/.baton/terminals/<id>/` in a mode-700 directory with mode-600 files. The two log files hold
+up to 2 MB together. The helper tracks descendants, including ones it finds outside the original
+group, and checks process numbers and start times before signaling. It sends Ctrl+C, gives the
+command 15 seconds to finish (90 for commands mentioning Docker), then asks it to terminate before
+using force. If the helper goes away, the app can still stop processes it can safely identify.
+An exit result the helper missed can be lost after a crash or reboot.
+
+#### Compose status and Stop
+
+`compose.py` recognizes a final `docker compose … up` or `docker-compose … up`, optionally
+preceded by plain directory changes or environment assignments. It accepts a limited set of
+options and shell syntax. Pipes, redirects, substitutions other than `$HOME`, unknown options
+and Docker shell aliases or functions leave the command on ordinary status. For a recognized
+command, checks use the captured shell environment, folder and Compose options. Compose
+configuration stays in memory because it can contain secrets.
+
+The helper takes a baseline of container IDs and start times before launch. If it can't take that
+baseline, it can't confirm readiness. It expects the full container count for each service and
+requires running containers to pass any configured health checks. Recognized one-time containers
+can complete with exit code zero. Attached runs count unchanged containers once Compose reports
+both attachment and their running state. Detached runs wait for a successful `up` exit.
+An all-completed one-time run can finish without a Docker-running line. Status checks continue
+after readiness, about every ten seconds, and can name a failed container. If Docker stops
+answering, status falls back to **Running** while the run is being watched. A successful detached
+launch that Baton couldn't verify can say **Finished. Baton couldn't check the containers.**
+
+Stop first asks Docker to stop this run's containers before interrupting the shell. It uses Compose
+stop for services whose running containers all belong to this run and individual Docker stops for
+services with a mix of new and kept containers. The Docker wait budget is 60 seconds plus the
+longest configured stop grace period, capped at ten minutes. After `up -d` the helper can still
+watch and stop the containers started by that run. Stop leaves containers and volumes in place.
+If Docker can't confirm the stop, the card can say that some containers may still be running.
+
+#### Worker access and verification
+
+The dictionary and terminal data stay outside `api/state`, automatic chat and worker prompts,
+reports, search, copying and carry-over. Claude workers, including planning workers, get file-tool
+deny rules for the dictionary, terminal files and app state. Their own run folder stays readable.
+When the chat's project overlaps Baton's home, its reader refuses listing, reading, search and Git
+access to that home. The Baton CLI and terminal helper refuse ordinary starts marked
+`BATON_WORKER`.
+
+These checks prevent incidental access through Baton's tools. Code a Claude worker runs can still
+read files owned by your account. Grok can read them too and has network access. Either could read
+the dictionary, logs and local sign-in key, and start a saved command or a new interactive shell
+through the page. Codex may
+also be able to read the files. Its worker sandbox normally blocks access to the local app over the
+network. An OS sandbox with file and network restrictions would be needed to isolate worker code.
+The practical reason to limit access is to keep private command text and output out of worker
+sessions. Workers already have their own ways to run code.
+
+Focused checks covered disposable Git repositories, the dictionary and its guards, command
+lifetime and Stop, and the panel in headless Chrome. Compose tests used a pretend Docker to
+exercise startup, repeated launches, health, one-time containers, lost Docker contact and Stop
+ordering. A live Docker run, a live Claude refusal and a command launched by Baton at login are
+still unverified.
 
 ## The files
 
@@ -284,10 +452,13 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/finding.py` | How many searches and files a run needed before its first edit, for `baton show` and `baton stats`. |
 | `baton/areas.py` | Areas: which part of the project a task is about, the worker's "where to look" section, and files earlier runs changed there. |
 | `baton/balance.py` | Balancing: whether a run starts on the first choice or the backup, from the plans' reported usage. |
-| `baton/tools.py` | Finding `claude`, `codex` and `grok`, the clean environment, the exact commands, the sorter's one-shot call, the usage check, asking Grok for its plan usage. |
+| `baton/tools.py` | Finding `claude`, `codex` and `grok`, building subprocess commands including the bundled Ollama runner, cleaning the environment, and calling the sorter and usage checks. |
+| `baton/ollama.py`, `ollama_worker.py` | Native loopback streaming, bounded tool rounds and confined worker tools. |
 | `baton/workers.py` | One attempt: start the worker, read each tool's events into the same few facts, judge how it ended. |
 | `baton/engine.py` | What happens after each attempt: switch, retry, move up, stop. The short report. |
-| `baton/prompts.py` | Everything baton tells workers, and the app's chat. |
+| `baton/prompts.py` | Everything baton tells workers, the reviewer and the app's chat. |
+| `baton/review.py` | The review of a finished job: when it's due, what the reviewer gets, the call, reading its answer, and what came of each finding. |
+| `baton/reviewed.py` | What was saved of a review, as words and numbers. It imports only `runs.py`, so the stats can use it. |
 | `baton/runs.py` | Run folders, `state.json`, `handoff.md`, the limits log, the usage-check log, the log of sorter calls, and Grok's lock and temp-folder note. |
 | `baton/counting.py` | Every token used, with compaction, helper agents, sorter calls and chat replies apart, and which runs are undercounted. |
 | `baton/overview.py` | `status` and `stats`, and finding a run by id. |
@@ -295,9 +466,18 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/proof.py` | `baton show`: one run's models asked for and reported, sessions, files, tests and handoffs. |
 | `baton/dashboard.py`, `baton/dashboard.html` | `baton dashboard`: the same data as `baton usage` and `baton show` in one page, saved as `~/.baton/dashboard.html` (600). |
 | `baton/app.py`, `baton/app.html` | `baton app`: the local server, who may ask, the project picker, the buttons, and its page. |
+| `baton/gitcard.py` | Read-only Git card data and its cache. |
+| `baton/shells.py` | Interactive project shells and pseudo-terminal cleanup. |
+| `baton/commands.py` | Saved terminal commands and normalized name lookup. |
+| `baton/terminals.py`, `baton/keeper.py` | Terminal cards, command startup, output and the detached helper. |
+| `baton/compose.py` | Compose recognition, container checks and Docker Stop. |
 | `baton/card.py` | What a job's card says: the worker's title, summary and tasks, and baton's own facts. |
 | `baton/copied.py` | What the copy icon copies: a job, a plan or an old report as Markdown, made from what is saved. |
 | `baton/changes.py` | The lines a run changed, compared with how the project was when it started. |
+| `baton/footprint.py` | How the whole project was at the start and end of a job, and what the job changed. |
+| `baton/undo.py` | Putting a job's files back, and putting its changes back again. |
+| `baton/deleting.py` | What a delete has to ask, deleting, restoring and clearing chats away. |
+| `baton/cleared.py` | Turning a run or a chat into numbers only. |
 | `baton/testruns.py` | Which commands ran tests, what came of them, and which failures are still open. |
 | `baton/checklist.py` | The checklist of bigger work on top of a chat. |
 | `baton/planning.py` | A plan first for big work in a chat: when jobs may start, and which parts carry which plan. |
@@ -318,7 +498,7 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 | `baton/limits.json`, `limits.py` | The usage-limit wording for each tool, Grok's "too many requests" wording, and the code that matches them. |
 | `docs/logo/` | The logo in four colors. The app uses slate: the logo with no background, for light and dark, as the tab icon and in the header when that's the title bar, and `baton-icon.png` for the Dock, with two smaller sizes made from it. |
 | `skills/` | The Claude Code and Codex skills that make chats hand work to baton. |
-| `tests/` | Tests, and the pretend `claude`, `codex` and `grok` they run against. `test_refusals_live.py` is the one exception: when you set `BATON_LIVE_JUDGE`, it asks the real sorter models about invented tasks. |
+| `tests/` | Tests, and the pretend `claude`, `codex` and `grok` they run against. Two ask real models, and only when you say so: `test_refusals_live.py`, when you set `BATON_LIVE_JUDGE`, asks the sorter models about invented tasks, and `live_review.py`, which the normal run doesn't pick up, has the reviewers look at planted bugs, in at most 6 calls. |
 
 ## A run folder
 
@@ -329,10 +509,18 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
   note.md                the worker's own note
   tasks.md               the worker's task list, for the job's card
   plan.md                the whole plan, if it only planned
-  start/                 the commit it started from, and copies of files that already had changes
+  start/                 the commit it started from, copies of files that already had changes, and project.json.gz
+  end.json               how the project was when it ended
+  undo/                  if it was undone: the job's version of those files, a patch and a journal
   changes.json           the files it changed, with line counts (the lines are in changes.diff.json)
   pictures/              the pictures that came with the task or an answer, if any
   events.jsonl           every raw event from every attempt
   attempt-1.prompt.txt   exactly what each attempt was told
   attempt-1.stderr
+  at-review.json         if it was reviewed: the files that had changed by then
 ```
+
+`reviews` in `state.json` is a list apart from `attempts`: each review's state (`running`, `fixing`, `done`, `skipped` or `cut off`)
+and skip reason, model, times, process, tokens, findings with what came of them, and the files it didn't see (`unseen`). One that
+was cut off stays, with its tokens, and may be followed by another. The fix turn is an attempt marked `fixes`. Once a chat is
+cleared, only the numbers of a review are left.

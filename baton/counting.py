@@ -3,15 +3,18 @@
 A worker's try has the tokens its tool gave for it. Claude's leave out compaction (summing up a long session to make
 room) and helper agents, which are in its count for the whole session, so they're worked out from that (workers.py) and
 kept as the try's "extra". Codex's own numbers have its compaction in them. The sorter's calls are in ~/.baton/sorter.jsonl, usage
-checks in checks.jsonl, and the replies of the app's chat in the chats. A run from before baton kept all this, or with a
-try that was cut off before its tool gave its totals, is marked as undercounted: it used more than it says.
+checks in checks.jsonl, the reviews of finished jobs in the runs (reviewed.py), and the replies of the app's chat in the chats.
+A run from before baton kept all this, or with a try or a review that was cut off before its tool gave its totals, is marked as
+undercounted: it used more than it says.
 """
 import json
 
-from . import runs
+from . import reviewed, runs
 
 NUMBERS = ("input", "cached", "output")
-APART = (("compaction", "compaction (Claude)"), ("helpers", "helper agents (Claude)"), ("sorter", "sorter calls"), ("chat", "chat replies"), ("checks", "usage checks"))
+APART = (("compaction", "compaction (Claude)"), ("helpers", "helper agents (Claude)"), ("reviews", "reviews"), ("sorter", "sorter calls"),
+         ("chat", "chat replies"), ("checks", "usage checks"))
+CAME_OF_IT = ("found", "fixed", "rejected", "open")
 
 
 def undercounted(run):
@@ -21,6 +24,8 @@ def undercounted(run):
         return "it's from before baton counted compaction, helper agents and sorter calls"
     if any(a.get("outcome") and not a.get("counted") for a in s["attempts"]):
         return "a try was cut off before its tool gave its totals"
+    if any(r["low"] for r in reviewed.figures(s)):
+        return "a review was cut off before its tool gave its totals"
     return ""
 
 
@@ -40,6 +45,12 @@ def collect(chosen, project, everywhere, since=0):
         for a in run.state["attempts"]:
             add("workers", a["tokens"])
             for kind, tokens in (a.get("extra") or {}).items():
+                if any(tokens.values()):
+                    add(kind, tokens)
+        for r in reviewed.figures(run.state):
+            if r["called"]:
+                add("reviews", r["tokens"])
+            for kind, tokens in r["extra"].items():
                 if any(tokens.values()):
                     add(kind, tokens)
     for entry in entries("sorter", project, everywhere, since) + entries("checks", project, everywhere, since):
@@ -93,11 +104,46 @@ def lines(chosen, project, everywhere, short, since=0):
     return out
 
 
+def review_lines(chosen, short):
+    """For `baton stats` and `baton usage`: the reviews of finished jobs, by the model asked for them, and what the fix turns after
+    them used. [] when there were none."""
+    rows, cut, files = {}, 0, 0
+    for r in (r for run in chosen for r in reviewed.figures(run.state)):
+        row = rows.setdefault(r["model"], dict.fromkeys(("reviews", "nothing", *CAME_OF_IT, "skipped", "partly", *NUMBERS), 0))
+        row["reviews"] += r["how"] == "reviewed"
+        row["nothing"] += r["how"] == "reviewed" and not r["found"]
+        row["skipped"] += r["how"] == "skipped"
+        row["partly"] += bool(r["unseen"])
+        for k in CAME_OF_IT:
+            row[k] += r[k]
+        for k in NUMBERS:
+            row[k] += r["tokens"][k]
+        cut += r["how"] == "cut off"
+        files += r["unseen"]
+    if not rows:
+        return []
+    out = [f"{'review by':18}{'reviews':>8}{'nothing found':>15}{'found':>7}{'fixed':>7}{'rejected':>10}{'open':>6}{'skipped':>9}{'partly seen':>13}"
+           f"{'input':>8}{'cached':>8}{'output':>8}"]
+    for model, row in sorted(rows.items()):
+        out.append(f"{model:18}{row['reviews']:>8}{row['nothing']:>15}{row['found']:>7}{row['fixed']:>7}{row['rejected']:>10}{row['open']:>6}{row['skipped']:>9}"
+                   f"{row['partly']:>13}{short(row['input']):>8}{short(row['cached']):>8}{short(row['output']):>8}")
+    if files:
+        out.append(f"  partly seen: the reviewer didn't see every changed file, {files} {'file' if files == 1 else 'files'} in all")
+    if cut:
+        out.append(f"  cut off before the end: {cut} {'review' if cut == 1 else 'reviews'}")
+    fixes = [a["tokens"] for run in chosen for a in run.state["attempts"] if a.get("fixes")]
+    if fixes:
+        spent = " · ".join(f"{k} {short(sum(t[k] for t in fixes))}" for k in NUMBERS)
+        out.append(f"  fix turns after a review: {len(fixes)} · {spent} (already in the workers' own numbers)")
+    return out
+
+
 def of_run(run, short):
     """For `baton show`."""
-    rows = {kind: {k: 0 for k in NUMBERS} for kind in ("workers", "compaction", "helpers", "sorter")}
-    for a in run.state["attempts"]:
-        for kind, tokens in (("workers", a["tokens"]), *(a.get("extra") or {}).items()):
+    rows = {kind: {k: 0 for k in NUMBERS} for kind in ("workers", "compaction", "helpers", "reviews", "sorter")}
+    spent = [("workers", a) for a in run.state["attempts"]] + [("reviews", r) for r in reviewed.figures(run.state)]
+    for who, a in spent:
+        for kind, tokens in ((who, a["tokens"]), *(a.get("extra") or {}).items()):
             for k in NUMBERS:
                 rows[kind][k] += tokens[k]
     for entry in runs.sorter_calls():

@@ -5,7 +5,7 @@ for you and the last things said, all cut short. You can change it before you se
 """
 import re
 
-from . import checklist, watch
+from . import checklist, reviewed, watch
 
 MOST = 1900      # tokens, by the careful estimate below
 JOBS, MESSAGES = 5, 6
@@ -69,7 +69,16 @@ def job(m, card, cut):
     paths = [cut(f["path"], 70) for f in card["files"][:4]]
     more = card["totals"]["files"] - len(paths)
     files = f" Files: {', '.join(paths)}" + (f" and {more} more" if more > 0 else "") + "." if paths else ""
-    return f"“{name(m, card, cut)}” ({m['job']}): {JOB[card['state']]}." + (f" {dot(cut(card['summary'], 220))}" if card["summary"] else "") + files
+    return f"“{name(m, card, cut)}” ({m['job']}): {JOB[card['state']]}." + (f" {dot(cut(card['summary'], 220))}" if card["summary"] else "") + files + review(card.get("review"), cut)
+
+
+def review(found, cut):
+    """The review's line and the first of what is to be checked."""
+    if not found:
+        return ""
+    check = reviewed.check_this(found)
+    out = f" {dot(found['line'])}" + "".join(f" Check this: {dot(cut(x, 200))}" for x in check[:2])
+    return out + (f" And {len(check) - 2} more to check." if len(check) > 2 else "")
 
 
 def waiting(chat, found, cards, cut):

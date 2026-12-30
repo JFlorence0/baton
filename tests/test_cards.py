@@ -285,6 +285,43 @@ class TheListLives(CardTest):
         self.assertEqual((c["title"], len(c["tasks"]), c["model"].split()[0]), ("Let the chat read git", 3, "grok-4.7"))
 
 
+FOUND = {"do": "finds", "findings": [{"file": "old.txt", "line": n, "kind": "bug", "problem": f"<b>problem</b> {n}", "fails": f"failure {n}"} for n in (1, 2)]}
+FIXED = {"do": "ok", "script": [["edit", "old.txt", "one\nfixed\n"], PASS], "answer": "REVIEW 1: rejected -- it can't happen\nSUMMARY: It works.\nCHECKS: pass"}
+CHECK = "old.txt:2: <b>problem</b> 2. How it fails: failure 2"
+REJECTED = "old.txt:1: <b>problem</b> 1. How it fails: failure 1 Rejected: it can't happen"
+
+
+class Reviewed(CardTest):
+    def reviewed(self):
+        self.set_config(review={"on": True})
+        first = {"do": "ok", "script": [["edit", "old.txt", "one\n"], ["edit", "ignored/x.txt", "x\n"], PASS], "answer": ENDS}
+        self.scenario(claude=[first, FIXED], review=[FOUND])
+        self.code, self.said = self.baton("run", "feature: let the chat read git")
+        return self.card()
+
+    def test_the_card_the_full_report_the_copy_and_the_timeline(self):
+        c = self.reviewed()
+        line = c["review"]["line"]
+        self.assertRegex(line, r"^Reviewed by \S+: 2 found, 1 rejected, 1 open, 1 file not seen$")
+        self.assertEqual([(f["file"], f["line"], f["fails"]) for f in c["review"]["open"]], [("old.txt", 2, "failure 2")])
+        shown = self.get("job?id=" + c["id"])
+        full = shown["full"]["review"]
+        self.assertEqual((full["unseen"], full["rejected"], full["fixes"]),
+                         (["ignored/x.txt: git ignores it"], [REJECTED], "The fixes weren't reviewed again: old.txt"))
+        copy = self.get("copy?job=" + c["id"])["text"]
+        for words in (line, "## Check this\n\n- " + CHECK, "- ignored/x.txt: git ignores it", "- " + REJECTED, full["fixes"]):
+            self.assertIn(words, copy)
+        events = [e["text"] for e in shown["events"]]
+        self.assertIn(line, events)
+        self.assertEqual(events[events.index(line) + 1], "Check this: " + CHECK)
+
+    def test_a_job_without_a_review_has_no_line(self):
+        c = self.ran(["edit", "old.txt", "one\n"], PASS)
+        self.assertIsNone(c["review"])
+        self.assertIsNone(self.get("job?id=" + c["id"])["full"]["review"])
+        self.assertNotIn("Review", self.get("copy?job=" + c["id"])["text"])
+
+
 class Stronger(CardTest):
     def test_hands_the_work_to_the_routes_stronger_model(self):
         self.scenario(claude=[{"do": "ok", "script": [["edit", "old.txt", "one\n"], FAIL], "answer": ENDS}, {"do": "ok", "script": [["edit", "old.txt", "two\n"], PASS], "answer": ENDS}])

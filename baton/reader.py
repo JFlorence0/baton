@@ -2,6 +2,8 @@
 one project, and look at its git without changing it. Nothing here can write a file or run a program the model
 names (the only program is git, with commands fixed here), and every path is checked after links are followed, so
 the chat can't read outside the project. It runs on its own: `python -I reader.py <project>`.
+With `--keep-out <folder>` it also shows nothing in that folder: baton's home, when the project holds it or is in it.
+With `--files-only` after the project it can only list, read and search: git would show a reviewer other jobs' work.
 """
 import fnmatch
 import hashlib
@@ -58,15 +60,53 @@ TOOLS = [
 ]
 for tool in TOOLS:
     tool["annotations"] = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
+FILE_TOOLS = [tool for tool in TOOLS if not tool["name"].startswith("git_")]
 
 
 class No(Exception):
     """Said to the model as the tool's answer."""
 
 
+def holds(folder, path):
+    """Whether path is this folder or in it, however either is written: a Mac ignores capitals, so names alone can't tell."""
+    folder, path = Path(folder), Path(path)
+    for at in (path, *path.parents):
+        try:
+            if os.path.samefile(at, folder):
+                return True
+        except (OSError, ValueError):
+            if at == folder:
+                return True
+    return False
+
+
 class Project:
-    def __init__(self, folder):
+    def __init__(self, folder, keep_out=None):
         self.root = Path(folder).resolve(strict=True)
+        self.keep_out = keep_out and Path(keep_out).resolve()
+        self.looked = {}  # folder -> whether it's kept out, so a long list asks once for each
+
+    def kept(self, path):
+        """Whether this is in the folder that's kept out."""
+        return bool(self.keep_out) and holds(self.keep_out, path)
+
+    def kept_listed(self, path):
+        """The same for a name in a list, by the folder it's in. A link that leads there is stopped when it's opened."""
+        if not self.keep_out:
+            return False
+        folder = os.path.dirname(os.path.normpath(path))
+        if folder not in self.looked:
+            self.looked[folder] = self.kept(folder)
+        return self.looked[folder] or self.keep_out.name.lower() == os.path.basename(path).lower() and self.kept(path)
+
+    def repo(self):
+        """This project's git, which keeps out of the same folder, or None."""
+        if self.kept(self.root):
+            raise No("This folder is baton's own, so it isn't shown here.")
+        repo = Git.of(self.root)
+        if repo:
+            repo.kept = self.kept_listed
+        return repo
 
     def inside(self, given):
         """The real path of something in the project. Links are followed first, so none can lead out of it."""
@@ -79,6 +119,8 @@ class Project:
             raise No(f"'{given}' is outside this project. You can only read files in it.")
         if any(hidden(part) for part in parts):
             raise No(f"'{given}' may hold secrets or git's own data, so it isn't shown here.")
+        if self.kept(path):
+            raise No(f"'{given}' is in baton's own folder, so it isn't shown here.")
         return path
 
     def files(self, folder):
@@ -91,12 +133,12 @@ class Project:
         if names is None:
             names = []
             for at, folders, here in os.walk(folder):
-                folders[:] = sorted(f for f in folders if f not in SKIPPED)
+                folders[:] = sorted(f for f in folders if f not in SKIPPED and not self.kept_listed(os.path.join(at, f)))
                 names += [os.path.relpath(os.path.join(at, n), folder) for n in sorted(here)]
         out = []
         for name in dict.fromkeys(names):
             shown = os.path.relpath(os.path.join(folder, name), self.root)
-            if not any(hidden(part) for part in Path(shown).parts):
+            if not any(hidden(part) for part in Path(shown).parts) and not self.kept_listed(os.path.join(self.root, shown)):
                 out.append(shown)
         return out
 
@@ -163,10 +205,11 @@ class Project:
 
     # Git, read only
     def git_status(self):
-        repo = Git.of(self.root)
+        repo = self.repo()
         if not repo:
             return NO_GIT
         head, entries, cut = repo.status()
+        entries = self.without_kept(entries)
         branch = head.get("branch.head", "?")
         out = ["Not on a branch (detached)." if branch == "(detached)" else f"On branch {branch}."]
         if head.get("branch.oid") == "(initial)":
@@ -215,8 +258,35 @@ class Project:
             out.append("(cut short: git listed more than can be read here)")
         return text_of(out)
 
+    def without_kept(self, changed):
+        """Changed files, leaving out those in the folder that's kept out, and the old name of one that came from it."""
+        def kept(path):
+            return path is not None and self.kept_listed(os.path.join(self.root, path))
+        return [dict(e, old=None if kept(e["old"]) else e["old"]) for e in changed if not kept(e["path"])]
+
+    def private_commits(self, repo, only):
+        """Short hashes of commits that changed nothing of the project but files in the folder that's kept out. Their
+        messages are about those files, so the log leaves them out."""
+        if not self.keep_out:
+            return set()
+        raw, cut = repo.run("log", "--raw", "-z", "--no-renames", "--diff-merges=first-parent", "--full-diff", "--no-show-signature",
+                            "--no-decorate", "--ignore-submodules=dirty", "--format=%h", "HEAD", *only, cap=SCAN_BYTES)
+        if cut:
+            raise No("The history here is too long to check for baton's own files, so it isn't shown.")
+        kept, commit = {}, None  # commit -> whether each file it changed in the project is kept out
+        rows = iter(raw.split("\0"))
+        for row in rows:
+            row = row.lstrip("\n")
+            if row.startswith(":"):
+                path = repo.inner(next(rows, ""))
+                if path is not None:
+                    kept.setdefault(commit, []).append(self.kept_listed(os.path.join(self.root, path)))
+            elif row:
+                commit = row
+        return {commit for commit, each in kept.items() if all(each)}
+
     def git_log(self, path=None, limit=20, skip=0):
-        repo = Git.of(self.root)
+        repo = self.repo()
         if not repo:
             return NO_GIT
         name = self.tracked_name(path)
@@ -225,9 +295,12 @@ class Project:
         limit = min(max(limit, 1), COMMITS) if isinstance(limit, int) else 20
         skip = min(max(skip, 0), 10**9) if isinstance(skip, int) else 0
         only = ["--", name or "."] if name or repo.prefix else []
-        raw, cut = repo.run("log", f"--max-count={limit + 1}", f"--skip={skip}", "--no-show-signature", "--no-decorate",
+        private = self.private_commits(repo, only)
+        # the ones left out are taken from what git gives, so they're counted here, not by git
+        raw, cut = repo.run("log", f"--max-count={skip + limit + 1 + len(private)}", "--no-show-signature", "--no-decorate",
                             "--date=format:%Y-%m-%d %H:%M", "--format=%h  %ad  %an: %s", "-z", "HEAD", *only)
-        rows = [plain(EMAIL.sub("(email)", r)[:300]) for r in raw.split("\0") if r]
+        rows = [r for r in raw.split("\0") if r and r.split(" ", 1)[0] not in private]
+        rows = [plain(EMAIL.sub("(email)", r)[:300]) for r in rows[skip:skip + limit + 1]]
         if not rows:
             return "No commits found" + (f" for '{path}'." if name else ".")
         out = rows[:limit]
@@ -236,7 +309,7 @@ class Project:
         return text_of(out)
 
     def git_show(self, commit, path=None):
-        repo = Git.of(self.root)
+        repo = self.repo()
         if not repo:
             return NO_GIT
         name = self.tracked_name(path)
@@ -250,7 +323,8 @@ class Project:
         parents = repo.run("log", "-1", "--no-show-signature", "--format=%P", full)[0].split()
         base = parents[0] if parents else repo.empty_tree()
         changes, cut = repo.changes(base, full)
-        mine = [c for c in changes if under(c["path"], name)]
+        changes = self.without_kept(changes)
+        mine =[c for c in changes if under(c["path"], name)]
         files = [c for c in mine if shown(c["path"])]
         if not mine:
             return f"That commit changed nothing in {repr(name) if name else 'this project'}."
@@ -274,11 +348,12 @@ class Project:
         return text_of(out)
 
     def git_diff(self, path=None):
-        repo = Git.of(self.root)
+        repo = self.repo()
         if not repo:
             return NO_GIT
         name = self.tracked_name(path)
         _, entries, cut = repo.status()
+        entries = self.without_kept(entries)
         base = repo.commit("HEAD") or repo.empty_tree()
         mine = [e for e in entries if shown(e["path"]) and (under(e["path"], name) or (e["old"] and under(e["old"], name)))]
         out = []
@@ -296,7 +371,7 @@ class Project:
         return text_of(out) or "Nothing uncommitted" + (f" in '{path}'." if name else " in the files shown here.")
 
     def git_branches(self):
-        repo = Git.of(self.root)
+        repo = self.repo()
         if not repo:
             return NO_GIT
         raw, cut = repo.run("for-each-ref", "--sort=-committerdate", "--format=%(HEAD)%00%(refname)%00%(objectname:short)%00"
@@ -367,6 +442,7 @@ class Git:
 
     def __init__(self, root):
         self.root, self.prefix, self.settings = root, "", dict(SAFE)
+        self.kept = lambda path: False  # the chat's reader names a folder whose files are as secret as hidden ones
 
     def start(self, args, cap=GIT_BYTES):
         """(exit code, what it printed up to cap bytes, whether that was cut short)"""
@@ -545,8 +621,9 @@ class Git:
         # An empty file says nothing, and what an example file holds is shown anyway
         public = {sha(b"blob 0\0").hexdigest()}
         public.update(i for path, ids in blobs.items() if Path(path).name.lower() in SHOWN for i in ids)
-        secret = on_disk.union(*(ids for path, ids in blobs.items() if not shown(path))) - public
-        names = {path for path, ids in blobs.items() if not shown(path) or ids & secret}
+        unseen = {path for path in blobs if not shown(path) or self.kept(os.path.join(self.top, path))}
+        secret = on_disk.union(*(blobs[path] for path in unseen)) - public
+        names = {path for path, ids in blobs.items() if path in unseen or ids & secret}
         while True:
             more = {b for a, b in links if a in names} | {a for a, b in links if b in names}
             more = {p for p in more - names if Path(p).name.lower() not in SHOWN}
@@ -587,8 +664,8 @@ def hidden(name):
     return name not in SHOWN and any(fnmatch.fnmatchcase(name, p) for p in HIDDEN)
 
 
-def answer(project, call):
-    """The reply to one message, or None when it wants none."""
+def answer(project, call, tools=TOOLS):
+    """The reply to one message, or None when it wants none. tools is the ones offered; no other can be called."""
     if not isinstance(call, dict) or "id" not in call or "method" not in call:
         return None
     reply, method, params = {"jsonrpc": "2.0", "id": call["id"]}, call["method"], call.get("params") or {}
@@ -598,11 +675,11 @@ def answer(project, call):
     if method == "ping":
         return dict(reply, result={})
     if method == "tools/list":
-        return dict(reply, result={"tools": TOOLS})
+        return dict(reply, result={"tools": tools})
     if method != "tools/call":
         return dict(reply, error={"code": -32601, "message": "Method not found"})
     name, args = params.get("name"), params.get("arguments") or {}
-    tool = next((t for t in TOOLS if t["name"] == name), None)
+    tool = next((t for t in tools if t["name"] == name), None)
     try:
         if not tool or not isinstance(args, dict) or set(args) - set(tool["inputSchema"]["properties"]) or set(tool["inputSchema"].get("required", [])) - set(args):
             raise No("There's no such tool, or it doesn't take that.")
@@ -615,10 +692,12 @@ def answer(project, call):
 
 
 def main():
-    project = Project(sys.argv[1])
+    flags = sys.argv[2:]
+    project = Project(sys.argv[1], flags[flags.index("--keep-out") + 1] if "--keep-out" in flags else None)
+    tools = FILE_TOOLS if "--files-only" in flags else TOOLS
     for line in sys.stdin:
         try:
-            said = answer(project, json.loads(line))
+            said = answer(project, json.loads(line), tools)
         except ValueError:
             continue
         if said:

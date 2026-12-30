@@ -123,6 +123,11 @@ details[open] > :not(summary) { animation: appear .25s ease-out; }
 .mini .n { font-variant-numeric: tabular-nums; min-width: 34px; white-space: nowrap; }
 .meter { position: relative; height: 10px; border-radius: 5px; background: var(--track); overflow: hidden; }
 .mini .meter { height: 6px; }
+.plan.qwen { display: grid; gap: 1px 8px; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.plan.qwen:has(.meter) { grid-template-columns: auto auto; }
+.plan.qwen .meter { height: 6px; }
+.meter.local { display: block; }
+.meter.local .fill { background: var(--accent); }
 .meter .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; }
 .meter.green .fill { background: var(--used-green); } .meter.orange .fill { background: var(--used-orange); } .meter.red .fill { background: var(--used-red); }
 .meter .pace { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink); opacity: .55; }
@@ -134,7 +139,7 @@ details[open] > :not(summary) { animation: appear .25s ease-out; }
 .foot { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
 
 /* Left */
-#body { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px minmax(0, 1fr); }
+#body { flex: 1; min-height: 0; display: grid; grid-template-columns: 300px minmax(0, 1fr); position: relative; }
 #side { background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; position: relative; }
 .ico { display: block; flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 #find { display: flex; gap: 8px; margin: 12px 12px 4px; }
@@ -160,7 +165,7 @@ mark { background: var(--accent-faint); color: inherit; border-radius: 3px; }
 #settings { top: auto; bottom: 46px; left: 8px; right: 8px; padding: 2px 0; max-height: calc(100% - 54px); overflow-y: auto; transform-origin: bottom; }
 #settings:not(.open) { transform: translateY(6px) scale(.985); }
 #settings .bottom:first-child { border-top: 0; }
-#sounds .line, #voice .line, #app .line { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+#sounds .line, #voice .line, #app .line, #dictionary .line { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
 .fold { display: grid; grid-template-rows: 0fr; opacity: 0; margin: 0 -4px; transition: grid-template-rows .22s ease, opacity .22s ease; }
 .fold.open { grid-template-rows: 1fr; opacity: 1; }
 .fold > div { min-height: 0; overflow: hidden; }
@@ -177,7 +182,10 @@ mark { background: var(--accent-faint); color: inherit; border-radius: 3px; }
 .item.here .title { font-weight: 600; }
 .item.job { margin-left: 16px; }
 .item .open { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 6px 8px; border-radius: 8px; }
-.item.chat { display: grid; grid-template-columns: minmax(0, 1fr) auto; } .item.chat .open { grid-area: 1 / 1 / 2 / 3; }  /* the whole row, with the count on its second line */
+.item.chat-menu-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.item.chat { grid-template-columns: minmax(0, 1fr) auto auto; }
+.item.chat .open { grid-area: 1 / 1 / 2 / 3; }  /* the count sits on the second line */
+.item.chat .chat-menu-button { grid-area: 1 / 3; }
 .item .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item.job .title, .item.flat .title { font-size: 13px; }
 .item .state { font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -190,16 +198,128 @@ mark { background: var(--accent-faint); color: inherit; border-radius: 3px; }
 #scroll { flex: 1; overflow-y: auto; }
 .col { max-width: 860px; margin: 0 auto; padding: 20px 24px 28px; }
 #back { display: block; margin-bottom: 10px; font-size: 13px; }
+
+/* Terminal dictionary */
+#book { position: absolute; inset: var(--terminals-bar-height) 0 0; overflow-y: auto; background: var(--page); }
+@media (min-width: 1360px) { #book { top: 0; } }
+#main.book-open > :is(#all, #scroll, #composer) { visibility: hidden; }
+#book h1 { margin: 12px 0; }
+#book-list, #book-form { margin-top: 12px; }
+#book-list { display: grid; gap: 8px; }
+#book-list section { display: grid; gap: 8px; }
+#book-list h2 { margin: 8px 0 0; overflow-wrap: anywhere; }
+#book-list .card { display: flex; gap: 10px; align-items: center; justify-content: space-between; overflow-wrap: anywhere; }
+#book-form fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+#book-form h2 { margin: 0 0 12px; }
+#book-form label { display: block; margin-top: 10px; }
+#book-form .field { display: block; width: 100%; margin-top: 4px; padding: 8px 10px; background: var(--page); border: 1px solid var(--axis); border-radius: 8px; }
+#book-command { resize: vertical; }
+#book-bindings { overflow-wrap: anywhere; margin-top: 4px; }
+
+/* Terminals */
+#body { --terminals-bar-height: 42px; }
+#terminals-bar { display: flex; flex: 0 0 var(--terminals-bar-height); align-items: center; justify-content: flex-end; padding: 0 12px; }
+#terminals { display: none; min-width: 0; min-height: 0; flex-direction: column; background: var(--page); border-left: 1px solid var(--border); }
+#terminals-head { padding: 12px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+#terminals-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 12px; }
+#git-card { overflow-wrap: anywhere; }
+#git-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+#git-head h3 { margin: 0; }
+#shell-frame { position: relative; padding: 8px; margin-top: 8px; border-radius: 7px; background: #151a20; color: #e6ecf1; }
+#shell-frame:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+#shell-screen { font: 12px/17px ui-monospace, Menlo, monospace; margin: 0; white-space: pre; overflow: auto; cursor: text;
+  resize: vertical; height: clamp(170px, 40vh, 510px); min-height: 102px; max-height: 75vh; scrollbar-gutter: stable; }
+#shell-screen span { outline: 1px solid #c3cfda; }
+#shell-frame:focus-within span { color: #151a20; background: #c3cfda; }
+#shell-input { position: absolute; bottom: 8px; left: 8px; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+#shell-actions { margin-top: 8px; }
+#shell-note { flex: 1; min-width: 80px; }
+#git-summary { margin: 0; }
+#git-summary > div { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 4px 0; }
+#git-summary dt { color: var(--ink-2); }
+#git-summary dd { margin: 0; min-width: 0; }
+#git-details { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+#git-details summary { width: fit-content; cursor: pointer; }
+#git-details h4 { margin: 10px 0 2px; }
+#git-details ul { margin: 4px 0; padding-left: 18px; }
+#new-terminal { margin: 12px 0; }
+#new-terminal-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-top: 8px; }
+#new-terminal-form select, #new-terminal-picker-status, #new-terminal-arguments { grid-column: 1 / -1; }
+#new-terminal-picker-status:empty, #new-terminal-arguments:empty { display: none; }
+#new-terminal-arguments { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+#new-terminal-arguments label { display: grid; gap: 3px; min-width: 0; }
+#new-terminal-form:has(#new-terminal-arguments:not(:empty)) #new-terminal-name { grid-column: 1 / -1; }
+#new-terminal-start { grid-column: 2; }
+#new-terminal-form :is(input, select) { min-width: 0; padding: 5px 8px; background: var(--page); border: 1px solid var(--axis); border-radius: 8px; font-size: 13px; }
+#new-terminal-says, #terminals-says { overflow-wrap: anywhere; margin-top: 6px; }
+#new-terminal-says:empty, #terminals-says:empty { display: none; }
+#terminal-list { position: relative; display: grid; gap: 10px; }
+.term { min-width: 0; overflow-wrap: anywhere; }
+.term h3 { margin: 0 0 4px; }
+.term .dot { margin-right: 8px; }
+.term .actions { margin-top: 10px; gap: 6px; }
+.term .btn { padding: 3px 10px; font-size: 12.5px; }
+.term pre { margin: 8px 0 0; padding: 8px 10px; background: var(--page); border: 1px solid var(--border); border-radius: 8px; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+#show-terminals .dot { margin: 0 0 0 6px; vertical-align: baseline; }
+#show-terminals .dot.asks { vertical-align: -2px; }
+@media (min-width: 1360px) {
+  #body { grid-template-columns: 300px minmax(0, 1fr) 400px; }
+  #terminals-bar { display: none; }
+  #terminals { display: flex; }
+}
+@media (width < 1360px) {
+  #body.terminals-open #terminals { display: flex; position: absolute; inset: var(--terminals-bar-height) 0 0 auto;
+    width: min(400px, 100%); z-index: 4; box-shadow: 0 6px 24px rgba(0,0,0,.14); }
+}
+
 /* All chats */
 #all { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #all .col { width: 100%; } .all-head { padding-bottom: 12px !important; } #all-scroll { position: relative; } #all-scroll .col { padding-top: 0; }
 .all-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 #all .search { background: var(--surface); } #all-says { margin-top: 8px; }
 #all-list { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 5px; }
-.all-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 16px; align-items: baseline; width: 100%; text-align: left; background: none; border: 0; border-radius: 8px; padding: 8px 11px; transition: background-color .15s; }
-.all-row:hover { background: var(--track); } .all-row:focus-visible { outline-offset: -2px; }
+.all-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; border-radius: 8px; transition: background-color .15s; }
+.all-row:hover { background: var(--track); }
+.all-row .open { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 12px; align-items: baseline; min-width: 0; text-align: left; background: none; border: 0; border-radius: 8px; padding: 8px 4px 8px 11px; }
+.all-row .open:focus-visible { outline-offset: -2px; }
 .all-row .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .all-row.hit .title { white-space: normal; overflow-wrap: anywhere; }
-.all-row > .cut, .all-row > .state { grid-column: 1 / -1; } .all-row .cut { font-size: 12.5px; }
+.all-row .cut, .all-row .state { grid-column: 1 / -1; } .all-row .cut { font-size: 12.5px; }
+.chat-menu-button { align-self: start; width: 28px; height: 28px; margin: 3px 4px 0 0; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--ink-2); opacity: 0; }
+.chat-menu-row:hover .chat-menu-button, .chat-menu-row:focus-within .chat-menu-button, .chat-menu-row.here .chat-menu-button, .chat-menu-button[aria-expanded="true"] { opacity: 1; }
+.chat-menu-button:hover, .chat-menu-button[aria-expanded="true"] { background: var(--chosen); color: var(--ink); }
+@media (hover: none) { .chat-menu-button { opacity: 1; } }
+#chat-menu { position: fixed; z-index: 11; min-width: 120px; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: 0 6px 24px rgba(0,0,0,.14); }
+#chat-menu button { display: block; width: 100%; text-align: left; padding: 5px 8px; border: 0; border-radius: 5px; background: none; }
+#chat-menu button:hover, #chat-menu button:focus { background: var(--track); }
+#rename-chat { width: min(360px, calc(100vw - 24px)); margin: auto; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--ink); }
+#rename-chat::backdrop { background: rgba(0,0,0,.35); }
+#rename-chat label { display: block; margin-bottom: 4px; }
+#rename-chat .field { width: 100%; }
+#rename-says:empty { display: none; }
+#rename-says { margin-top: 6px; }
+#rename-chat .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+/* Deleting: the question before it, the way back right after, several at once, and Recently deleted. */
+#chat-menu #chat-delete { color: var(--critical-text); }
+#ask-delete { width: min(520px, calc(100vw - 24px)); max-height: calc(100vh - 48px); margin: auto; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--ink); overflow-wrap: anywhere; }
+#ask-delete::backdrop { background: rgba(0,0,0,.35); }
+#ask-body > * { margin: 10px 0 0; } #ask-body ul { margin: 4px 0 0; padding-left: 20px; }
+#ask-list { max-height: 45vh; overflow-y: auto; } #ask-list > section + section { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); } #ask-list p { margin: 4px 0 0; }
+#ask-says:empty { display: none; } #ask-says { margin-top: 8px; }
+#ask-delete .buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+#ask-list fieldset { border: 0; margin: 8px 0 0; padding: 0; min-width: 0; } #ask-list legend { padding: 0; font-weight: 600; } #ask-list label { display: flex; gap: 8px; align-items: baseline; margin-top: 4px; }
+.undo-card h3 { margin: 12px 0 0; } .undo-card p { margin: 6px 0 0; overflow-wrap: anywhere; } .undo-card ul { margin: 4px 0 0; padding-left: 20px; max-height: 40vh; overflow: auto; overflow-wrap: anywhere; }
+#gone { position: fixed; z-index: 12; top: 58px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); display: flex; align-items: center; gap: 12px;
+  padding: 8px 8px 8px 14px; background: var(--surface); border: 1px solid var(--axis); border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.14); animation: appear .22s ease-out; }
+#gone-says { min-width: 0; overflow-wrap: anywhere; }
+.all-buttons { display: flex; gap: 8px; }
+#all-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; } #all-count { flex: 1; font-size: 13px; }
+.all-row.choosing .open { position: relative; padding-left: 36px; } .all-row.choosing .chat-menu-button { visibility: hidden; }
+.all-row .box { position: absolute; left: 11px; top: 11px; width: 15px; height: 15px; border: 1px solid var(--axis); border-radius: 4px; background: var(--surface); font: 700 10px/13px system-ui, -apple-system, "Segoe UI", sans-serif; text-align: center; }
+.all-row .open[aria-checked="true"] .box { background: var(--accent); border-color: var(--accent); color: #fff; } .all-row .open[aria-checked="true"] .box::after { content: "✓"; }
+#binned { margin-top: 24px; } #binned > .sub { margin: 4px 0 8px; }
+#binned-list { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+.binned-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 9px 11px; overflow-wrap: anywhere; } .binned-row + .binned-row { border-top: 1px solid var(--border); }
+.binned-row > div:first-child { flex: 1 1 220px; min-width: 0; } .binned-row details summary { font-weight: 400; font-size: 12.5px; color: var(--ink-2); } .binned-row ul { margin: 4px 0 0; padding-left: 20px; }
 #chat-head { margin-bottom: 18px; }
 #messages > * { margin: 0 0 16px; }
 .you { margin-left: auto !important; width: fit-content; max-width: 84%; background: var(--track); border-radius: 10px; padding: 9px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -252,6 +372,9 @@ mark { background: var(--accent-faint); color: inherit; border-radius: 3px; }
 .jc-more { align-self: flex-start; font-size: 13px; }
 .jc-tests { display: flex; flex-direction: column; gap: 4px; font-size: 13px; } .jc-tests b { font-weight: 600; }
 .jc-tests span { font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color: color-mix(in srgb, var(--ink) 61%, var(--ink-2)); }
+.jc-review { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.jc-reviewed { color: var(--ink-2); }
+.jc-check { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--border); border-left: 3px solid var(--warning); border-radius: 8px; padding: 11px 14px; } .jc-check b { font-weight: 600; }
 .jc-you { background: var(--chosen); border-radius: 8px; padding: 11px 14px; white-space: pre-wrap; } .jc-you b { font-weight: 600; }
 .jc-you ul { margin: 4px 0 0; padding-left: 20px; }
 .jc-links { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; font-size: 13px; }
@@ -379,6 +502,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
 #trouble .inner, #blocked .inner { border-left-color: var(--critical); } #update .inner { border-left-color: var(--accent); } .banner span { flex: 1; }
 #show-list { display: none; }
 
+@media (max-width: 1400px) { .mini { grid-template-columns: auto 32px auto; } }
 @media (max-width: 1080px) { .mini { grid-template-columns: auto auto; } .mini .meter { display: none; } }
 @media (max-width: 760px) {
   #project-tabs { --least: 76px; } #project-tabs button { padding-left: 8px; padding-right: 8px; }
@@ -387,7 +511,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   #usage { flex-wrap: wrap; gap: 4px 14px; padding: 4px 0; }
   #usage-more { grid-auto-flow: row; max-height: 70vh; overflow-y: auto; }
   #show-list { display: inline-block; }
-  #body { grid-template-columns: minmax(0, 1fr); position: relative; }
+  #body { grid-template-columns: minmax(0, 1fr); }
   #side { display: none; }
   #body.list #side { animation: appear .2s ease-out; display: flex; position: absolute; inset: 0; z-index: 4; border-right: 0; }
   .col { padding: 16px 12px 24px; } #composer { padding: 0 12px 12px; }
@@ -412,9 +536,13 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
 @media (display-mode: window-controls-overlay) and (max-width: 1180px) {  /* and here with two */
   #top.many .mini { grid-template-columns: auto auto; } #top.many .mini .meter { display: none; }
 }
-@media (display-mode: window-controls-overlay) and (max-width: 1080px) {
-  #top { gap: 2px 8px; }
-  #usage { gap: 10px; padding-left: 4px; padding-right: 4px; } .plan { gap: 6px; white-space: nowrap; }
+@media (display-mode: window-controls-overlay) and (max-width: 1400px) {
+  #top { gap: 2px 6px; }
+  #usage { gap: 10px; padding-inline: 0; } .plan { gap: 6px; white-space: nowrap; }
+  .mini { column-gap: 4px; }
+  .mini .n { min-width: 0; }
+  #top:not(.many) .menu-box:has(#pick) { flex-basis: 84px; }
+  #tabs button { padding-inline: 8px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
@@ -441,7 +569,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   <button type="button" class="btn" id="show-list" aria-expanded="false">List</button>
   <span class="gap"></span>
   <div class="menu-box">
-    <button type="button" class="fades away" id="usage" aria-expanded="false" aria-controls="usage-more" title="How much of each plan is used"></button>
+    <button type="button" class="fades away" id="usage" aria-expanded="false" aria-controls="usage-more" title="Plan usage and local Qwen completions"></button>
     <div class="panel" id="usage-more" inert></div>
   </div>
 </header>
@@ -488,17 +616,24 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
         <div id="login-says"></div>
       </div></div></div>
     </div>
+    <div class="bottom sub" id="dictionary"><div class="line"><span>Terminal dictionary</span><button type="button" class="link" id="dictionary-open" aria-label="Open Terminal dictionary">Open</button></div></div>
     </div>
     </div>
   </nav>
   <main id="main">
+    <div id="terminals-bar"><button type="button" class="btn" id="show-terminals" aria-controls="terminals" aria-expanded="false">Terminals<span class="dot" id="show-terminals-dot" aria-hidden="true" hidden></span><span class="unseen" id="show-terminals-says"></span></button></div>
     <section id="all" class="fades away" aria-label="All chats" hidden>
       <div class="col all-head">
-        <div class="all-top"><h1>All chats</h1><button type="button" class="btn" id="all-new">+ New chat</button></div>
+        <div class="all-top"><h1>All chats</h1><span class="all-buttons"><button type="button" class="btn" id="all-select">Select</button><button type="button" class="btn" id="all-new">+ New chat</button></span></div>
         <div class="search" role="search"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input id="all-search" maxlength="200" autocomplete="off" spellcheck="false" placeholder="Search chats and jobs" aria-label="Search all chats"><button type="button" id="all-clear" aria-label="Clear the search" title="Clear the search" hidden>×</button></div>
         <div class="sub" id="all-says" role="status"></div>
+        <div id="all-bar" hidden><span id="all-count" role="status"></span><button type="button" class="btn" id="all-cancel">Cancel</button><button type="button" class="btn main" id="all-delete">Delete</button></div>
       </div>
-      <div id="all-scroll"><div class="col"><div id="all-list"></div></div></div>
+      <div id="all-scroll"><div class="col"><div id="all-list"></div>
+        <section id="binned" aria-labelledby="binned-heading" hidden><h2 id="binned-heading">Recently deleted</h2>
+          <div class="sub">Deleted chats wait 14 days here. After that only numbers are left. Claude, Codex and Grok keep their own session files, which Baton doesn't delete.</div>
+          <div id="binned-list"></div></section>
+      </div></div>
     </section>
     <div id="scroll" class="fades away"><div class="col">
       <button type="button" class="link" id="back" hidden>‹ All chats</button>
@@ -530,11 +665,114 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     </form>
     <input type="file" id="pick-pics" multiple hidden accept="image/png,image/jpeg,image/webp,image/gif">
     <div id="drop-here" hidden>Drop pictures here</div>
+    <section id="book" aria-labelledby="book-heading" hidden>
+      <div class="col">
+        <button type="button" class="link" id="book-back">‹ Back to chat</button>
+        <h1 id="book-heading">Terminal dictionary</h1>
+        <button type="button" class="btn" id="book-add">+ Add command</button>
+        <button type="button" class="btn" id="book-retry" hidden>Try again</button>
+        <div id="book-status" class="sub" role="status"></div>
+        <form id="book-form" class="card" aria-labelledby="book-form-heading" hidden>
+          <fieldset id="book-fields">
+            <h2 id="book-form-heading"></h2>
+            <label>Name<input id="book-name" class="field" autocomplete="off"></label>
+            <label>Category (optional)<input id="book-category" class="field" autocomplete="off" spellcheck="false" placeholder="database-migrations"></label>
+            <label>Argument names (optional)<input id="book-arguments" class="field" autocomplete="off" spellcheck="false" placeholder="Simulator, Scheme" aria-describedby="book-argument-help book-bindings"></label>
+            <div id="book-argument-help" class="sub">Separate names with commas. Each needs a value at start. Use letters, digits and underscores, starting with a letter.</div>
+            <div id="book-bindings" class="sub"></div>
+            <label>Command<textarea id="book-command" class="field mono" rows="4" spellcheck="false" autocomplete="off"></textarea></label>
+            <label>Folder<input id="book-folder" class="field" autocomplete="off" spellcheck="false"></label>
+            <label>Ready words (optional)<input id="book-ready" class="field" autocomplete="off"></label>
+            <div id="book-error" class="bad" role="alert"></div>
+            <div id="book-actions" class="actions">
+              <button type="submit" class="btn main" id="book-save">Save</button>
+              <button type="button" class="btn" id="book-cancel">Cancel</button>
+              <button type="button" class="link" id="book-delete" hidden>Delete</button>
+            </div>
+            <div id="book-confirm" class="actions" hidden>
+              <span>Delete this command?</span>
+              <button type="button" class="btn" id="book-delete-yes">Delete command</button>
+              <button type="button" class="btn" id="book-delete-no">Keep command</button>
+            </div>
+          </fieldset>
+        </form>
+        <div id="book-list"></div>
+      </div>
+    </section>
   </main>
+  <aside id="terminals" aria-labelledby="terminals-heading">
+    <div id="terminals-head"><h2 id="terminals-heading" tabindex="-1">Terminals</h2></div>
+    <div id="terminals-scroll" tabindex="0" aria-label="Terminal and Git cards" role="region">
+      <section id="git-card" class="card" aria-labelledby="git-heading">
+        <div id="git-head">
+          <h3 id="git-heading">Git</h3>
+          <div class="seg" role="group" aria-label="Git view">
+            <button type="button" id="git-show" aria-pressed="true" aria-controls="git-view">Status</button>
+            <button type="button" id="shell-show" aria-pressed="false" aria-controls="shell-view" disabled><span class="dot live" id="shell-live" role="img" aria-label="Shell open" hidden></span>Terminal</button>
+          </div>
+        </div>
+        <div id="git-view">
+          <div class="sub" id="git-status">Reading Git…</div>
+          <dl id="git-summary" hidden></dl>
+          <details id="git-details" hidden>
+            <summary>Details</summary>
+            <div id="git-detail-rows"></div>
+          </details>
+        </div>
+        <div id="shell-view" hidden>
+          <div id="shell-folder" class="sub mono"></div>
+          <div id="shell-frame">
+            <pre id="shell-screen" aria-label="Terminal output"></pre>
+            <textarea id="shell-input" aria-label="Terminal input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" disabled></textarea>
+          </div>
+          <div class="actions" id="shell-actions">
+            <div class="sub" role="status" id="shell-note"></div>
+            <button type="button" class="btn" id="shell-reopen" hidden>Open shell</button>
+            <button type="button" class="btn" id="shell-interrupt">Ctrl-C</button>
+            <button type="button" class="btn" id="shell-close">Close shell</button>
+          </div>
+        </div>
+      </section>
+      <div id="new-terminal">
+        <button type="button" class="btn" id="new-terminal-open" aria-controls="new-terminal-form" aria-expanded="false">+ New terminal</button>
+        <form id="new-terminal-form" hidden>
+          <select id="new-terminal-category" aria-label="Command category" disabled></select>
+          <select id="new-terminal-command" aria-label="Saved command" disabled></select>
+          <div id="new-terminal-picker-status" class="sub" role="status"></div>
+          <input id="new-terminal-name" autocomplete="off" spellcheck="false" placeholder="Saved name or name and value" aria-label="Name of a saved command">
+          <div id="new-terminal-arguments"></div>
+          <button type="submit" class="btn main" id="new-terminal-start">Start</button>
+        </form>
+        <div id="new-terminal-says" class="sub" role="status"></div>
+        <div id="terminals-says" class="bad" role="status"></div>
+      </div>
+      <div id="terminal-list"></div>
+    </div>
+  </aside>
 </div>
 <template id="copy-icons"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7 5.5h5A1.5 1.5 0 0 1 13.5 7v5a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 12V7A1.5 1.5 0 0 1 7 5.5zM3.5 10.5A1 1 0 0 1 2.5 9.5V4A1.5 1.5 0 0 1 4 2.5h5.5a1 1 0 0 1 1 1"/></svg><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.25 3.25L13 4.75"/></svg></template>
 <template id="mic-icons"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a2.25 2.25 0 0 0-2.25 2.25v4a2.25 2.25 0 0 0 4.5 0v-4A2.25 2.25 0 0 0 8 1.5zM3.75 7.5a4.25 4.25 0 0 0 8.5 0M8 11.75v2.75M5.75 14.5h4.5"/></svg><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4h8v8H4z"/></svg></template>
 <dialog id="full" aria-label="Picture, full size"></dialog>
+<div id="chat-menu" role="menu" aria-label="Chat actions" hidden>
+  <button type="button" role="menuitem" tabindex="-1" id="chat-rename">Rename</button>
+  <button type="button" role="menuitem" tabindex="-1" id="chat-delete">Delete</button>
+</div>
+<dialog id="ask-delete" aria-labelledby="ask-heading">
+  <h2 id="ask-heading"></h2>
+  <div id="ask-body"></div>
+  <div id="ask-says" class="bad" role="alert"></div>
+  <div class="buttons"><button id="ask-cancel" class="btn" type="button">Cancel</button><button id="ask-after" class="btn" type="button" hidden>Delete when it finishes</button><button id="ask-yes" class="btn main" type="button"></button></div>
+</dialog>
+<div id="gone" role="status" hidden><span id="gone-says"></span><button type="button" class="btn" id="gone-undo">Undo</button></div>
+<dialog id="rename-chat" aria-labelledby="rename-heading">
+  <form id="rename-form">
+    <h2 id="rename-heading">Rename chat</h2>
+    <label for="rename-title">Title</label>
+    <input id="rename-title" class="field" autocomplete="off" autofocus aria-describedby="rename-says">
+    <div id="rename-says" class="bad" role="alert"></div>
+    <div class="buttons"><button id="rename-cancel" class="btn" type="button">Cancel</button><button id="rename-save" class="btn main" type="submit">Save</button></div>
+  </form>
+</dialog>
 <div id="dash-box" hidden><div class="empty">Reading your runs…</div><iframe id="dash" title="baton dashboard"></iframe></div>
 <script>
 "use strict";
@@ -832,13 +1070,668 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     return fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ project: S && S.project }, body)) } : {}).then(told);
   }
 
+  function commandCategory(command) { return command.category || "uncategorized"; }
+  function categoryLabel(category) { return category === "uncategorized" ? "Uncategorized" : category; }
+  function commandCategories(commands) {
+    return Array.from(new Set(commands.map(commandCategory))).sort(function (a, b) {
+      if (a === "uncategorized") return 1;
+      if (b === "uncategorized") return -1;
+      return a.localeCompare(b);
+    });
+  }
+  var book = null, bookWriting = null, bookFields = ["name", "category", "arguments", "command", "folder", "ready"];
+  function argumentNames() {
+    var text = $("book-arguments").value.trim();
+    return text ? text.split(",").map(function (name) { return name.trim(); }) : [];
+  }
+  function showBindings() {
+    var names = argumentNames().filter(function (n) { return /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(n); });
+    $("book-bindings").textContent = names.length ? "In Command, include the quotes around " +
+      names.map(function (n) { return '"$BATON_ARG_' + n.toUpperCase() + '"'; }).join(" ") : "";
+  }
+  function bookDraft() {
+    if (!book || book.was === null) return null;
+    var draft = { was: book.was };
+    bookFields.forEach(function (field) { draft[field] = $("book-" + field).value; });
+    return draft;
+  }
+  function bookForm(command, focus) {
+    book.was = command ? command.was : null;
+    $("book-form").reset();
+    $("book-form").hidden = !command;
+    $("book-error").textContent = "";
+    $("book-confirm").hidden = true;
+    $("book-actions").hidden = false;
+    if (!command) return;
+    bookFields.forEach(function (field) { $("book-" + field).value = command[field] || ""; });
+    if (Array.isArray(command.arguments)) $("book-arguments").value = command.arguments.join(", ");
+    showBindings();
+    $("book-form-heading").textContent = command.was ? "Edit command" : "Add command";
+    $("book-delete").hidden = !command.was;
+    if (focus) $("book-name").focus();
+  }
+  function coverChat(on) {
+    $("book").hidden = !on;
+    $("main").classList.toggle("book-open", on);
+    ["all", "scroll", "composer"].forEach(function (id) { $(id).inert = on; });
+  }
+  function closeBook() {
+    if (!book) return;
+    bookForm(null);
+    book = null;
+    sync($("book-list"), []);
+    coverChat(false);
+  }
+  function readBook() {
+    var mine = book;
+    $("book-retry").hidden = true;
+    $("book-add").disabled = $("book-fields").disabled = $("book-list").inert = true;
+    $("book-status").textContent = "Reading saved commands…";
+    return Promise.resolve(bookWriting).then(function () {
+      if (book === mine) return call("api/commands");
+    }).then(function (d) {
+      if (!d || book !== mine) return;
+      mine.folder = d.folder || "";
+      $("book-add").disabled = $("book-fields").disabled = $("book-list").inert = false;
+      $("book-status").textContent = d.commands.length ? "" : "No saved commands yet.";
+      sync($("book-list"), commandCategories(d.commands).map(function (category) {
+        var entries = d.commands.filter(function (c) { return commandCategory(c) === category; });
+        return { key: "category-" + category, sig: entries, make: function () {
+          return h("section", null, h("h2", { text: categoryLabel(category) }), entries.map(function (c) {
+            return h("div", { class: "card" }, h("strong", { text: c.name }),
+              h("button", { type: "button", class: "btn", text: "Edit", "aria-label": "Edit " + c.name, click: function () {
+                bookForm(Object.assign({ was: c.name }, c), true);
+              } }));
+          }));
+        } };
+      }));
+      if (mine.name !== undefined) {
+        bookForm({ was: "", name: mine.name, command: "", folder: mine.folder, ready: "" }, true);
+        mine.name = undefined;
+      }
+    }, function (e) {
+      if (book !== mine) return;
+      $("book-status").textContent = e.message;
+      $("book-retry").hidden = false;
+    });
+  }
+  // Terminal cards pass a name here when they offer to add an undefined command.
+  function openBook(name, draft) {
+    closeBook();
+    cut();
+    book = { name: name, was: null, folder: "" };
+    menu(null);
+    sidebar(false);
+    closeChatMenu(false);
+    coverChat(true);
+    bookForm(draft);
+    $("book").scrollTop = 0;
+    if (!draft) $("book-back").focus();  // after a reload you may be typing still, and a space there would close the form
+    return readBook();
+  }
+  function writeBook(action, payload, from) {
+    if (!book || bookWriting) return;
+    var mine = book;
+    $("book-error").textContent = "";
+    $("book-add").disabled = $("book-fields").disabled = $("book-list").inert = true;
+    bookWriting = call("api/commands/" + action, payload).then(function () {
+      bookWriting = null;
+      if (!$("new-terminal-form").hidden) readTerminalPicker();
+      if (book !== mine) return;
+      bookForm(null);
+      sync($("book-list"), []);
+      return readBook().then(function () { if (book === mine) takeUp(null, $("book-retry").hidden ? "#book-add" : "#book-retry"); });
+    }, function (e) {
+      bookWriting = null;
+      if (book !== mine) return;
+      $("book-add").disabled = $("book-fields").disabled = $("book-list").inert = false;
+      $("book-error").textContent = e.message;
+      takeUp(null, from);
+    });
+  }
+
+  // The panel looks for news on its own, even when chat refreshes are waiting.
+  var wideTerminals = window.matchMedia("(min-width: 1360px)"), gitLook = null;
+  function showTerminals(on) {
+    $("body").classList.toggle("terminals-open", on);
+    $("show-terminals").setAttribute("aria-expanded", String(on));
+    if (on) {
+      sidebar(false);
+      $("terminals-heading").focus();
+      pollGit();
+      freshTerminals();
+    }
+  }
+
+  // The terminal cards. They're the same in every project, and the server writes their words. A card is made once for
+  // each terminal and then only changed, so its open output, its scroll and your focus stay where they are.
+  var terms = { era: 0, busy: null, due: 0 };  // era: after you've done something, no answer to what was asked before counts
+  function freshTerminals() { terms.era++; terms.due = 0; return pollTerminals(); }
+  function pollTerminals() {
+    var start = performance.now();
+    if (document.hidden || view.tab !== "work" || !S || terms.busy === terms.era || start < terms.due) return Promise.resolve();
+    var mine = terms.busy = terms.era;
+    return call("api/terminals").then(function (d) {
+      if (mine !== terms.era) return;
+      say($("terminals-says"), "");
+      drawTerminals(d.terminals);
+    }, function (e) {
+      if (mine !== terms.era) return;
+      say($("terminals-says"), e instanceof TypeError ? "The terminals aren't known right now. Baton will try again." : e.message);
+    }).finally(function () {
+      if (terms.busy === mine) terms.busy = null;
+      if (mine !== terms.era) return;  // an old one, however slow, doesn't say when to look next
+      var done = performance.now(), seen = wideTerminals.matches || $("body").classList.contains("terminals-open");
+      terms.due = done + Math.max(seen ? 900 : 2900, 5 * (done - start));
+    });
+  }
+  function drawTerminals(list) {
+    sync($("terminal-list"), list.map(function (t) {
+      return { key: "terminal-" + t.id, make: function () { return terminalCard(t.id); }, mark: function (node) { node._draw(t); } };
+    }));
+    var kind = ["asks", "live"].filter(function (k) { return list.some(function (t) { return t.dot === k; }); })[0] || "", mark = $("show-terminals-dot");
+    if (mark.getAttribute("data-kind") !== kind) {
+      mark.setAttribute("data-kind", kind);
+      mark.className = "dot " + kind;
+      mark.style.animationDelay = inStep().animationDelay;
+      mark.hidden = !kind;
+      $("show-terminals-says").textContent = kind === "asks" ? ", one needs a look" : kind === "live" ? ", something is running" : "";
+    }
+  }
+  function addLink(box, words, name) {  // for a name that isn't in the dictionary
+    box.replaceChildren(words + " ", h("button", { type: "button", class: "link", text: "Add it to the dictionary", click: function () { openBook(name); } }));
+  }
+  function terminalCard(id) {
+    var card, data, shown = false, mark = null, said = "", reading = false, busy = false;  // said: the words above the output, when all is well
+    function button(words, act) { return h("button", { type: "button", class: "btn", text: words, click: act }); }
+    var light = h("span", { class: "dot", "aria-hidden": "true" }), name = h("span"), line = h("div"), time = h("div", { class: "sub" }),
+      note = h("div", { class: "sub" }), tail = h("pre", { class: "mono term-tail" }), oops = h("div", { class: "bad", role: "alert" }),
+      command = h("pre", { class: "mono term-command", "aria-label": "Command" }), about = h("div", { class: "sub" }),
+      printed = h("pre", { class: "mono term-output", tabindex: "0", "aria-label": "Output" }), more = h("div", { hidden: "" }, command, about, printed);
+    var show = button("Show output", function () {
+      shown = !shown; mark = null;
+      show.textContent = shown ? "Hide output" : "Show output";
+      show.setAttribute("aria-expanded", String(shown));
+      more.hidden = !shown;
+      if (shown) { command.textContent = printed.textContent = ""; command.hidden = printed.hidden = true; about.textContent = "Reading…"; read(); }
+    });
+    show.setAttribute("aria-expanded", "false");
+    var stop = button("Stop", function () { press("stop"); }), again = button("Run again", function () { press("again"); }),
+      close = button("Close", function () { press("close"); }), send = button("Send to chat", toChat);
+    var actions = h("div", { class: "actions" }, show, stop, again, close, send);
+    card = h("div", { class: "card term", "data-id": id }, h("h3", null, light, name), line, time, note, tail, actions, more, oops);
+
+    function read() {
+      if (!shown || reading) return;
+      reading = true;
+      var since = mark;
+      call("api/terminals/output?id=" + encodeURIComponent(id) + (since ? "&since=" + encodeURIComponent(since) : "")).then(function (d) {
+        if (!shown || since !== mark) return;
+        if (d.same) { about.textContent = said; return; }  // which also takes away what a failed look said
+        var end = !mark || printed.scrollHeight - printed.scrollTop - printed.clientHeight < 8;  // follow it, unless you've scrolled up
+        mark = d.mark;
+        command.textContent = d.command;
+        printed.textContent = d.output;
+        command.hidden = false; printed.hidden = !d.output;
+        about.textContent = said = !d.output ? "Nothing printed yet." : d.cut ? "Only the last part of the output is shown." : "";
+        if (end) printed.scrollTop = printed.scrollHeight;
+      }, function (e) { if (shown) about.textContent = e.message; }).finally(function () { reading = false; });
+    }
+    function press(what) {
+      if (busy) return;
+      busy = true; oops.replaceChildren();
+      var title = data.name;
+      call("api/terminals/" + what, { id: id }).then(function (d) {
+        busy = false;
+        if (d.undefined) { addLink(oops, "There's no command called “" + title + "” any more.", title); return; }
+        if (d.required) { newTerminal(true, d); return; }
+        return freshTerminals().then(function () {
+          if (!card.isConnected || !card._key) takeUp(null, '.term[data-id="' + CSS.escape(d.started || d.running || "") + '"] button', "#new-terminal-open");
+        });
+      }, function (e) { busy = false; oops.textContent = e.message; });
+    }
+    function toChat() {
+      oops.replaceChildren();
+      if (!S.project || moving) { oops.textContent = "Open a project first, so there's a message box to add it to."; return; }
+      var title = data.name, from = view, project = at, covered = book;  // where you pressed it
+      call("api/terminals/output?id=" + encodeURIComponent(id)).then(function (d) {
+        if (view !== from || view.tab !== "work" || at !== project || book !== covered || moving) {
+          oops.textContent = "You went somewhere else before the lines arrived, so nothing was added.";
+          return;
+        }
+        var last = d.output.replace(/\s+$/, "");
+        if (!last) { oops.textContent = "It hasn't printed anything to send."; return; }
+        last = last.split("\n").slice(-8).map(function (x) { return x.length > 500 ? x.slice(0, 500) + "…" : x; }).join("\n");
+        addToMessage("Last lines of the terminal “" + title + "”:\n" + last);
+      }, function (e) { oops.textContent = e.message; });
+    }
+    card._draw = function (t) {
+      data = t;
+      var going = t.can.indexOf("again") < 0, on = document.activeElement;
+      if (light.getAttribute("data-kind") !== t.dot) { light.setAttribute("data-kind", t.dot); light.className = "dot " + t.dot; light.style.animationDelay = inStep().animationDelay; }
+      say(name, t.name);
+      say(line, t.line);
+      var since = going ? "live " + t.began : t.ended ? "ran " + t.began + " " + t.ended : "began " + t.began;
+      if (time.getAttribute("data-since") !== since) {
+        time.setAttribute("data-since", since);
+        time.replaceChildren.apply(time, going ? ["Running for ", live("for", t.began)] :
+          t.ended ? ["Ran " + length(t.ended - t.began) + " · ended " + brief(t.ended)] : ["Started " + brief(t.began)]);
+      }
+      say(note, t.note); note.hidden = !t.note;
+      if (tail.textContent !== t.tail) tail.textContent = t.tail;
+      tail.hidden = !t.tail;
+      stop.hidden = t.can.indexOf("stop") < 0;
+      again.hidden = t.can.indexOf("again") < 0;
+      close.hidden = t.can.indexOf("close") < 0;
+      if (actions.contains(on) && on.hidden) show.focus({ preventScroll: true });
+      read();
+    };
+    return card;
+  }
+  function addToMessage(words) {  // into the box of the chat you're in. It's never sent from here
+    closeBook();
+    var there = view.all || view.job ? go("chat", view.job && job && job.chat ? job.chat.id : null) : Promise.resolve();
+    cut();
+    var box = $("text"), had = box.value;
+    box.value = had.trim() ? had + (/\n\n$/.test(had) ? "" : /\n$/.test(had) ? "\n" : "\n\n") + words : words;
+    stash();
+    there.then(function () {
+      showTerminals(false);
+      grow(box);
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+      box.scrollTop = box.scrollHeight;
+    });
+  }
+  var terminalCommands = [], terminalPickerRead = 0;
+  function terminalArguments(names) {
+    var box = $("new-terminal-arguments");
+    box.replaceChildren();
+    if (!names || !names.length) return;
+    box.appendChild(h("div", { class: "sub", text: "Enter each required value without shell quotes. Values are saved with the card." }));
+    names.forEach(function (name) {
+      box.appendChild(h("label", null, name, h("input", { "data-argument": name, autocomplete: "off", spellcheck: "false",
+        required: true, pattern: ".*\\S.*", title: "Enter a value for " + name })));
+    });
+  }
+  function selectedArguments() {
+    var picked = $("new-terminal-command").value;
+    var command = terminalCommands.find(function (c) { return c.name === picked; });
+    return command && command.arguments || [];
+  }
+  function drawTerminalPicker(picked) {
+    var category = $("new-terminal-category").value, picker = $("new-terminal-command");
+    var visible = terminalCommands.filter(function (c) { return !category || commandCategory(c) === category; });
+    picker.replaceChildren(h("option", { value: "", text: "Choose a saved command" }));
+    visible.forEach(function (c) { picker.appendChild(h("option", { value: c.name, text: c.name })); });
+    picker.disabled = !visible.length;
+    if (visible.some(function (c) { return c.name === picked; })) picker.value = picked;
+    else if (picked && $("new-terminal-name").value === picked) $("new-terminal-name").value = "";
+  }
+  function readTerminalPicker() {
+    var read = ++terminalPickerRead, status = $("new-terminal-picker-status"), category = $("new-terminal-category");
+    status.textContent = "Reading saved commands…";
+    return call("api/commands").then(function (d) {
+      if (read !== terminalPickerRead) return;
+      var previous = category.value, categories = commandCategories(d.commands);
+      terminalCommands = d.commands;
+      category.replaceChildren(h("option", { value: "", text: "All categories" }));
+      categories.forEach(function (c) { category.appendChild(h("option", { value: c, text: categoryLabel(c) })); });
+      if (categories.includes(previous)) category.value = previous;
+      category.disabled = !categories.length;
+      var inputs = Array.from($("new-terminal-arguments").querySelectorAll("input"));
+      drawTerminalPicker($("new-terminal-command").value || (inputs.length && $("new-terminal-name").value));
+      var names = selectedArguments();
+      if (names.length !== inputs.length || names.some(function (name, i) { return name !== inputs[i].dataset.argument; })) terminalArguments(names);
+      status.textContent = d.commands.length ? "" : "No saved commands yet.";
+    }, function (e) {
+      if (read === terminalPickerRead) status.textContent = e.message;
+    });
+  }
+  function newTerminal(open, request) {
+    $("new-terminal-form").hidden = !open;
+    $("new-terminal-open").setAttribute("aria-expanded", String(open));
+    $("new-terminal-says").replaceChildren();
+    terminalPickerRead++;
+    terminalArguments();
+    if (!open) return;
+    $("new-terminal-name").value = request ? request.name : "";
+    $("new-terminal-category").replaceChildren(h("option", { value: "", text: "All categories" }));
+    $("new-terminal-category").disabled = true;
+    terminalCommands = [];
+    drawTerminalPicker();
+    if (request) terminalArguments(request.required);
+    readTerminalPicker();
+    ($("new-terminal-arguments").querySelector("input") || $("new-terminal-name")).focus();
+  }
+  function startTerminal() {
+    var name = $("new-terminal-name").value.trim(), says = $("new-terminal-says"), button = $("new-terminal-start");
+    if (!name || button.disabled || !S) return;
+    button.disabled = true; says.replaceChildren();
+    var body = { name: name }, inputs = $("new-terminal-arguments").querySelectorAll("input");
+    if (inputs.length || $("new-terminal-command").value) {
+      body.values = {};
+      inputs.forEach(function (input) { body.values[input.dataset.argument] = input.value; });
+    }
+    call("api/terminals/start", body).then(function (d) {
+      button.disabled = false;
+      var open = !$("new-terminal-form").hidden;  // if you've closed it, there's nothing more to tell you about the name
+      var typed = open && $("new-terminal-name").value.trim() === name;  // else you're on to the next one
+      if (d.undefined) { if (typed) addLink(says, "No command is saved as “" + d.undefined + "”.", d.undefined); return; }
+      if (d.required) { if (typed) newTerminal(true, d); return; }
+      if (typed) newTerminal(false);
+      if (d.running && open) says.textContent = "“" + name + "” is already running.";
+      return freshTerminals().then(function () {
+        var card = document.querySelector('.term[data-id="' + CSS.escape(d.started || d.running) + '"]');
+        if (!card) return;
+        card.scrollIntoView({ block: "nearest" });
+        takeUp($("new-terminal-start"), '.term[data-id="' + CSS.escape(card.getAttribute("data-id")) + '"] button');
+      });
+    }, function (e) { button.disabled = false; says.textContent = e.message; });
+  }
+  function gitCount(count, noun) { return count == null ? "Not known" : plural(count, noun); }
+  function gitRow(label, value, why) {
+    return { key: label, sig: [value, why], make: function () {
+      return h("div", null, h("dt", { text: label }), h("dd", null, value, why && h("div", { class: "sub", text: why })));
+    } };
+  }
+  function gitFiles(work) {
+    return h("div", null, h("h4", { text: "Uncommitted files" }),
+      work.inner && h("div", { class: "sub", text: "This project is a folder inside a larger Git repository." }),
+      work.files.length ? h("ul", null, work.files.map(function (file) {
+        return h("li", null, h("span", { class: "mono", text: file.path }), " · ", file.how);
+      })) : h("div", { class: "sub", text: work.count === 0 ? "No uncommitted files." : "Uncommitted files are not known." }),
+      work.more > 0 && h("div", { class: "sub", text: work.more + " more" }));
+  }
+  function gitBranches(others) {
+    return h("div", null, h("h4", { text: "Other branches" }),
+      others.main && h("div", { class: "sub", text: "Compared with " + others.main }),
+      others.why && h("div", { class: "sub", text: others.why }),
+      others.branches.length ? h("ul", null, others.branches.map(function (branch) {
+        return h("li", null, h("span", { class: "mono", text: branch.name }),
+          " · ", gitCount(branch.commits, "commit"), " · ", gitCount(branch.changed, "changed file"));
+      })) : h("div", { class: "sub", text: others.why ? "Other branch counts are not known." : "No other branches with commits outside main." }),
+      others.more > 0 && h("div", { class: "sub", text: others.more + " more" }));
+  }
+  function drawGit(data, status) {
+    var repo = !!(data && data.repo);
+    $("git-summary").hidden = $("git-details").hidden = !repo;
+    say($("git-status"), status || (data && data.why) || "");
+    if (!repo) return;
+    var branch = data.branch, work = data.uncommitted, up = data.unpushed, pushed = data.pushed;
+    sync($("git-summary"), [
+      gitRow("Branch", branch.detached ? "Detached HEAD" : branch.name || "Not known"),
+      gitRow("Commits", gitCount(branch.commits, "commit")),
+      gitRow("Uncommitted", gitCount(work.count, "file")),
+      gitRow("Commits not pushed", gitCount(up.count, "commit"), up.why),
+      gitRow("Last pushed from this Mac", pushed.at == null ? pushed.why || "Not known" : when(pushed.at), pushed.at == null ? null : pushed.what)
+    ]);
+    sync($("git-detail-rows"), [
+      { key: "files", sig: work, make: function () { return gitFiles(work); } },
+      { key: "branches", sig: data.others, make: function () { return gitBranches(data.others); } }
+    ]);
+  }
+  // A plain-text VT100 screen. Only cursor and editing controls affect the display.
+  // In particular, titles, links and clipboard sequences never reach the page or the shell.
+  function shellScreen(box) {
+    var rows = 0, cols = 0, lines = [], history = [], x = 0, y = 0, saved = [0, 0], top, bottom;
+    var seq = "", string = false, visible = true;
+    var screen = { arrows: false, bracketed: false, fit: fit, write: write };
+    function fit() {
+      if (!box.clientWidth || !box.clientHeight) return;
+      var style = getComputedStyle(box), measure = document.createElement("canvas").getContext("2d");
+      measure.font = style.fontSize + " " + style.fontFamily;
+      var w = Math.max(2, Math.min(500, Math.floor(box.clientWidth / measure.measureText("0").width)));
+      var h = Math.max(2, Math.min(500, Math.floor(box.clientHeight / parseFloat(style.lineHeight))));
+      if (rows === h && cols === w) return;
+      while (y >= h) { remember(lines.shift()); y--; }
+      lines.length = Math.min(lines.length, h);
+      while (lines.length < h) lines.push([]);
+      lines.forEach(function (line) { if (line.length > w) line.length = w; });
+      rows = h; cols = w; top = 0; bottom = rows - 1; x = Math.min(x, cols - 1);
+      draw();
+      return { rows: rows, cols: cols };
+    }
+    function remember(line) {
+      history.push(line.join(""));
+      if (history.length > 1000) history.splice(0, 100);
+    }
+    function down() {
+      if (y === bottom) {
+        var line = lines.splice(top, 1)[0];
+        if (!top) remember(line);
+        lines.splice(bottom, 0, []);
+      } else y = Math.min(y + 1, rows - 1);
+    }
+    function control(code, params) {
+      var p = params.replace(/^\?/, "").split(";").map(Number), n = Math.min(500, p[0] || 1);
+      if (code === "h" || code === "l") {
+        if (params === "?1") screen.arrows = code === "h";
+        if (params === "?25") visible = code === "h";
+        if (params === "?2004") screen.bracketed = code === "h";
+      } else if (code === "H" || code === "f") { y = n - 1; x = (p[1] || 1) - 1; }
+      else if (code === "A") y -= n;
+      else if (code === "B") y += n;
+      else if (code === "C") x += n;
+      else if (code === "D") x -= n;
+      else if (code === "G") x = n - 1;
+      else if (code === "d") y = n - 1;
+      else if (code === "s") saved = [x, y];
+      else if (code === "u") { x = saved[0]; y = saved[1]; }
+      else if (code === "r" && n < (p[1] || rows) && (p[1] || rows) <= rows) {
+        top = n - 1; bottom = (p[1] || rows) - 1; x = y = 0;
+      } else if (code === "J" || code === "K") {
+        if (code === "J" && p[0] === 3) history = [];
+        if (p[0] === 0) lines[y].splice(x);
+        if (p[0] === 1) lines[y].fill(" ", 0, x + 1);
+        if (p[0] === 2) lines[y] = [];
+        if (code === "J") for (var i = 0; i < rows; i++) {
+          if (p[0] === 2 || (p[0] === 0 && i > y) || (p[0] === 1 && i < y)) lines[i] = [];
+        }
+      } else if (code === "P") lines[y].splice(x, n);
+      else if (code === "X") lines[y].fill(" ", x, x + n);
+      else if (code === "@") { lines[y].splice(x, 0, ...Array(n).fill(" ")); lines[y].splice(cols); }
+      else if (code === "L" || code === "M") {
+        for (var j = 0; j < Math.min(n, bottom - y + 1); j++) {
+          lines.splice(code === "L" ? bottom : y, 1);
+          lines.splice(code === "L" ? y : bottom, 0, []);
+        }
+      } else return;
+      x = Math.max(0, Math.min(x, cols - 1)); y = Math.max(0, Math.min(y, rows - 1));
+    }
+    function write(text) {
+      for (var c of text) {
+        if (string) {
+          if (c === "\x07" || (seq === "\x1b" && c === "\\")) string = false;
+          seq = c === "\x1b" ? c : "";
+        } else if (c === "\x1b") seq = c;
+        else if (seq === "\x1b") {
+          seq = "";
+          if ("]P^_".includes(c)) string = true;
+          else if ("[()#".includes(c)) seq = c;
+          else if (c === "7" || c === "8") control(c === "7" ? "s" : "u", "");
+          else if (c === "D" || c === "E") { down(); if (c === "E") x = 0; }
+          else if (c === "M") { if (y === top) control("L", ""); else y = Math.max(0, y - 1); }
+        } else if (seq) {
+          if (seq[0] === "[" && /[0-9;?]/.test(c) && seq.length < 80) seq += c;
+          else { if (seq[0] === "[") control(c, seq.slice(1)); seq = ""; }
+        } else if (c === "\r") x = 0;
+        else if (c === "\n") down();
+        else if (c === "\b") x = Math.max(0, x - 1);
+        else if (c === "\t") x = Math.min(cols - 1, x + 8 - x % 8);
+        else if (c >= " " && c !== "\x7f") {
+          if (x >= cols) { down(); x = 0; }
+          while (lines[y].length < x) lines[y].push(" ");
+          lines[y][x++] = c;
+        }
+      }
+      draw();
+    }
+    function draw() {
+      var follow = box.scrollHeight - box.scrollTop <= box.clientHeight + 20;
+      var atCursor = Math.min(x, cols - 1), line = lines[y].slice();
+      while (line.length <= atCursor) line.push(" ");
+      var before = history.concat(lines.slice(0, y).map(function (l) { return l.join(""); }), line.slice(0, atCursor).join(""));
+      var after = [line.slice(atCursor + 1).join("")].concat(lines.slice(y + 1).map(function (l) { return l.join(""); }));
+      box.replaceChildren(before.join("\n"), visible ? h("span", { text: line[atCursor] }) : line[atCursor], after.join("\n"));
+      if (follow) box.scrollTop = box.scrollHeight;
+    }
+    return screen;
+  }
+
+  // Exactly one exchange at a time per opening. Neither input nor late replies can follow a
+  // project change, even if we come back to the same folder before the request finishes.
+  var shell = null, keys = $("shell-input"), display = $("shell-screen");
+  function shellView(on) {
+    $("git-view").hidden = on;
+    $("shell-view").hidden = !on;
+    $("git-show").setAttribute("aria-pressed", String(!on));
+    $("shell-show").setAttribute("aria-pressed", String(on));
+    if (on) display.scrollTop = display.scrollHeight;
+    else if (gitLook) gitLook.due = 0;
+  }
+  function hangUp(s) {
+    if (!s.id) return;  // if still opening, its reply will close it
+    fetch("api/shell/close", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ project: s.project, id: s.id }) }).catch(function () {});  // also expires without polls
+  }
+  function endShell(message) {
+    if (shell) clearTimeout(shell.timer);
+    shell = null;
+    $("shell-live").hidden = true;
+    keys.value = ""; keys.disabled = true;
+    $("shell-interrupt").hidden = true;
+    $("shell-reopen").hidden = false;
+    $("shell-note").textContent = message;
+  }
+  function leaveShell() {
+    if (shell) hangUp(shell);
+    endShell("");
+    display.replaceChildren();
+    $("shell-folder").textContent = "";
+    shellView(false);
+  }
+  function shellFailed(s, error) {
+    if (shell !== s) return;
+    hangUp(s);
+    endShell(error.message || "Lost contact with the shell.");
+  }
+  function openShell() {
+    if (!at || moving || !S || S.project !== at) return;
+    shellView(true);
+    if (shell) { keys.focus(); fitShell(); return; }
+    display.replaceChildren();
+    var s = shell = { project: at, screen: shellScreen(display), id: null, input: "", busy: false };
+    $("shell-folder").textContent = "Started in " + at;
+    $("shell-note").textContent = "Opening…";
+    $("shell-reopen").hidden = true;
+    $("shell-interrupt").hidden = false;
+    keys.disabled = false;
+    keys.focus();
+    call("api/shell/open", Object.assign({ project: s.project }, s.screen.fit())).then(function (reply) {
+      s.id = reply.id;
+      if (shell !== s) return hangUp(s);
+      $("shell-live").hidden = false;
+      $("shell-note").textContent = "Shift-Tab to leave input";
+      exchange(s);
+    }, function (error) { shellFailed(s, error); });
+  }
+  function exchange(s) {
+    if (shell !== s || s.busy || !s.id || moving || s.project !== at || S.project !== at) return;
+    clearTimeout(s.timer);
+    s.busy = true;
+    var body = Object.assign({ project: s.project, id: s.id, input: s.input }, s.size);
+    s.size = null; s.input = "";
+    call("api/shell/exchange", body).then(function (reply) {
+      if (shell !== s) return;
+      s.busy = false;
+      if (reply.output) s.screen.write(reply.output);
+      if (reply.ended) return endShell("Shell exited.");
+      if (s.input || s.size || reply.more) return exchange(s);
+      var delay = document.hidden || !display.clientWidth ? 1000 : reply.output || body.input ? 35 : 150;
+      s.timer = setTimeout(function () { exchange(s); }, delay);
+    }).catch(function (error) { shellFailed(s, error); });
+  }
+  function fitShell() {
+    if (!shell) return;
+    var size = shell.screen.fit();
+    if (size) { shell.size = size; exchange(shell); }
+  }
+  function typeShell(data) {
+    if (!shell || moving || shell.project !== at || !display.clientWidth) return;
+    if (shell.input.length + data.length > 16000) {
+      $("shell-note").textContent = "Paste less at a time.";
+      return;
+    }
+    display.scrollTop = display.scrollHeight;
+    shell.input += data;
+    exchange(shell);
+  }
+  $("shell-show").onclick = $("shell-reopen").onclick = openShell;
+  $("git-show").onclick = function () { shellView(false); pollGit(); };
+  $("shell-close").onclick = function () { leaveShell(); pollGit(); $("git-show").focus(); };
+  $("shell-interrupt").onclick = function () { typeShell("\x03"); keys.focus(); };
+  display.onclick = function () { if (window.getSelection().isCollapsed) keys.focus(); };
+  new ResizeObserver(fitShell).observe(display);
+  window.addEventListener("pagehide", leaveShell);
+  keys.addEventListener("keydown", function (ev) {
+    ev.stopPropagation();
+    if (!shell || ev.isComposing || ev.metaKey || (ev.key === "Tab" && ev.shiftKey)) return;
+    var special = { Enter: "\r", Backspace: "\x7f", Tab: "\t", Escape: "\x1b", Delete: "\x1b[3~",
+      Home: "\x1b[H", End: "\x1b[F", PageUp: "\x1b[5~", PageDown: "\x1b[6~" };
+    var arrow = { ArrowUp: "A", ArrowDown: "B", ArrowRight: "C", ArrowLeft: "D" }[ev.key];
+    var data = special[ev.key];
+    if (arrow) data = (shell.screen.arrows ? "\x1bO" : "\x1b[") + arrow;
+    if (ev.ctrlKey && /^[a-z@\[\\\]\^_ ]$/i.test(ev.key)) data = String.fromCharCode(ev.key.toUpperCase().charCodeAt(0) & 31);
+    if (data) { ev.preventDefault(); typeShell(data); }
+  });
+  keys.addEventListener("input", function (ev) {
+    if (ev.isComposing) return;
+    var data = keys.value;
+    keys.value = "";
+    typeShell(data.replace(/\n/g, "\r"));
+  });
+  keys.addEventListener("paste", function (ev) {
+    ev.preventDefault(); ev.stopPropagation();
+    var data = ev.clipboardData.getData("text/plain").replace(/\r?\n/g, "\r");
+    if (data && shell) typeShell(shell.screen.bracketed ? "\x1b[200~" + data.replace(/\x1b/g, "") + "\x1b[201~" : data);
+  });
+
+  function resetGit() {
+    leaveShell();
+    $("shell-show").disabled = true;
+    gitLook = null;
+    $("git-details").open = false;
+    $("terminals-scroll").scrollTop = 0;
+    drawGit(null, at ? "Reading Git…" : "Open a project to see its Git status.");
+  }
+  function pollGit() {
+    if (!$("shell-view").hidden) return;
+    if (document.hidden || view.tab !== "work" || (!wideTerminals.matches && !$("body").classList.contains("terminals-open"))) return;
+    if (!S || moving || S.project !== at) return;
+    if (!at) { drawGit(null, "Open a project to see its Git status."); return; }
+    if (!gitLook) gitLook = { project: at, due: 0, busy: false };
+    var look = gitLook, start = performance.now();
+    if (look.busy || start < look.due) return;
+    look.busy = true;
+    call("api/git?project=" + encodeURIComponent(look.project)).then(function (data) {
+      if (look === gitLook && look.project === at && data.project === at) drawGit(data);
+    }, function () {
+      if (look === gitLook && look.project === at) drawGit(null, "Git status is not known. Baton will try again.");
+    }).finally(function () {
+      look.busy = false;
+      var done = performance.now();
+      look.due = done + Math.max(5000, 5 * (done - start));
+    });
+  }
+
   // Pictures. Each draft keeps its own until it's sent: "chat/<id>" ("chat/new <project>" is the new chat) or "job/<id>" for an answer.
   // They're checked and shrunk here, and the server looks at the bytes again.
   var MOST = 8, SIDE = 2000, BYTES = 2500000;
   var pics = {}, says = {}, reading = 0, picking = null, serial = 0;
   function picsOf(key) { return pics[key] || (pics[key] = []); }
   function spot(el) {  // the draft you're at, or null where there's nothing to add a picture to
-    if (!S || !S.project || view.tab !== "work" || view.all) return null;
+    if (book || !S || !S.project || view.tab !== "work" || view.all) return null;
     var asking = el && el.closest && el.closest("[data-ask]");
     if (asking) return "job/" + asking.getAttribute("data-ask");  // a question in a chat has a box of its own
     if (view.job) return job && job.status === "needs_decision" && job.can.indexOf("answer") >= 0 ? "job/" + job.id : null;
@@ -958,14 +1851,22 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   var era = 0, moving = 0;  // while you switch project no answer counts (moving), and after it none to what was asked before (era)
   function refresh() {
     var mine = era, c = view.chat, j = view.job, n = done.open && done.n;
-    return Promise.all([call("api/state"), c ? call("api/chat?id=" + encodeURIComponent(c)) : null, j ? call("api/job?id=" + encodeURIComponent(j)) : null, n ? call("api/done?n=" + n) : null]).then(function (got) {
+    var opened = c ? call("api/chat?id=" + encodeURIComponent(c)).then(function (d) {  // with all about its undo, when it has one
+      return d.undo ? call("api/chat/undo?id=" + encodeURIComponent(c)).then(function (u) { d.undone = u.undo; return d; }) : d;
+    }) : null;
+    return Promise.all([call("api/state"), opened, j ? call("api/job?id=" + encodeURIComponent(j)) : null, n ? call("api/done?n=" + n) : null]).then(function (got) {
       if (mine !== era || moving) return;
       if (lost) { lost = false; trouble(""); }
       goneAt = 0;
       if (got[0].code && got[0].code !== document.body.getAttribute("data-code") && renew()) return;
       if (at === null) settleIn(got[0].project);
       else if (got[0].project !== at) { moveTo(got[0].project, null, null, true); return; }  // another window switched it
+      var before = S && S.project === got[0].project ? S.chats : [];
       S = got[0];
+      var away = deletedOpen(before), undone = wentAfterUndo();  // away: deleted in another window, and this answer had nothing to fail on
+      var there = away && moveOn([away], before);
+      if (undone) undone(away, S.project);
+      if (away) return there;
       if (blank) return openNewest();
       if (c === view.chat) chat = got[1];
       if (j === view.job) job = got[2];
@@ -982,7 +1883,12 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       return call("api/state").then(function (s) {  // the open chat or job isn't in the server's project, maybe because another window switched it
         if (mine !== era || moving) return;
         if (s.project !== at) { moveTo(s.project, null, null, true); return; }
+        var before = S ? S.chats : [];
         S = s;
+        var away = deletedOpen(before), undone = wentAfterUndo();
+        var there = away && moveOn([away], before);
+        if (undone) undone(away, S.project);
+        if (away) return there;  // nothing is wrong: it was deleted, here or in another window
         view.chat = view.job = chat = job = null;
         wrong();
       }, wrong);
@@ -993,14 +1899,14 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   var goneAt = 0, renewing = false, answers = {};
   function renew() {  // whether it's on its way
     if (renewing) return true;
-    if (sending || reading || (S && at !== S.project)) return false;  // with the next look
+    if (sending || reading || bookWriting || (S && at !== S.project)) return false;  // with the next look
     renewing = true;
     park();
     Object.keys(asks).forEach(function (id) { answers[id] = asks[id]._area.value; });
     var mine = String(Date.now()) + Math.random(), on = document.activeElement, some = {}, any = false;
     Object.keys(pics).forEach(function (key) { if (pics[key].length) { any = true; some[key] = pics[key].map(function (p) { return { blob: p.blob, small: p.small }; }); } });
     (any ? store("readwrite", function (s) { return s.put({ at: Date.now(), pics: some }, mine); }) : Promise.resolve()).then(function () {
-      sessionStorage.setItem("renew", JSON.stringify({ id: any ? mine : null, at: at, bags: bags, drafts: drafts, answers: answers, halves: halves, carried: carried, direct: $("direct").checked, tab: view.tab, lists: { few: few, done: done.open && done.n, find: hunts.side.on ? $("search").value : null, all: $("all-search").value }, typing: on === $("text") ? [on.selectionStart, on.selectionEnd] : null }));
+      sessionStorage.setItem("renew", JSON.stringify({ id: any ? mine : null, at: at, bags: bags, drafts: drafts, answers: answers, halves: halves, carried: carried, book: book && { draft: bookDraft(), name: book.name, typing: on && on.matches("#book-form .field") ? [on.id, on.selectionStart, on.selectionEnd] : null }, direct: $("direct").checked, tab: view.tab, lists: { few: few, done: done.open && done.n, find: hunts.side.on ? $("search").value : null, all: $("all-search").value }, typing: on === $("text") ? [on.selectionStart, on.selectionEnd] : null }));
       location.reload();
     }).catch(function () { trouble("Baton was updated, but this browser couldn't keep what you haven't sent. Copy or send it, then reload this page."); });
     return true;
@@ -1032,6 +1938,12 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     $("text").value = drafts[draftOf(view.chat)] || "";
     if (kept.typing) { $("text").focus(); $("text").setSelectionRange(kept.typing[0], kept.typing[1]); }
     if (kept.tab === "dashboard") { view.tab = kept.tab; freshDash(); }
+    if (kept.book) openBook(kept.book.name, kept.book.draft).then(function () {
+      var was = kept.book.typing;
+      if (!was || !book || $("book-form").hidden) return;
+      takeUp(null, "#" + was[0]);
+      if (document.activeElement === $(was[0])) $(was[0]).setSelectionRange(was[1], was[2]);
+    });
     if (!kept.id) return Promise.resolve(true);
     return store("readonly", function (s) { return s.get(kept.id); }).then(function (got) {
       Object.keys(got.pics).forEach(function (key) { pics[key] = got.pics[key].map(function (p) { return { n: ++serial, blob: p.blob, url: URL.createObjectURL(p.blob), small: p.small }; }); });
@@ -1082,6 +1994,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   // where: "chat" (without an id a new one), "job" or "all". travel: the browser's Back or Forward brought you, so its history stands.
   // All chats has its own place in that history, and so has what you open from it: Back then returns to the list.
   function look(where, id, travel) {
+    closeBook();
     var from = view.all, here = history.state && history.state.list && ((where === "chat" && job && job.chat && job.chat.id === id) ||  // still at what you opened from the list
       (where === "job" && S && S.chats.some(function (c) { return c.id === view.chat && c.jobs.some(function (j) { return j.id === id; }); })));
     cut();
@@ -1096,14 +2009,17 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   }
   function openNow(where, id) { return view.tab === "work" && (where === "all" ? view.all : !view.all && view[where] === id && !!(id || !view.job)); }
   function go(where, id, travel) {
-    if (openNow(where, id)) { sidebar(false); return Promise.resolve(); }
+    if (openNow(where, id)) { closeBook(); sidebar(false); return Promise.resolve(); }
     var left = view.all ? "all" : view.job ? "job" : "chat", parts = left === where ? ["scroll"] : left === "all" || where === "all" ? ["all", "scroll", "composer"] : ["scroll", "composer"];
     look(where, id, travel);
     var there = turn(parts, refresh);
     render();
     return there;
   }
-  function sidebar(on) { $("body").classList.toggle("list", on); $("show-list").setAttribute("aria-expanded", on ? "true" : "false"); }  // in a narrow window
+  function sidebar(on) {
+    if (on) showTerminals(false);
+    $("body").classList.toggle("list", on); $("show-list").setAttribute("aria-expanded", String(on));
+  }  // in a narrow window
   window.addEventListener("popstate", function () {
     var to = location.hash.slice(1).split("/"), where = to[0] === "chats" ? "all" : to[0] === "job" && to[1] ? "job" : "chat", id = to[1] || null;
     if (where === "chat" && S && !S.chats.some(function (c) { return c.id === id; })) id = null;  // another project's
@@ -1149,6 +2065,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     var b = bags[path] || { view: {}, place: { main: null, list: 0, all: 0 }, blank: true }, v = id ? {} : b.view;
     if (id) v[where] = id;
     at = path;
+    resetGit();
     view = { tab: id ? "work" : view.tab, chat: v.chat || null, job: v.job || null, all: !!v.all };
     chat = job = diffs = target = null; filter = "all"; unfolded = {};
     few = b.few || NEWEST; done = b.done || { open: false, n: 40, jobs: [] }; allAt = b.allAt || 0; picked = b.picked || null; carried = b.carried || null; blank = !id && b.blank;
@@ -1164,6 +2081,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     return posting.then(function () {
       if (mine !== moves || path === at) return;  // you've clicked on since
       var left = at, bad = "";
+      closeBook();
       park();
       return turn(["list", "all", "scroll", "composer"], function () {
         moving++;
@@ -1192,6 +2110,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     menu(null);
     if (path !== at) return moveTo(path, where, id);
     moves++;  // one that still waits is off: you're staying
+    closeBook();
     return id ? go(where, id) : Promise.resolve();
   }
   function tickOne(p, on) {  // ticking only adds a tab. Unticking the open one opens its neighbour
@@ -1279,7 +2198,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   // What has finished is new until you've opened it: its chat or its own page, really on screen. The server remembers which.
   var noting = false;
   function noteSeen() {
-    if (noting || document.hidden) return;
+    if (book || noting || document.hidden) return;
     var c = chat && chat.id === view.chat && S.chats.filter(function (x) { return x.id === chat.id; })[0], open = view.job ? [job] : c ? c.jobs : [];
     var fresh = open.filter(function (j) { return j && j.status === "done" && (j.dot.kind === "new" || j.dot.kind === "asks"); }).map(function (j) { return j.id; });
     if (!fresh.length) return;
@@ -1296,15 +2215,27 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   function windowsOf(p) {
     return WINDOWS.map(function (w) {
       var got = p.report && p.report.windows[w[0]];
-      if (p.tool === "grok" && !got && w[0] === "five_hour") return null;  // Grok has no 5-hour window
       if (!got || got[1] <= now()) return { label: w[1], word: got ? "reset" : "unknown", was: got };
       return { key: w[0], label: w[1], used: got[0], resets: got[1], color: got[2], out: round(got[0]) >= 100, high: high(w[0], got[0], got[1]) };
-    }).filter(Boolean);
+    });
   }
   function meter(w) {
     var m = h("div", { class: "meter " + (w.word ? "unknown" : w.color), role: "img", "aria-label": w.label + ": " + (w.word || round(w.used) + "% used") });
     if (!w.word) m.appendChild(h("div", { class: "fill", style: { width: Math.max(0, Math.min(100, w.used)) + "%" } }));
     return m;
+  }
+  function qwenJobs(p, detail) {
+    var count = p.assigned ? p.finished + " of " + p.assigned : "No jobs yet";
+    var label = p.assigned ? count + " finished locally" : "No jobs assigned yet";
+    var percent = p.assigned ? 100 * p.finished / p.assigned : null;
+    var bar = p.assigned ? h("span", { class: "meter local", role: "img", "aria-label": label },
+      h("span", { class: "fill", style: { width: percent + "%" } })) : null;
+    if (!detail) return h("span", { class: "plan qwen" }, h("b", { text: p.name }),
+      h("span", { text: count }), bar, bar && h("span", { text: round(percent) + "% local" }));
+    return h("div", {}, h("h3", { text: p.name }),
+      h("div", { class: "window" }, h("div", { class: "window-head" }, h("span", { text: label }), bar && h("b", { text: round(percent) + "%" })), bar),
+      h("div", { class: "foot sub", text: "Each job in this project’s history that started with Qwen (qwen3.8:27b on Ollama) counts once, even after retries. Only jobs Qwen finished without a handoff count as local. Failed and unfinished jobs stay in the total." }),
+      h("div", { class: "foot sub", text: "Excludes planning-only jobs, sorting, chat turns and independent reviews." }));
   }
   function needing(n) { return n + (n === 1 ? " needs you" : " need you"); }
   function projectWords(p) {  // what its dot says: all there is, while the dot shows the most urgent
@@ -1338,6 +2269,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       } };
     }));
     sync($("usage"), S.plans.map(function (p) {
+      if (p.tool === "qwen") return { key: p.tool, sig: p, make: function () { return qwenJobs(p, false); } };
       var ws = windowsOf(p);
       return { key: p.tool, sig: ws, make: function () {
         return h("span", { class: "plan" }, h("b", { text: p.name }), h("span", { class: "mini" }, ws.map(function (w) {
@@ -1356,6 +2288,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     menu.style.left = Math.min(0, window.innerWidth - 12 - menu.offsetWidth - menu.parentNode.getBoundingClientRect().left) + "px";
   }
   function planDetail(p) {
+    if (p.tool === "qwen") return qwenJobs(p, true);
     return h("div", {}, h("h3", { text: p.name }), windowsOf(p).map(function (w) {
       var m = meter(w), text;
       if (w.word) text = w.was ? "Reset " + when(w.was[1]) + ", so it has room again. No new number yet." : "No number yet: " + p.why + ".";
@@ -1376,7 +2309,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   var NEWEST = 5, few = NEWEST, done = { open: false, n: 40, jobs: [] };  // done: the jobs behind "Show done", as many as you've asked for
   var hunts = { side: { box: "search", q: "", got: null, turn: 0 }, all: { box: "all-search", q: "", got: null, turn: 0 } };  // the two search boxes
   var allAt = 0, picked = null, target = null;  // where All chats was left, at which chat; the message a result is about
-  function newest() { return JSON.stringify([S.project, S.chats.length, S.chats.length && S.chats[0].updated]); }
+  function newest() { return JSON.stringify([S.project, S.chats.map(function (c) { return [c.id, c.title, c.updated]; })]); }
   function hunt(where) {  // you typed in one of the boxes
     var u = hunts[where];
     u.q = $(u.box).value.trim();
@@ -1441,6 +2374,425 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     return upper([is.asks ? needing(is.asks) : "", is.word, fresh ? plural(fresh, "job") + " finished, not opened yet" : ""].filter(Boolean).join(", ")) || "Not finished";
   }
 
+  // A single menu follows its row even when sync() replaces the button.
+  var chatMenu = null, renaming = null;
+  function chatMenuButton(id, title, key) {
+    var b = h("button", { type: "button", class: "chat-menu-button", "data-k": "menu-" + key, "aria-label": "Actions for " + title,
+      "aria-haspopup": "menu", "aria-controls": "chat-menu", "aria-expanded": "false", text: "⋯", click: function () {
+        if (chatMenu && chatMenu.key === b.dataset.k) closeChatMenu(true); else openChatMenu();
+      } });
+    function openChatMenu() {
+      closeChatMenu(false);
+      menu(null);
+      chatMenu = { key: b.dataset.k, id: id, title: title, project: S.project };
+      $("chat-menu").hidden = false;
+      placeChatMenu();
+      if (chatMenu) $("chat-menu").firstElementChild.focus({ preventScroll: true });
+    }
+    b.addEventListener("keydown", function (ev) {
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") { ev.preventDefault(); openChatMenu(); }
+    });
+    return b;
+  }
+  function menuAnchor(key) { return document.querySelector('[data-k="' + CSS.escape(key) + '"]'); }
+  function focusChatMenuButton(key) {
+    var b = menuAnchor(key);
+    if (b && b.getClientRects().length) b.focus({ preventScroll: true });
+    else if (view.tab === "work" && key.startsWith("menu-a-") && view.all) $("all-search").focus({ preventScroll: true });
+    else if (view.tab === "work" && key.startsWith("menu-s-") && hunts.side.on) $("search").focus({ preventScroll: true });
+  }
+  function closeChatMenu(focus) {
+    if (!chatMenu) return;
+    var key = chatMenu.key, b = menuAnchor(key);
+    chatMenu = null;
+    $("chat-menu").hidden = true;  // Deleting is below, under "Deleting chats"
+    if (b) b.setAttribute("aria-expanded", "false");
+    if (focus) focusChatMenuButton(key);
+  }
+  function placeChatMenu() {
+    if (!chatMenu) return;
+    var b = menuAnchor(chatMenu.key);
+    if (!b || !b.getClientRects().length || b.closest(".away") || chatMenu.project !== at) return closeChatMenu(false);
+    var r = b.getBoundingClientRect(), clip = b.closest("#list, #all-scroll").getBoundingClientRect(), panel = $("chat-menu");
+    if (r.bottom <= clip.top || r.top >= clip.bottom) return closeChatMenu(true);
+    b.setAttribute("aria-expanded", "true");
+    var left = Math.max(4, r.right - panel.offsetWidth), below = r.bottom + 4;
+    var top = below + panel.offsetHeight <= window.innerHeight - 4 ? below : Math.max(4, r.top - panel.offsetHeight - 4);
+    Object.assign(panel.style, { left: left + "px", top: top + "px" });
+  }
+  $("chat-menu").addEventListener("keydown", function (ev) {
+    if (ev.key === "Tab") { closeChatMenu(true); return; }
+    if (ev.key === "Escape") { ev.preventDefault(); closeChatMenu(true); return; }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(ev.key)) return;
+    ev.preventDefault();
+    var items = Array.from($("chat-menu").querySelectorAll('[role="menuitem"]:not([disabled]):not([hidden])')), i = items.indexOf(document.activeElement);
+    var next = ev.key === "Home" ? 0 : ev.key === "End" ? items.length - 1 : (i + items.length + (ev.key === "ArrowDown" ? 1 : -1)) % items.length;
+    items[next].focus({ preventScroll: true });
+  });
+  $("chat-rename").addEventListener("click", function () {
+    renaming = chatMenu;
+    closeChatMenu(false);
+    var c = S.chats.find(function (c) { return c.id === renaming.id; });
+    $("rename-title").value = c ? c.title : renaming.title;
+    say($("rename-says"), "");
+    $("rename-chat").showModal();
+    $("rename-title").select();
+  });
+  $("rename-cancel").addEventListener("click", function () { $("rename-chat").close(); });
+  $("rename-chat").addEventListener("cancel", function (ev) { if ($("rename-save").disabled) ev.preventDefault(); });
+  $("rename-chat").addEventListener("close", function () {
+    if ($("rename-chat").open || !renaming) return;  // the event comes late: this one may be from before the dialog was opened again
+    focusChatMenuButton(renaming.key);
+    renaming = null;
+  });
+  $("rename-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    if ($("rename-save").disabled) return;
+    $("rename-save").disabled = $("rename-cancel").disabled = $("rename-title").readOnly = true;
+    say($("rename-says"), "");
+    alsoPosting(call("api/chat/rename", { chat: renaming.id, title: $("rename-title").value, project: renaming.project })).then(function () {
+      return refresh().then(function () { $("rename-chat").close(); });
+    }).catch(function (e) {
+      say($("rename-says"), e instanceof TypeError ? "Can't reach baton." : e.message);
+      $("rename-title").focus();
+    }).finally(function () { $("rename-save").disabled = $("rename-cancel").disabled = $("rename-title").readOnly = false; });
+  });
+  document.addEventListener("click", function (ev) {
+    if (!ev.target.closest("#chat-menu, .chat-menu-button")) closeChatMenu($("chat-menu").contains(document.activeElement));
+  });
+  document.addEventListener("scroll", placeChatMenu, true);
+  window.addEventListener("resize", placeChatMenu);
+
+  // Deleting chats. The server deletes at once when there's nothing to ask, and else answers with what it found, which you're shown.
+  // goneJobs: the jobs of chats that were deleted while this page was open, so a job's page knows where it went.
+  var choosing = null, asking = null, gone = null, deleting = false, goneJobs = {};  // choosing: {chat id: true} while you select in All chats
+  function among(ids) { return function (c) { return ids.indexOf(c.id) >= 0; }; }
+  function noteJobs(chats) { chats.forEach(function (c) { c.jobs.forEach(function (j) { goneJobs[j.id] = c.id; }); }); }
+  function deletedOpen(before) {  // the chat you're at, or the one of the job you're at, when it has been deleted
+    if (view.all || !(view.chat || view.job)) return null;
+    var owner = view.job && before.filter(function (c) { return c.jobs.some(function (j) { return j.id === view.job; }); })[0];
+    var id = view.chat || (owner ? owner.id : goneJobs[view.job]);
+    if (!id || S.chats.some(among([id]))) return null;
+    if (!(S.deleted || []).some(among([id])) && !goneJobs[view.job]) return null;
+    noteJobs(before.filter(among([id])));
+    return id;
+  }
+  function moveOn(ids, before) {  // these were deleted: they leave the lists, and if one was open the page goes to the next chat, or else the one before
+    var is = among(ids), open = view.all ? null : view.job ? goneJobs[view.job] : view.chat;
+    S.chats = S.chats.filter(function (c) { return !is(c); });
+    if (hunts.side.got) hunts.side.got.list = hunts.side.got.list.filter(function (r) { return !is(r); });
+    if (!open || ids.indexOf(open) < 0) { render(); return Promise.resolve(); }
+    var n = before.map(function (c) { return c.id; }).indexOf(open);
+    var next = n < 0 ? S.chats[0] : before.slice(n + 1).concat(before.slice(0, n).reverse()).filter(function (c) { return S.chats.some(among([c.id])); })[0];
+    var tab = view.tab, narrow = $("body").classList.contains("list");
+    var there = go("chat", next ? next.id : null);
+    if (tab !== "work") { view.tab = tab; render(); }
+    sidebar(narrow);
+    return there;
+  }
+  // One request for one or several chats. answers: null the first time, else {chat id: {how, seen}} for those you want gone; a chat you left
+  // out has none, and isn't sent. from: where the keyboard goes back to. shown and picks: what the question showed, and what you chose.
+  function remove(ids, answers, from, shown, picks) {
+    if (deleting) return Promise.resolve();
+    deleting = true;
+    var owner = view.job && S.chats.filter(function (c) { return c.jobs.some(function (j) { return j.id === view.job; }); })[0];
+    var open = view.all ? null : view.chat || (owner ? owner.id : null);  // noted now: a look at the server may move the page first
+    var sent = ids.filter(function (id) { return !answers || answers[id]; }).map(function (id) { return Object.assign({ id: id, how: null, seen: null }, answers && answers[id]); });
+    var project = S.project, work = call("api/chats/delete", { chats: sent, project: project }).then(function (d) {
+      deleting = false; trouble("");
+      if (project !== at) return;
+      if (d.ask) {  // the server only speaks of what was sent, so what you left out stays as it was shown
+        var now = ids.map(function (id) { return d.ask.concat(shown || []).filter(function (f) { return f.id === id; })[0]; }).filter(Boolean);
+        return askAbout(ids, now, !!answers, from, picks);
+      }
+      $("ask-delete").close();
+      var before = S.chats, went = d.deleted.map(function (c) { return c.id; });
+      noteJobs(before.filter(among(went)));
+      choosing = null;
+      era++;  // what was asked before this may still list them
+      var there = moveOn(went, before);
+      if (ids.length === 1 && d.leaving.concat(d.undo).length) { follow = true; there = go("chat", ids[0]); }  // where "Keep it" and the list are
+      showGone(d.deleted, project, went.indexOf(open) >= 0 ? open : null, ids.length > 1 ? later(d) : "");
+      return Promise.all([there, refresh()]).then(function () { takeUp(null, d.deleted.length ? "#gone-undo" : '[data-k="keep-it"]', "#all-search"); });
+    }).catch(function (e) {
+      deleting = false;
+      var why = e instanceof TypeError ? "Can't reach baton." : e.message;
+      if ($("ask-delete").open) { busy(false); say($("ask-says"), why); } else { trouble(why); if (from) takeUp(null, from); }
+    });
+    alsoPosting(work);
+    return work;
+  }
+  function confirmBox(heading, body, yes, run, from) {
+    var box = $("ask-delete");
+    asking = { project: S.project, run: run, from: from };
+    $("ask-heading").textContent = heading;
+    $("ask-body").replaceChildren(); add($("ask-body"), body);
+    say($("ask-says"), "");
+    $("ask-yes").textContent = yes; $("ask-yes").className = "btn main"; $("ask-cancel").className = "btn";
+    $("ask-after").hidden = true; $("ask-after").removeAttribute("aria-describedby");
+    busy(false);
+    if (!box.open) box.showModal();
+    $("ask-cancel").focus();  // nothing is deleted by pressing Enter without reading
+  }
+  function busy(on) {  // once it's on its way there's no calling it off
+    $("ask-cancel").disabled = on;
+    $("ask-yes").disabled = on || !!(asking && asking.none);
+    $("ask-after").disabled = on || !(asking && asking.after);
+    Array.prototype.forEach.call($("ask-body").querySelectorAll("fieldset"), function (f) { f.disabled = on; });
+  }
+  function started(f) { return f.open.filter(function (o) { return o.started; }); }  // jobs that have something to finish or undo
+  function openJob(o) {  // one job that isn't finished, how it stands, and the way to it
+    var page = o.job && S.chats.some(function (c) { return c.jobs.some(function (j) { return j.id === o.job && j.status !== "starting"; }); });
+    return h("li", {}, "\u201c" + o.name + "\u201d: " + o.why + " ", page ? h("button", { type: "button", class: "link", text: "Open job", "aria-label": "Open job " + o.name, click: function () {
+      asking.from = null; $("ask-delete").close(); go("job", o.job);
+    } }) : null);
+  }
+  function findingOf(f, choose) {  // choose: with several chats, the box where you say what becomes of one with an open job
+    var lined = f.open.filter(function (o) { return !o.started; });
+    return h("section", {}, h("h3", { text: f.title }),
+      started(f).length ? h("div", {}, h("p", { class: "wait", text: started(f).length === 1 ? "A job here isn't finished:" : "Jobs here aren't finished:" }), h("ul", {}, started(f).map(openJob))) : null,
+      lined.length ? h("p", { text: (lined.length === 1 ? "\u201c" + lined[0].name + "\u201d is lined up and hasn't started. It's" : lined.length + " jobs are lined up and haven't started. They're") + " dropped with the chat." }) : null,
+      f.count ? h("div", {}, h("p", { text: "Left uncommitted:" }), h("ul", { class: "mono" }, f.files.map(function (x) {
+        return h("li", {}, x.path + " (" + x.how + ")", x.why ? h("span", { class: "wait", text: " \u2013 " + x.why }) : null);
+      })), f.count > f.files.length ? h("p", { class: "sub", text: "and " + (f.count - f.files.length) + " more" }) : null) : null,
+      f.unknown.map(function (u) { return h("p", { class: "wait", text: "Baton can't be sure what \u201c" + u.task + "\u201d left: " + u.why + "." }); }),
+      f.ignored.length ? h("p", { class: "sub", text: "Ignored files such as " + f.ignored[0] + " may have changed." }) : null,
+      choose);
+  }
+  var HOW_OPEN = "\u201cDelete when it finishes\u201d waits for the job and then deletes. \u201cStop, undo and delete\u201d stops it, then shows what would be put back. Nothing is put back until you say so.";
+  function askAbout(ids, found, again, from, picks) {
+    picks = picks || {};  // {chat id: "after" or "undo"}; one with an open job and no pick is left as it is
+    var unclear = found.filter(function (f) { return !f.clear; }), others = found.length - unclear.length, one = found.length === 1;
+    var busyOnes = unclear.filter(function (f) { return started(f).length; }), lined = unclear.some(function (f) { return f.open.length; });
+    found.forEach(function (f) { if (picks[f.id] && f.ways.indexOf(picks[f.id]) < 0) delete picks[f.id]; });
+    function send(how) {
+      var answers = {};
+      found.forEach(function (f) {
+        var way = started(f).length ? how || picks[f.id] : "now";
+        if (way) answers[f.id] = { how: way, seen: f.seen };
+      });
+      return remove(ids, answers, from, found, picks);
+    }
+    function count() { return found.filter(function (f) { return !started(f).length || picks[f.id]; }).length; }
+    function label() { var n = count(); return n === 1 ? "Delete 1 chat" : "Delete " + n + " chats"; }
+    function choice(f) {
+      var name = "way-" + f.id;
+      function option(how, text, off) {
+        var box = h("input", { type: "radio", name: name, value: how, disabled: off ? "" : null });
+        box.checked = (picks[f.id] || "") === how;
+        box.addEventListener("change", function () {
+          if (how) picks[f.id] = how; else delete picks[f.id];
+          asking.none = !count(); $("ask-yes").textContent = label(); busy(false);
+        });
+        return h("label", { class: off ? "dim" : null }, box, h("span", { text: text }));
+      }
+      return h("fieldset", { "aria-label": "What becomes of " + f.title },
+        option("", "Leave this chat as it is"),
+        option("after", "Delete when it finishes", f.ways.indexOf("after") < 0),
+        f.after_why ? h("p", { class: "sub", text: f.after_why }) : null,
+        option("undo", "Stop, undo and delete"));
+    }
+    // those that go without a choice come first, so what they leave behind isn't below what you can leave out
+    var rows = unclear.filter(function (f) { return !started(f).length; }).concat(busyOnes).map(function (f) { return findingOf(f, !one && started(f).length ? choice(f) : null); });
+    var left = unclear.some(function (f) { return f.count || f.unknown.length; });
+    var head = !left ? (busyOnes.length || lined ? "" : "Jobs may have left changes that aren't committed.")
+      : one ? "Its jobs may have left changes that aren't committed." : "Jobs may have left changes that aren't committed.";
+    var words = [head,
+      busyOnes.length ? (one ? HOW_OPEN : "A chat with a job that isn't finished is left as it is, unless you choose for it. " + HOW_OPEN) : "",
+      busyOnes.length && one ? "" : "Deleting leaves your files as they are. You can restore a deleted chat for 14 days."].filter(Boolean).join(" ");
+    confirmBox(one ? "Delete this chat?" : "Delete " + found.length + " chats?", [
+      again ? h("p", { class: "wait", text: "Things changed since you looked. This is how it stands now." }) : null,
+      h("p", { text: words }),
+      h("div", { id: "ask-list" }, rows),
+      one && busyOnes.length && found[0].after_why ? h("p", { class: "sub", id: "after-why", text: "Delete when it finishes can't be chosen. " + found[0].after_why }) : null,
+      others ? h("p", { class: "sub", text: plural(others, "other chat") + " with nothing to ask about " + (others === 1 ? "is" : "are") + " deleted too." }) : null
+    ], one ? "Delete chat" : label(), function () { return send(one && busyOnes.length ? "undo" : null); }, from);
+    asking.none = !one && !count();
+    if (one && busyOnes.length) {  // here Cancel is the default, and neither way out is pushed
+      asking.after = found[0].ways.indexOf("after") >= 0 ? function () { return send("after"); } : null;
+      $("ask-after").hidden = false;
+      if (found[0].after_why) $("ask-after").setAttribute("aria-describedby", "after-why");
+      $("ask-yes").textContent = "Stop, undo and delete"; $("ask-yes").className = "btn"; $("ask-cancel").className = "btn main";
+    }
+    busy(false);
+  }
+  function later(d) {  // with several chats, what didn't go just now
+    var out = [], a = d.leaving.length, b = d.undo.length;
+    if (a) out.push(a === 1 ? "1 chat is deleted when its job finishes." : a + " chats are deleted when their jobs finish.");
+    if (b) out.push(b === 1 ? "1 chat waits under Needs you once its job has stopped." : b + " chats wait under Needs you once their jobs have stopped.");
+    return out.join(" ");
+  }
+  // done: the chats that went, which Undo can bring back. more: what else there is to say.
+  function showGone(done, project, open, more) {
+    if (!done.length && !more) return hideGone();
+    var stayed = done.reduce(function (n, d) { return n + (d.stayed_count || 0); }, 0);
+    var ignored = done.reduce(function (all, d) { return all.concat(d.ignored || []); }, []);
+    if (gone) clearTimeout(gone.timer);
+    gone = { ids: done.map(function (d) { return d.id; }), project: project, open: open, moved: view.chat, timer: setTimeout(hideGone, 10000) };  // moved: where the page went
+    $("gone-says").textContent = [!done.length ? "" : done.length === 1 ? "Deleted." : "Deleted " + done.length + " chats.",
+      stayed ? plural(stayed, "uncommitted file") + " stayed." : "", ignored.length ? "Ignored files such as " + ignored[0] + " may have changed." : "", more].filter(Boolean).join(" ");
+    $("gone-undo").disabled = false;
+    $("gone-undo").hidden = !done.length;
+    $("gone").hidden = false;
+  }
+
+  // A chat on its way out: the line while its job finishes, and the list and result of an undo.
+  var watching = {};  // chats you said "Undo and delete" for, with what to say once they're gone
+  var RESTORED = "Undo here brings back the chat, not the files that were put back.";
+  function wentAfterUndo() {
+    var went = (S.deleted || []).filter(function (c) { return watching[c.id]; });
+    if (!went.length) return null;
+    var said = watching[went[0].id];
+    went.forEach(function (c) { delete watching[c.id]; });
+    return function (open, project) { showGone(went, project, open, said + " " + RESTORED); };
+  }
+  function leavingLine(c) {
+    var names = c.leaving.jobs.map(function (n) { return "\u201c" + n + "\u201d"; }).join(" and ");
+    return { key: "leaving", sig: [c.id, c.leaving], make: function () {
+      return h("section", { class: "card attention", id: "leaving" },
+        h("div", { class: "words", text: "This chat is deleted when " + names + (c.leaving.jobs.length === 1 ? " finishes." : " finish.") + " Nothing else is started here meanwhile. If it doesn't end as done, the chat stays." }),
+        h("div", { class: "actions" }, h("button", { type: "button", class: "btn", "data-k": "keep-it", text: "Keep it", click: function (ev) {
+          var b = ev.currentTarget;
+          b.disabled = true;
+          act("api/chat/leaving", { chat: c.id, on: false }).then(function () { b.disabled = false; });
+        } })));
+    } };
+  }
+  function pathList(files, total, tell) {
+    return files.length ? [h("ul", { class: "mono" }, files.map(function (f) { return h("li", {}, tell(f)); })),
+      total > files.length ? h("p", { class: "sub", text: "and " + (total - files.length) + " more" }) : null] : null;
+  }
+  function undoJob(r, u) {
+    var done = u.state === "done", redo = done && u.way === "redo", n = r.back_count;
+    var head = !done ? (n ? "Would be put back (" + plural(n, "file") + "):" : "Nothing would be put back.")
+      : redo ? "The job's changes are back in " + plural(n, "file") + (n ? ":" : ".") : n ? "Put back " + plural(n, "file") + ":" : "There was nothing to put back.";
+    return h("div", {}, h("h3", { text: r.task }),
+      r.why ? h("p", { class: "wait", text: "Nothing was put back, because " + r.why + "." }) : h("p", { text: head }),
+      r.why ? null : pathList(r.back, n, function (f) { return f.path + " (" + f.how + ")"; }),
+      r.stays_count ? [h("p", { class: "wait", text: (done ? "Left as " : "Stays as ") + (r.stays_count === 1 ? "it is" : "they are") + " (" + plural(r.stays_count, "file") + "):" }),
+        pathList(r.stays, r.stays_count, function (f) { return f.path + " \u2013 " + f.why; })] : null,
+      r.staged.length ? h("p", { class: "wait", text: "Still staged in git: " + r.staged.join(", ") }) : null,
+      r.ignored.length ? h("p", { class: "sub", text: "Ignored files such as " + r.ignored[0] + " may have changed." }) : null,
+      (r.built_on || []).map(function (b) { return h("p", { class: "wait", text: "\u201c" + b.task + "\u201d began with these changes in place: " + b.files.join(", ") + ". It may depend on them." }); }),
+      done && !redo && n && r.patches && r.patches.length ? h("p", { class: "sub" }, "The job's version is saved as a patch: ", h("span", { class: "mono", text: r.patches.join(", ") })) : null);
+  }
+  var UNDOING = { stopping: "Stopping the jobs\u2026", undoing: "Putting files back\u2026", redoing: "Putting the job's changes back\u2026" };
+  function undoCard(c) {
+    var u = c.undone;
+    return { key: "undo", sig: [c.id, u], make: function () {
+      var working = UNDOING[u.state], done = u.state === "done", part = u.jobs.some(function (r) { return r.why || r.stays_count; });
+      var head = working ? h("span", {}, dot("live"), working)
+        : u.state === "asking" ? h("span", { class: "wait", text: "? check what an undo would put back" })
+        : u.state === "stuck" ? h("span", { class: "bad", text: "\u2715 the undo couldn't go on" })
+        : h("span", { class: part ? "wait" : "ok", text: part ? "\u26a0\ufe0e not everything was put back" : u.way === "redo" ? "\u2713 the job's changes are back" : "\u2713 files put back" });
+      var words = { undo: u.state === "stuck" ? "Try again" : "Undo and delete", redo: u.state === "stuck" ? "Try again" : "Put the job's changes back", keep: "Keep the changes", "delete": "Delete chat" };
+      var buttons = u.can.map(function (what) {
+        return h("button", { type: "button", class: "btn" + (what === "keep" ? " main" : ""), "data-k": "undo-" + what, text: words[what], click: function () { answerUndo(c, what); } });
+      });
+      return h("section", { class: "card undo-card" + (working || (done && !part) ? "" : " attention"), id: "undo-card" },
+        h("div", { class: "report-head" }, head),
+        u.state === "asking" ? h("p", { text: "The jobs are stopped. Nothing has been put back yet." }) : null,
+        u.why ? h("p", { class: "wait", text: u.why }) : null,
+        working ? null : u.jobs.map(function (r) { return undoJob(r, u); }),
+        u.state === "asking" && !u.jobs.length ? h("p", { text: "No job had started, so there's nothing to put back." }) : null,
+        u.state === "asking" ? h("p", { class: "sub", text: "Only files Baton can prove the job changed, and can restore exactly, are put back. Never git commits, ignored or hidden files, databases, or anything done online." }) : null,
+        buttons.length ? h("div", { class: "actions" }, buttons) : null);
+    } };
+  }
+  function answerUndo(c, what) {
+    function press(off) { Array.prototype.forEach.call(document.querySelectorAll("#undo-card button"), function (b) { b.disabled = off; }); }
+    var project = S.project, u = c.undone, n = u.jobs.reduce(function (sum, r) { return sum + r.back_count; }, 0);
+    press(true);
+    if (what === "undo") watching[c.id] = n ? "Put back " + plural(n, "file") + "." : "There was nothing to put back.";
+    var work = call("api/chat/undo", { chat: c.id, "do": what, project: project }).then(function (d) {
+      trouble("");
+      if (project !== at) return;
+      if (!d.deleted) return refresh();
+      var before = S.chats, open = view.chat === c.id ? c.id : null;
+      delete watching[c.id];
+      noteJobs(before.filter(among([c.id])));
+      era++;
+      var there = moveOn([c.id], before);
+      showGone(d.deleted, project, open, RESTORED);
+      return Promise.all([there, refresh()]).then(function () { takeUp(null, "#gone-undo"); });
+    }).catch(function (e) { delete watching[c.id]; press(false); trouble(e instanceof TypeError ? "Can't reach baton." : e.message); });
+    alsoPosting(work);
+  }
+  function hideGone() {
+    if (!gone) return;
+    clearTimeout(gone.timer);
+    gone = null;
+    $("gone").hidden = true;
+  }
+  function restore(ids) {
+    var project = S.project, work = call("api/chats/restore", { chats: ids, project: project }).then(function () { trouble(""); era++; return refresh(); });
+    alsoPosting(work.catch(function () {}));
+    return work.catch(function (e) { trouble(e instanceof TypeError ? "Can't reach baton." : e.message); throw e; });
+  }
+  $("chat-delete").addEventListener("click", function () {
+    var m = chatMenu, from = '[data-k="' + CSS.escape(m.key) + '"]';
+    closeChatMenu(true);
+    remove([m.id], null, from);
+  });
+  $("ask-cancel").addEventListener("click", function () { $("ask-delete").close(); });
+  $("ask-yes").addEventListener("click", function () { if (!asking || $("ask-yes").disabled) return; busy(true); asking.run(); });
+  $("ask-after").addEventListener("click", function () { if (!asking || !asking.after || $("ask-after").disabled) return; busy(true); asking.after(); });
+  $("ask-delete").addEventListener("cancel", function (ev) { if ($("ask-cancel").disabled) ev.preventDefault(); });
+  $("ask-delete").addEventListener("close", function () {
+    if ($("ask-delete").open || !asking) return;  // the event comes late, see the rename dialog
+    var from = asking.from;
+    asking = null;
+    if (from) takeUp(null, from, "#all-search", "#gone-undo");
+  });
+  $("gone-undo").addEventListener("click", function () {
+    var was = gone;
+    if (!was || was.project !== S.project) return hideGone();
+    $("gone-undo").disabled = true;
+    clearTimeout(was.timer);
+    restore(was.ids).then(function () {
+      if (gone === was) hideGone();
+      if (was.open && !view.all && !view.job && view.chat === was.moved) go("chat", was.open);  // back to where you were, unless you've gone on
+    }, function () { if (gone === was) hideGone(); });
+  });
+  $("all-select").addEventListener("click", function () { choosing = {}; render(); takeUp(null, "#all-list .open", "#all-cancel"); });
+  $("all-cancel").addEventListener("click", function () { choosing = null; render(); $("all-select").focus(); });
+  $("all-delete").addEventListener("click", function () {
+    var ids = S.chats.filter(function (c) { return choosing && choosing[c.id]; }).map(function (c) { return c.id; });
+    if (ids.length) remove(ids, null, "#all-delete");
+  });
+  function binnedRow(c) {
+    var said = "Deleted " + when(c.at).slice(0, 10) + " · gone for good " + when(c.until).slice(0, 10);
+    return { key: "bin-" + c.id, sig: [c.title, c.at, c.until, c.stayed, c.stayed_count], make: function () {
+      return h("div", { class: "binned-row" },
+        h("div", {}, h("div", { text: c.title }), h("div", { class: "sub", text: said }),
+          c.stayed_count ? h("details", {}, h("summary", { text: plural(c.stayed_count, "uncommitted file") + " stayed" }), h("ul", { class: "mono" }, c.stayed.map(function (p) { return h("li", { text: p }); })),
+            c.stayed_count > c.stayed.length ? h("div", { class: "sub", text: "and " + (c.stayed_count - c.stayed.length) + " more" }) : null) : null),
+        h("button", { type: "button", class: "btn", "data-k": "restore-" + c.id, "aria-label": "Restore " + c.title, text: "Restore", click: function (ev) {
+          var b = ev.currentTarget;
+          b.disabled = true;
+          restore([c.id]).then(function () { takeUp(null, '[data-k="a-' + CSS.escape(c.id) + '"]', "#all-search"); }, function () { b.disabled = false; });
+        } }),
+        h("button", { type: "button", class: "btn", "data-k": "forget-" + c.id, "aria-label": "Delete " + c.title + " for good", text: "Delete for good", click: function () { forget(c); } }));
+    } };
+  }
+  function forget(c) {
+    var project = S.project;
+    confirmBox("Delete for good?", [h("p", { text: "\u201c" + c.title + "\u201d can't be restored after this. Only the numbers for stats and usage are kept." })], "Delete for good", function () {
+      var work = call("api/chats/forget", { chats: [c.id], project: project }).then(function () {
+        if (gone && gone.ids.indexOf(c.id) >= 0) hideGone();
+        $("ask-delete").close();
+        trouble(""); era++;
+        return refresh();
+      }).catch(function (e) { busy(false); say($("ask-says"), e instanceof TypeError ? "Can't reach baton." : e.message); });
+      alsoPosting(work);
+    }, '[data-k="forget-' + CSS.escape(c.id) + '"]');
+  }
+  function renderBinned(searching) {
+    var rows = S.deleted || [];
+    $("binned").hidden = !!searching || !!choosing || !rows.length;
+    sync($("binned-list"), rows.map(binnedRow));
+  }
+
   // Left
   function jobRow(j, prefix, cls) {
     var here = view.tab === "work" && view.job === j.id;
@@ -1470,8 +2822,9 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   function hitRow(r) {
     var here = view.tab === "work" && view.chat === r.id;
     return { key: "s-" + r.id, sig: r, mark: function (node) { current(node, here); }, make: function () {
-      return h("div", { class: "item flat hit" }, h("button", { type: "button", class: "open", "data-k": "s-" + r.id, click: function () { openHit(r); } },
-        h("div", { class: "title" }, marked(r.title)), cutOf(r), h("div", { class: "state", text: brief(r.at) + matches(r) })));
+      return h("div", { class: "item flat hit chat-menu-row" }, h("button", { type: "button", class: "open", "data-k": "s-" + r.id, click: function () { openHit(r); } },
+        h("div", { class: "title" }, marked(r.title)), cutOf(r), h("div", { class: "state", text: brief(r.at) + matches(r) })),
+        chatMenuButton(r.id, r.name, "s-" + r.id));
     } };
   }
   function lists() {
@@ -1480,9 +2833,10 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     var askers = S.chats.filter(function (c) { return c.asks; });
     if (need.length + askers.length) group("needs", "Needs you (" + (need.length + askers.length) + ")", "needs");
     askers.forEach(function (c) {
-      items.push({ key: "ask-" + c.id, sig: [c.title, c.asks], make: function () {
-        return h("div", { class: "item flat" }, h("button", { type: "button", class: "open", "data-k": "ask-" + c.id, title: c.title, click: function () { follow = true; go("chat", c.id); } },
-          h("div", { class: "title", text: c.title }), h("div", { class: "state" }, h("span", { class: "wait" }, dot("asks"), "waits for you in the chat"))));
+      items.push({ key: "ask-" + c.id, sig: [c.title, c.asks], mark: function (node) { current(node, view.tab === "work" && view.chat === c.id); }, make: function () {
+        return h("div", { class: "item flat chat-menu-row" }, h("button", { type: "button", class: "open", "data-k": "ask-" + c.id, title: c.title, click: function () { follow = true; go("chat", c.id); } },
+          h("div", { class: "title", text: c.title }), h("div", { class: "state" }, h("span", { class: "wait" }, dot("asks"), "waits for you in the chat"))),
+          chatMenuButton(c.id, c.title, "ask-" + c.id));
       } });
     });
     if (need.length) { need.forEach(function (j) { items.push(jobRow(j, "need-", "flat")); }); }
@@ -1498,15 +2852,16 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
         var count = node.querySelector(".jobs-of");
         if (count) { count.setAttribute("aria-expanded", open ? "true" : "false"); count.title = open ? "Hide the jobs" : "Show the jobs"; }
       }, make: function () {
-        return h("div", { class: "item chat" },
+        return h("div", { class: "item chat chat-menu-row" },
           h("button", { type: "button", class: "open", "data-k": "c-" + c.id, title: c.title, click: function () { go("chat", c.id); } },
             h("div", { class: "title", text: c.title }), h("div", { class: "state", title: words }, statusDot(c.dot, words), brief(c.updated))),
           c.jobs.length ? h("button", { type: "button", class: "jobs-of", "data-k": "jobs-" + c.id, "aria-label": plural(c.jobs.length, "job") + " in " + c.title, text: plural(c.jobs.length, "job"),
-            click: unfold(function (ev) { opened[c.id] = ev.currentTarget.getAttribute("aria-expanded") !== "true"; }) }) : null);
+            click: unfold(function (ev) { opened[c.id] = ev.currentTarget.getAttribute("aria-expanded") !== "true"; }) }) : null,
+          chatMenuButton(c.id, c.title, "c-" + c.id));
       } });
       if (open) c.jobs.forEach(function (j) { items.push(jobRow(j, "j-", "job")); });
     });
-    if (S.chats.length) items.push({ key: "more", sig: !!hidden.length, mark: function (node) {
+    if (S.chats.length || (S.deleted || []).length) items.push({ key: "more", sig: !!hidden.length, mark: function (node) {  // also the way to Recently deleted
       var all = node.lastChild, here = view.tab === "work" && view.all;
       if (here) all.setAttribute("aria-current", "page"); else all.removeAttribute("aria-current");
     }, make: function () {
@@ -1564,14 +2919,28 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     steady(room, $("all-list"), rows);
     if (u.drawn !== (found ? found.q : null)) room.scrollTop = 0;
     u.drawn = found ? found.q : null;
+    renderBinned(u.q);
+    if (choosing && !S.chats.length) choosing = null;
+    var n = choosing ? S.chats.filter(function (c) { return choosing[c.id]; }).length : 0;
+    $("all-bar").hidden = !choosing; $("all-select").hidden = !!choosing || !S.chats.length;
+    say($("all-count"), n + " selected");
+    $("all-delete").disabled = !n;
   }
   function allRow(c, r) {
     var is = stateOf(c), last = c.jobs[0], words = c.dot && chatWords(c);
-    return { key: "a-" + c.id, sig: [c.title, c.updated, c.jobs.length, is, last && [last.status, last.dismissed, last.handled, last.unproven], looks(c.dot), words, r], make: function () {
-      var how = is.asks ? h("span", { class: "wait", text: needing(is.asks) }) : is.word ? null : last ? (last.status === "needs_decision" ? h("span", { class: "dim", text: last.dismissed ? "■ dismissed" : "■ baton saw to it" }) : badge(last)) : h("span", { text: "idle" });
-      return h("button", { type: "button", class: "all-row" + (r ? " hit" : ""), "data-k": "a-" + c.id, click: function () { picked = c.id; (r ? openHit(r) : go("chat", c.id)).then(function () { if (view.chat === c.id) takeUp(null, "#back"); }); } },
-        h("div", { class: "title" }, r ? marked(r.title) : c.title), h("div", { class: "sub", text: brief(r ? r.at : c.updated) }), r ? cutOf(r) : null,
-        h("div", { class: "state sub" }, statusDot(c.dot, words), c.jobs.length ? plural(c.jobs.length, "job") : "no jobs", is.word ? " · " + is.word : "", how ? [" · ", how] : "", r ? matches(r) : ""));
+    var picking = !!choosing;
+    return { key: "a-" + c.id, sig: [c.title, c.updated, c.jobs.length, is, last && [last.status, last.dismissed, last.handled, last.unproven], looks(c.dot), words, r, picking], mark: function (node) {
+      if (picking) node.querySelector(".open").setAttribute("aria-checked", choosing && choosing[c.id] ? "true" : "false");
+    }, make: function () {
+      var how =is.asks ? h("span", { class: "wait", text: needing(is.asks) }) : is.word ? null : last ? (last.status === "needs_decision" ? h("span", { class: "dim", text: last.dismissed ? "■ dismissed" : "■ baton saw to it" }) : badge(last)) : h("span", { text: "idle" });
+      return h("div", { class: "all-row chat-menu-row" + (r ? " hit" : "") + (picking ? " choosing" : "") },
+        h("button", { type: "button", class: "open", "data-k": "a-" + c.id, role: picking ? "checkbox" : null, click: function () {
+          if (choosing) { if (choosing[c.id]) delete choosing[c.id]; else choosing[c.id] = true; render(); return; }
+          picked = c.id; (r ? openHit(r) : go("chat", c.id)).then(function () { if (view.chat === c.id) takeUp(null, "#back"); }); } },
+          picking ? h("span", { class: "box", "aria-hidden": "true" }) : null,
+          h("div", { class: "title" }, r ? marked(r.title) : c.title), h("div", { class: "sub", text: brief(r ? r.at : c.updated) }), r ? cutOf(r) : null,
+          h("div", { class: "state sub" }, statusDot(c.dot, words), c.jobs.length ? plural(c.jobs.length, "job") : "no jobs", is.word ? " · " + is.word : "", how ? [" · ", how] : "", r ? matches(r) : "")),
+        chatMenuButton(c.id, c.title, "a-" + c.id));
     } };
   }
 
@@ -1608,9 +2977,17 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
         c.summary ? h("p", { text: c.summary }) : null, on && !c.tasks.length && c.doing ? h("p", { class: "sub", text: c.doing }) : null),
       on ? null : totals(c, done), columns(c, on, done),
       c.state === "check" ? toCheck(c.tests.claimed) : !on && c.tests.state === "failed" ? h("div", { class: "jc-tests" }, h("b", { text: "Failed tests" }), h("span", { text: failedTests(c.tests) })) : null,
-      chosenFor(c.decided), c.for_you.length ? h("div", { class: "jc-you" }, h("b", { text: "For you:" }), c.for_you.length === 1 ? " " + c.for_you[0] : h("ul", {}, c.for_you.map(function (t) { return h("li", { text: t }); }))) : null,
+      reviewOf(c.review), chosenFor(c.decided), c.for_you.length ?h("div", { class: "jc-you" }, h("b", { text: "For you:" }), c.for_you.length === 1 ? " " + c.for_you[0] : h("ul", {}, c.for_you.map(function (t) { return h("li", { text: t }); }))) : null,
       c.reason ? h("div", { class: "words", text: c.reason }) : null,
       c.state === "waiting" ? h("div", { class: "jc-ask" }) : null, links(c, chatty, soon));
+  }
+  function reviewOf(r) {  // the review's one line, and what is still open. All of it as plain text
+    if (!r) return null;
+    return h("div", { class: "jc-review" }, h("div", { class: "jc-reviewed", text: r.line }),
+      r.open.length || r.untested ? h("div", { class: "jc-check" }, h("b", { text: "Check this" }), r.untested ? h("div", { text: r.untested }) : null,
+        r.open.map(function (f) {
+          return h("div", { class: "jc-finding" }, h("span", { class: "mono", text: f.file + ":" + f.line }), h("div", { text: f.problem }), h("div", { class: "dim", text: "How it fails: " + f.fails }));
+        })) : null);
   }
   function chosenFor(list) {  // what the worker chose by itself, as it said it
     return !list || !list.length ? null : h("div", { class: "jc-you" }, h("b", { text: "Decided for you:" }), list.length === 1 ? " " + list[0] : h("ul", {}, list.map(function (t) { return h("li", { text: t }); })));
@@ -1724,6 +3101,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       if (m.kind === "decisions") return decisions(m);
       if (m.kind === "migration") return migration(m);
       if (m.kind === "summary") return theEnd(m);
+      if (m.kind === "undo") return h("section", { class: "card" }, h("div", { class: "words", text: m.text }));
       if (m.kind === "halted") return h("section", { class: "card attention bad-edge" }, h("div", { class: "report-head" }, h("span", { class: "bad", text: "■ everything stopped" })), h("div", { class: "words", text: m.text }));
       if (m.kind === "failed") return h("section", { class: "card attention bad-edge" },
         h("div", { class: "report-head" }, h("span", { class: "bad", text: "✕ couldn't start" }), h("b", { text: oneLine(m.task) })), h("div", { class: "words", text: m.text }));
@@ -1782,7 +3160,8 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     function part(title, rows, tag) {
       return !rows.length ? null : [h("h3", { text: title }), h(tag, {}, rows.map(function (r) {
         return h("li", {}, r.name && r.text.indexOf("\u201c" + r.name + "\u201d") < 0 ? [h("b", { text: r.name }), r.text ? ": " : ""] : null, r.text, r.command ? [" ", h("code", { text: r.command })] : null,
-          r.job && tag === "ul" ? [" ", h("button", { type: "button", class: "link", text: "Open job", click: function () { go("job", r.job); } })] : null);
+          r.job && tag === "ul" ? [" ", h("button", { type: "button", class: "link", text: "Open job", click: function () { go("job", r.job); } })] : null,
+          (r.review || []).map(function (line) { return h("div", { class: "sub", text: line }); }));
       }))];
     }
     return h("div", { class: "reply" }, h("section", { class: "card end" }, h("div", { class: "report-head" }, h("span", { class: m.failed.length ? "wait" : "ok", text: m.failed.length ? "\u26a0\ufe0e Finished, but not everything worked" : "✓ Everything is finished" })),
@@ -1820,7 +3199,9 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     $("fresh").disabled = sending || reading > 0 || leaving;
   }
   var leaving = false;
-  function carriedNow() { return carried && carried.project === at && !view.chat && !view.job ? carried : null; }
+  function carriedNow() {  // none while the chat it's from is deleted: Undo brings both back
+    return carried && carried.project === at && !view.chat && !view.job && !(S && (S.deleted || []).some(among([carried.from]))) ? carried : null;
+  }
   function showCarried() { if (carried) { $("carried-text").value = carried.text; $("carried-more").value = carried.more; } }
   function drawCarried() {
     var c = carriedNow(), hid = $("carried").hidden;
@@ -1918,6 +3299,12 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     if (chat && chat.busy) list.push({ key: "busy", sig: [chat.busy, chat.model, chat.looked, chat.reading], make: function () { return h("div", { class: "dim" }, dot("live"), chat.model + (chat.looked ? " has looked in " + plural(chat.looked, "place") : " is thinking") + " · ", live("for", chat.busy), " · ", h("button", { type: "button", class: "link", "data-k": "quiet", text: "Stop", click: function () { act("api/chat/stop", { chat: view.chat }); } }),
       chat.reading.map(function (r, i) { return h("div", { class: "looking" + (i === chat.reading.length - 1 ? " now" : ""), text: r }); })); } });
     if (chat && chat.onward) chat.onward.waiting.forEach(function (w) { list.push({ key: "w-" + w.id, sig: w, make: function () { return h("div", { class: "note-line" }, h("b", { text: "Waiting: " }), w.name + " · " + w.why); } }); });
+    if (chat && chat.leaving) list.push(leavingLine(chat));
+    if (chat && chat.undo && chat.undone) {  // once it's done, the card stands where the result was said
+      var last = chat.messages.filter(function (m) { return m.kind === "undo"; }).pop();
+      var i = chat.undone.state === "done" && last ? list.map(function (x) { return x.key; }).indexOf(last.id) : -1;
+      if (i < 0) list.push(undoCard(chat)); else list[i] = undoCard(chat);
+    }
     var box = $("scroll"), low = follow || box.scrollHeight - box.scrollTop - box.clientHeight < 60, before = box.scrollHeight;
     sync($("messages"), list);
     follow = false;
@@ -2007,7 +3394,13 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       words("answer" + i, on && i === f.answers.length - 1 ? "Last message" : f.answers.length === 1 ? "The worker's full answer" : "Full answer " + (i + 1) + " of " + f.answers.length + ", " + capital(a.by), a.text);
     });
     if (f.failing_before.length) words("old", "Failing before it started, says the worker", f.failing_before.join("\n"));
-    if (f.blocked.length) part("blocked", "Blocked commands", f.blocked, function () { return h("pre", { text: f.blocked.join("\n") }); });
+    if (f.review) {
+      words("review", "Review", f.review.line);
+      words("unseen", "Files the reviewer didn't see", f.review.unseen.join("\n"));
+      words("rejected", "Rejected findings", f.review.rejected.join("\n\n"));
+      words("fixes", "The fixes", f.review.fixes);
+    }
+    if (f.blocked.length) part("blocked","Blocked commands", f.blocked, function () { return h("pre", { text: f.blocked.join("\n") }); });
     words("report", "Baton's report", j.report);
     part("ids", "Run", [f.id, f.log], function () { return [h("div", { class: "mono", text: f.id }), h("div", { class: "mono", text: f.log })]; });
     if (j.proof) part("proof", "Proof (baton show)", j.proof, function () { return h("pre", { text: j.proof }); });
@@ -2095,7 +3488,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   }
   function note(m) { m.note.replaceChildren(); add(m.note, Array.prototype.slice.call(arguments, 1)); noted = m; }
   function micNow() {  // the box you're at
-    if (!S || !S.project || view.tab !== "work" || view.all) return null;
+    if (book || !S || !S.project || view.tab !== "work" || view.all) return null;
     var on = document.activeElement;
     if (on && on._mic && inView(on._mic)) return on._mic;
     if (!view.job) return $("text")._mic;
@@ -2329,9 +3722,14 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     draw();
     settle();
     was = null;
+    placeChatMenu();
   }
   function draw() {
     var on = document.activeElement, k = on && on.getAttribute && on.getAttribute("data-k"), work = view.tab === "work";
+    $("shell-show").disabled = !at || moving || S.project !== at;
+    if (!view.all) choosing = null;
+    if (gone && gone.project !== at) hideGone();  // Undo is for the project it happened in
+    if (asking && asking.project !== at) $("ask-delete").close();
     renderTop();
     $("body").hidden = !work; $("dash-box").hidden = work;
     if (work) {
@@ -2354,7 +3752,10 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       $("text").placeholder = direct ? "Describe the job" : "Ask, or say what you want done";
     }
     if ((talk && (!inView(talk.m) || talk.project !== S.project)) || (noted && !inView(noted))) cut();  // its box is gone, or is another project's now
-    if (k && document.activeElement !== on) { var again = document.querySelector('[data-k="' + CSS.escape(k) + '"]'); if (again) again.focus({ preventScroll: true }); }
+    if (k && document.activeElement !== on) {
+      var again = menuAnchor(k);
+      if (again) again.focus({ preventScroll: true }); else if (k.startsWith("menu-")) focusChatMenuButton(k);
+    }
     var n = allJobs().filter(needsMe).length + S.chats.filter(function (c) { return c.asks; }).length + (S.done ? S.done.failed : 0);
     banner("problem", S.problem);
     drawUpdate();
@@ -2380,6 +3781,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   window.addEventListener("resize", function () { keepIn(); if (talk) lighter(talk); });
   window.addEventListener("storage", function (ev) { if (Speech && ev.key === "voice") drawVoice(); });
   document.addEventListener("keydown", function (ev) {
+    if (ev.defaultPrevented || $("rename-chat").open || $("ask-delete").open) return;
     if (ev.key === "Escape" && !ev.isComposing) { if (talk) stop(talk); else cut(); }
     if (!ev.ctrlKey || !ev.shiftKey || ev.altKey || ev.metaKey || ev.key.toLowerCase() !== "l" || $("full").open) return;
     var m = micNow();
@@ -2390,14 +3792,45 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   $("pick").addEventListener("click", function () { menu("projects"); });
   $("usage").addEventListener("click", function () { menu("usage-more"); });
   document.addEventListener("click", function (ev) { if (!ev.target.closest(".menu-box")) menu(null); });
-  document.addEventListener("keydown", function (ev) {  // Escape closes one thing: an open menu, or else the search you're in
-    if (ev.key !== "Escape" || ev.isComposing || $("full").open) return;
+  document.addEventListener("keydown", function (ev) {  // Escape closes one thing
+    if (ev.key !== "Escape" || ev.defaultPrevented || ev.isComposing || $("full").open || $("rename-chat").open || $("ask-delete").open) return;
     var on = document.activeElement;
     if (document.querySelector(".panel.open")) menu(null);
+    else if (view.tab === "work" && $("body").classList.contains("terminals-open")) {
+      ev.preventDefault();
+      showTerminals(false); $("show-terminals").focus();
+    }
+    else if (choosing) $("all-cancel").click();
     else if (hunts.side.on && $("side").contains(on)) { findBox(false); $("search-open").focus(); }
     else if (on === $("all-search") && on.value) { on.value = ""; hunt("all"); }
   });
   $("settings-open").addEventListener("click", function () { menu("settings"); });
+  $("dictionary-open").addEventListener("click", function () { openBook(); });
+  $("book-back").addEventListener("click", function () {
+    closeBook();
+    takeUp($("book-back"), view.all ? "#all-search" : view.job ? "#settings-open" : "#text", "#settings-open");
+  });
+  $("book-add").addEventListener("click", function () { bookForm({ was: "", name: "", command: "", folder: book.folder, ready: "" }, true); });
+  $("book-retry").addEventListener("click", readBook);
+  $("book-cancel").addEventListener("click", function () { bookForm(null); $("book-add").focus(); });
+  $("book-delete").addEventListener("click", function () {
+    $("book-actions").hidden = true;
+    $("book-confirm").hidden = false;
+    $("book-delete-no").focus();
+  });
+  $("book-delete-no").addEventListener("click", function () {
+    $("book-confirm").hidden = true;
+    $("book-actions").hidden = false;
+    $("book-delete").focus();
+  });
+  $("book-delete-yes").addEventListener("click", function () { writeBook("delete", { name: book.was }, "#book-delete-no"); });
+  $("book-arguments").addEventListener("input", showBindings);
+  $("book-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    if (!$("book-fields").disabled && $("book-confirm").hidden) {
+      writeBook("save", Object.assign(bookDraft(), { arguments: argumentNames() }), "#book-save");
+    }
+  });
   $("search-open").addEventListener("click", function () { findBox(true); $("search").focus(); });
   $("search-close").addEventListener("click", function () { findBox(false); $("search-open").focus(); });
   $("search").addEventListener("input", function () { hunt("side"); });
@@ -2406,7 +3839,35 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   $("back").addEventListener("click", function () { history.back(); });
   $("trouble-close").addEventListener("click", function () { trouble(""); });
   $("show-list").addEventListener("click", function () { sidebar(!$("body").classList.contains("list")); });
-  $("tabs").addEventListener("click", function (ev) { var t = ev.target.getAttribute("data-tab"); if (t) { if (view.tab === "work" && t !== "work") resume = place(); view.tab = t; if (t === "dashboard") freshDash(); render(); takePlace(); } });
+  $("show-terminals").addEventListener("click", function () { showTerminals(!$("body").classList.contains("terminals-open")); });
+  $("main").addEventListener("focusin", function (ev) { if (!$("terminals-bar").contains(ev.target)) showTerminals(false); });  // never type or send under the drawer
+  wideTerminals.addEventListener("change", function () { if (wideTerminals.matches) showTerminals(false); pollGit(); freshTerminals(); });
+  document.addEventListener("visibilitychange", pollGit);
+  document.addEventListener("visibilitychange", pollTerminals);
+  $("new-terminal-open").addEventListener("click", function () { newTerminal($("new-terminal-form").hidden); });
+  $("new-terminal-form").addEventListener("submit", function (ev) { ev.preventDefault(); startTerminal(); });
+  $("new-terminal-category").addEventListener("change", function () {
+    if ($("new-terminal-command").value) $("new-terminal-name").value = "";
+    drawTerminalPicker();
+    terminalArguments();
+    $("new-terminal-says").replaceChildren();
+  });
+  $("new-terminal-command").addEventListener("change", function () {
+    $("new-terminal-name").value = this.value;
+    terminalArguments(selectedArguments());
+    $("new-terminal-says").replaceChildren();
+  });
+  $("new-terminal-name").addEventListener("input", function () {
+    $("new-terminal-command").value = "";
+    terminalArguments();
+    $("new-terminal-says").replaceChildren();
+  });
+  $("new-terminal-form").addEventListener("keydown", function (ev) {
+    if (ev.key !== "Escape" || ev.isComposing) return;
+    ev.preventDefault();
+    newTerminal(false); $("new-terminal-open").focus();
+  });
+  $("tabs").addEventListener("click", function (ev) { var t = ev.target.getAttribute("data-tab"); if (t) { if (view.tab === "work" && t !== "work") { closeBook(); resume = place(); } view.tab = t; if (t === "dashboard") freshDash(); render(); takePlace(); } });
   $("dash").addEventListener("load", function () { if ($("dash").getAttribute("src")) $("dash").classList.add("ready"); });
   function freshDash() { $("dash").classList.remove("ready"); setTimeout(function () { $("dash").setAttribute("src", "dashboard"); }, 200); }
   ["sound", "voice", "app"].forEach(function (what) {
@@ -2465,6 +3926,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   $("add-pics").addEventListener("click", function () { pickPictures(spot()); });
   $("pick-pics").addEventListener("change", function () { addPictures($("pick-pics").files, picking); });
   document.addEventListener("paste", function (ev) {
+    if (book) return;
     var data = ev.clipboardData, files = data ? Array.prototype.slice.call(data.files) : [];
     var names = files.map(function (f) { return f.name; }), words = data ? data.getData("text/plain").split(/[\r\n]+/).filter(Boolean) : [];
     // Text copied from a spreadsheet or a document brings a picture of itself along: then you meant the text.
@@ -2483,7 +3945,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   document.addEventListener("drop", function (ev) {
     if (!carries(ev)) return;
     ev.preventDefault(); dragged(0);
-    if ($("main").contains(ev.target)) addPictures(ev.dataTransfer.files, spot(ev.target));
+    if (!book && $("main").contains(ev.target)) addPictures(ev.dataTransfer.files, spot(ev.target));
   });
   $("full").addEventListener("click", function (ev) { if (ev.target === $("full")) $("full").close(); });
   $("full").addEventListener("close", function () { $("full").replaceChildren(); });
@@ -2504,6 +3966,8 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       return refresh().then(function () { if (S && !again && !view.chat && !view.job && !view.all && S.chats.length) { look("chat", S.chats[0].id); return refresh(); } });
     });
     setInterval(refresh, POLL);
+    setInterval(pollGit, 1000);
+    setInterval(pollTerminals, 1000);
     setInterval(function () { tick(); render(); }, 1000);
   });
 })();

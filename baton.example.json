@@ -1,5 +1,5 @@
 {
-  "_about": "Generic baton config. A project's own .baton.json is laid on top of this: its top-level keys replace these, except 'refuse', where the project's rules come first and these still apply, and 'balance', 'chat_size' and 'savings', where the project's settings replace only the ones it names.",
+  "_about": "Generic baton config. A project's own .baton.json is laid on top of this: its top-level keys replace these, except 'refuse', where the project's rules come first and these still apply, and 'balance', 'chat_size', 'savings' and 'review', where the project's settings replace only the ones it names.",
 
   "routes": {
     "hard":    {"use_for": "sync, auth, payments, hard bugs, large features across several parts of the system", "first": "opus high",     "backup": "gpt-6.3-astra high", "cost": 5, "balance": "no"},
@@ -11,8 +11,8 @@
 
   "_grok_how": "Grok Build is off: no route here uses it. To turn it on as a last resort, add \"third\": \"grok-4.7 medium\" to a route, next to its first and backup. It is used only when both of those are out or can't run. A route whose backup is 'stop' can't have one. Grok can also be a route's first or backup, but not the sorter. Read 'Grok' in the README first.",
 
-  "_balance_how": "Before a run starts, a route with balance 'yes' starts on its backup when the first choice's plan is running high and the backup's plan clearly has more room, or when the first choice's plan has hit its limit and the backup's hasn't. 'ask' stops before starting when the first choice's plan is running high; 'no' (the default) only switches on a real limit. Set \"on\": false to turn it off for every route.",
-  "balance": {"on": true, "five_hour_high": 75, "weekly_ahead_of_pace": 15, "weekly_ignore_first_hours": 24,
+  "_balance_how": "Before each run, compare Claude and Codex by the higher of their 5-hour and weekly percentages used. More than max_gap points apart (default 20) starts on the less used plan on every paired route, even 'no'. Set max_gap to 0 to skip this rule. Within the gap or with incomplete numbers, 'yes' can switch for high usage or a limit, 'no' (the default) keeps the first choice, and 'ask' stops if the first choice is running high. Only a usable, less used backup outside the gap can bypass that stop. Set on to false to disable all balancing.",
+  "balance": {"on": true, "max_gap": 20, "five_hour_high": 75, "weekly_ahead_of_pace": 15, "weekly_ignore_first_hours": 24,
               "more_room": 20, "ignore_five_hour_reset_within_minutes": 15,
               "claude_check_after_minutes": 30, "claude_check": "haiku low"},
 
@@ -24,7 +24,8 @@
   "areas": {},
 
   "sorter": {"first": "gpt-6-luna low", "backup": "haiku low"},
-  "_chat_how": "The models you talk to in `baton app`. When the first hits its limit, the backup carries on from the saved conversation. Claude or Codex only.",
+  "_ollama_how": "Ollama is opt-in. Use ollama:qwen3.8:27b default in a worker slot or chat pair with that tag installed locally and Ollama running at 127.0.0.1:11434. Replace the plan string to switch back. A project's routes object replaces this entire route table. See Ollama in the README.",
+  "_chat_how": "The models you talk to in `baton app`. When the first hits its limit, the backup carries on from the saved conversation. Claude, Codex or Ollama.",
   "chat": {"first": "sonnet medium", "backup": "gpt-6.2-sol medium"},
   "_chat_size_how": "When `baton app` suggests a new chat, in tokens the model re-reads with each message. From tip_from: when the work is finished, or the last message was more than away_minutes ago. Over warn_over: always, as a warning. Over firm_over: in firmer words.",
   "chat_size": {"tip_from": 50000, "warn_over": 120000, "firm_over": 200000, "away_minutes": 60},
@@ -34,6 +35,10 @@
 
   "_savings_how": "Ways to use less of your plans. Set one to false to turn it off; which were on is saved with every job. claude_core_tools: Claude workers start with only the tools they need, and without skills or helper agents. read_parts: Claude workers are asked to search first and read only the part they need of files over about 400 lines. unsure_hard_lower: when the sorter is unsure about the sensitive_route, start on its other choice, but never for sign-in, payments, privacy, sync or data changes. plan_big_chat_work: in the app's chat, hard work likely to change more than about 15 files gets a planning job first, and you see the plan before any part starts.",
   "savings": {"claude_core_tools": true, "read_parts": true, "unsure_hard_lower": true, "plan_big_chat_work": true},
+
+  "_review_how": "An independent check of a finished job by a model from the other company. codex is the plan that checks Claude's and Grok's work, claude the one that checks Codex's; each is a model and an effort of low or medium. on_for are the routes whose jobs are checked, off_for the ones that aren't, and a task that touches sign-in, payments, sync and the like is checked whichever route it took. \"on\": false turns it all off.",
+  "review": {"on": true, "codex": "gpt-6.2-sol medium", "claude": "sonnet medium",
+             "on_for": ["hard", "feature", "backend", "ui"], "off_for": ["small", "bulk", "blog", "docs"]},
 
   "failed_checks_before_escalate": 2,
   "translation_script": null,

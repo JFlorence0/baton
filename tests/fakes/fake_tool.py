@@ -48,6 +48,10 @@ asks. {"do": "says", "requests": [[new, cached], ...]} is the input of each requ
 in every event, Codex in its session file, where the totals are the whole session's. A step is the reply's text, or {"do": "says", "text": ...}, "limit" or "error", as above, "lost": the saved
 conversation is gone, "hangs" ("reads": [["read_file", {"path": ...}]] looks at files first), or "acts": it runs a command, which baton should never let happen.
 
+The reviewer (reader.py with --files-only) takes its steps from the "review" list, and is logged as tool "review". The default
+finds nothing. {"do": "finds", "findings": [...]} answers with those, {"do": "says", "text": ...} with that text, and "limit",
+"error", "hangs" and "acts" are as in the chat.
+
 Baton asking for Grok's plan usage (`grok agent --no-leader stdio`) takes its steps from the "grok_usage" list,
 and is logged as tool "grok_usage": {"do": "ok", "week": [percent used, seconds until it resets]}, with "period" for
 another kind of period and null for no percent; "signed_out" and "ok" without "week" are refused, "hangs" never
@@ -117,6 +121,8 @@ def main(tool):
         return grok_usage(argv)
     prompt = read_prompt(tool, argv)
     check = tool == "claude" and value_after(argv, "--tools") == "" and value_after(argv, "--output-format") == "stream-json"
+    if any("--files-only" in a for a in argv):
+        return review(tool, argv, prompt)
     if any("mcp__project__" in a or "mcp_servers.project" in a for a in argv):
         return chat(tool, argv, prompt)
     step = next_behaviour("check" if check else tool, argv, prompt)
@@ -174,6 +180,26 @@ def chat(tool, argv, prompt):
     if step["do"] in ("limit", "error"):
         return out.fail(out.LIMIT if step["do"] == "limit" else "Error: chat crashed")
     return out.finish(step.get("text", "OK."))
+
+
+def review(tool, argv, prompt):
+    step = next_behaviour("review", argv, prompt)
+    step = step if isinstance(step, dict) else {"do": step}
+    out = {"claude": Claude, "codex": Codex}[tool](argv, prompt)
+    out.step = step
+    out.start()
+    for name, given in step.get("reads", []):
+        out.reads(name, given)
+    time.sleep(step.get("seconds", 0))
+    if step["do"] == "hangs":
+        Path(os.environ["FAKE_DIR"], "reviewing").write_text(str(os.getpid()))
+        time.sleep(60)
+    if step["do"] == "acts":
+        out.command("touch ran.txt", 0, "")
+        time.sleep(20)
+    if step["do"] in ("limit", "error"):
+        return out.fail(out.LIMIT if step["do"] == "limit" else "Error: reviewer crashed")
+    return out.finish(step["text"] if step["do"] == "says" else json.dumps({"findings": step.get("findings", [])}))
 
 
 def grok_usage(argv):

@@ -60,6 +60,15 @@ def sample(now=None):
             long = a["tool"] == "claude" and rnd.random() < 0.3
             none = {"input": 0, "cached": 0, "output": 0}
             a["extra"] = {"compaction": {"input": 2000, "cached": 160000, "output": 3000} if long else none, "helpers": none} if a["tool"] == "claude" else {}
+            a["fixes"] = False
+        reviews = []
+        if status == "done" and route in ("feature", "hard"):  # reviewed by the other company, with a fix turn when it found something
+            found, by = i % 3, "sonnet" if atts[-1]["tool"] == "codex" else "gpt-6.2-sol"
+            reviews = [{"found": found, "fixed": min(found, 1), "rejected": max(0, found - 1), "open": 0, "dropped": 0, "unseen": int(i % 7 == 0),
+                        "model": by, "how": "reviewed", "called": True, "low": False, "extra": {},
+                        "tokens": {"input": 9000 + 500 * found, "cached": 60000, "output": 900 + 300 * found}}]
+            if found:
+                atts.append(dict(atts[-1], fixes=True, tokens={"input": 6000, "cached": 120000, "output": 1500}, extra={}))
         names = {"claude-sonnet-5-6": "sonnet", "claude-haiku-5-5": "haiku"}
         line = (f"balance: {first[0].title()} 5-hour is {rnd.randint(76, 92)}% used, {backup[0].title()} {rnd.randint(10, 40)}%, "
                 f"so starting on {names.get(backup[1], backup[1])} medium ({backup[0]})") if shifted else ""
@@ -67,7 +76,7 @@ def sample(now=None):
                   "checks_failed": "The new test still fails on fractions like 1/3 cup.",
                   "needs_decision": "Should a shared recipe include the cook's private notes?"}[status]
         runs.append({"id": rid, "project": project, "created": created, "task": task, "route": route, "status": status,
-                     "dismissed": False, "low": created < now - 20 * DAY, "attempts": atts, "handoffs": handoffs, "moves_up": moves, "shifted": shifted, "balance_line": line,
+                     "dismissed": False, "gone": False, "low": created < now - 20 * DAY, "attempts": atts, "reviews": reviews, "handoffs": handoffs, "moves_up": moves, "shifted": shifted, "balance_line": line,
                      "tests": tests, "answer": answer, "proof": proof(rid, route, status, task, atts, project, tests, line, answer)})
     runs.sort(key=lambda r: r["created"])
     checks = [{"at": now - d * DAY, "project": PROJECT, "model": "haiku", "effort": "low",

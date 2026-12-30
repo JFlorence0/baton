@@ -16,7 +16,7 @@ from helpers import ROOT, BatonTest
 
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests" / "fakes"))
-from baton import dashboard  # noqa: E402
+from baton import dashboard, reviewed  # noqa: E402
 
 NASTY = 'feature: show <script>alert("task")</script> and <img src=x onerror=alert(1)> on recipes & </script><!--'
 NASTY_ANSWER = 'Done.</script><script>alert("answer")</script><b onclick="alert(2)">bold</b> \u2028 end'
@@ -100,6 +100,19 @@ class Page(DashboardTest):
 
 
 class Data(DashboardTest):
+    def test_gap_explanation_is_saved_but_only_a_backup_start_counts_as_shifted(self):
+        self.scenario(claude=[{"do": "ok", "usage": {"five_hour": [84, 9000], "seven_day": [5, 600000]}}],
+                      codex=[{"do": "ok", "usage": {"five_hour": [8, 9000], "seven_day": [5, 600000]}}])
+        self.baton("run", "feature: add a timer")
+        self.baton("run", "small: fix a typo")
+        self.baton("run", "hard: fix login")
+        self.baton("run", "small: change a label")
+        moved, stayed = self.data(self.dashboard()[2])["runs"][-2:]
+        self.assertEqual((moved["shifted"], stayed["shifted"]), (True, False))
+        for run in (moved, stayed):
+            self.assertIn("Claude is 84% used and Codex is 8% used, more than 20 points apart", run["balance_line"])
+            self.assertIn(run["balance_line"], run["proof"])
+
     def test_runs_carry_what_baton_usage_and_baton_show_report(self):
         self.scenario(claude=["limit_midway", "error", "needs_decision"], codex=["ok"])
         self.baton("run", "feature: add a share button to recipes")   # a handoff
@@ -139,6 +152,9 @@ class Data(DashboardTest):
         self.assertEqual(set(sample), set(real))
         self.assertEqual(set(sample["runs"][0]), set(real["runs"][0]))
         self.assertEqual(set(sample["runs"][0]["attempts"][0]), set(real["runs"][0]["attempts"][0]))
+        review = {"state": "done", "model": "gpt-6.2-sol", "counted": True, "tokens": {"input": 1, "cached": 2, "output": 3}}
+        [figures] = reviewed.figures({"reviews": [review]})
+        self.assertEqual(set(next(r["reviews"][0] for r in sample["runs"] if r["reviews"])), set(figures))
 
 
 class BarColors(DashboardTest):
@@ -325,6 +341,27 @@ class InABrowser(DashboardTest):
         self.assertIn("baton dismiss <run-id>", p.text["attention"])
         self.assertIn("✕ error · dismissed", p.text["runs"])
         self.assertRegex(re.sub(r"\s+", " ", p.text["routing"]), r"✕ 1failures")
+
+    def test_reviews_are_the_same_as_in_baton_usage(self):
+        self.baton("run", "feature: add a share button to recipes")
+        _, p = self.rendered()
+        self.assertFalse([c for _, c in p.rows if len(c) == 12])  # no table when there were none
+        path = self.runs()[-1] / "state.json"
+        s = json.loads(path.read_text())
+        one = {"state": "done", "tool": "codex", "model": "gpt-6.2-sol", "counted": True, "tokens": {"input": 2500, "cached": 30000, "output": 400}}
+        found = [{"file": "secret-name.py", "line": 1, "kind": "bug", "problem": "p", "fails": "f", "is": how} for how in ("fixed", "open")]
+        s["reviews"] = [dict(one, state="cut off"), dict(one, findings=found, unseen=[{"path": "a.bin", "why": "a binary file"}]),
+                        dict(one, tool="claude", model="sonnet"), dict(one, state="skipped", skip="time", tokens={"input": 9, "cached": 0, "output": 0})]
+        s["attempts"].append(dict(s["attempts"][0], n=2, fixes=True))
+        path.write_text(json.dumps(s))
+        dom, p = self.rendered()
+        usage = self.baton("usage")[1]
+        want = [line.split() for line in usage.split("review by", 1)[1].splitlines()[1:3]]
+        self.assertEqual([c for _, c in p.rows if len(c) == 12], want)
+        self.assertEqual(want[0], ["gpt-6.2-sol", "1", "0", "2", "1", "0", "1", "1", "1", "5k", "60k", "800"])
+        tokens = next(line.split("+ reviews")[1].split() for line in usage.splitlines() if "+ reviews" in line)
+        self.assertEqual(next(c[1:] for _, c in p.rows if c[0] == "+ reviews"), tokens)
+        self.assertIn("didn't see every changed file, 1 file in all. Cut off before the end: 1 review. Fix turns after a review: 1 ·", dom)
 
     def test_no_box_when_nothing_needs_you(self):
         self.baton("run", "feature: add a share button to recipes")

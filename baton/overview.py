@@ -17,7 +17,7 @@ def status_of(run):
 def unfinished(project):
     """Runs in this project that `baton continue` can pick up, newest first."""
     return [r for r in reversed(runs.all_runs())
-            if r.state["project"] == str(project) and status_of(r) not in ("done", "running")]
+            if r.state["project"] == str(project) and status_of(r) not in ("done", "running") and not runs.gone(r.state)]
 
 
 def find(run_id, project=None):
@@ -40,7 +40,7 @@ def ago(seconds):
 
 
 def status(project, everywhere=False):
-    chosen = [r for r in runs.all_runs() if everywhere or r.state["project"] == str(project)][-8:]
+    chosen = [r for r in runs.all_runs() if (everywhere or r.state["project"] == str(project)) and not runs.gone(r.state)][-8:]
     if not chosen:
         return "baton: no runs yet" + ("" if everywhere else " in this project") + "."
     lines = []
@@ -85,7 +85,7 @@ def stats(project, everywhere=False, away_minutes=60):
     lines.append(f"{'tool':12}{'tries':>5}{'limits':>14}{'input':>8}{'cached':>10}{'output':>10}")
     for name, t in sorted(by_tool.items()):
         lines.append(f"{name:12}{t['attempts']:>5}{t['limits']:>14}{short(t['input']):>8}{short(t['cached']):>10}{short(t['output']):>10}")
-    return "\n".join(lines + counting.lines(chosen, project, everywhere, short) + finding.compare(chosen) + chats)
+    return "\n".join(lines + counting.review_lines(chosen, short) + counting.lines(chosen, project, everywhere, short) + finding.compare(chosen) + chats)
 
 
 def short(n):

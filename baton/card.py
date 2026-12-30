@@ -7,7 +7,7 @@ import json
 import os
 import re
 
-from . import engine, testruns
+from . import engine, reviewed, testruns
 from .workers import answer_text
 
 FILES = 500  # listed on a card; the totals count them all
@@ -28,7 +28,8 @@ def of(run, status, cfg):
             "files": known["files"][:FILES], "totals": known["totals"], "changes": known["changes"],
             "tests": {k: tests[k] for k in ("state", "count", "names", "old", "commands", "claimed")} | {"not_run": len(run.not_run())},
             "for_you": for_you(run), "decided": decided(run), "reason": reason(s, status) if state == "stopped" else "",
-            "question": question(s) if status == "needs_decision" else ""}
+            "question": question(s) if status == "needs_decision" else "",
+            "review": reviewed.shown(reviewed.latest(s), status == "running")}
 
 
 def bare(text):
@@ -143,5 +144,6 @@ def full(run):
     atts = run.state["attempts"]
     return {"id": run.id, "log": str(run.dir), "blocked": list(dict.fromkeys(b for a in atts for b in a["blocked"])),
             "answers": [{"by": f"{a['model']} {a['effort']}", "text": answer_text(a["messages"][-1])} for a in atts if a["messages"]],
-            "failing_before": list(dict.fromkeys(x for a in atts for x in a.get("already_failing", [])))}
+            "failing_before": list(dict.fromkeys(x for a in atts for x in a.get("already_failing", []))),
+            "review": reviewed.lists(run.state)}
 

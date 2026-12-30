@@ -3,8 +3,15 @@ model names are checked, and everything baton saves is private to you."""
 import json
 import os
 import stat
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
 
-from helpers import BatonTest
+from helpers import ROOT, BatonTest
+
+sys.path.insert(0, str(ROOT))
+from baton import config, tools  # noqa: E402
 
 # Shell syntax that would run, or break the quoting, if the text went through a shell.
 TRICKY = ("add $(touch PWNED_SUBST) and `touch PWNED_TICKS` to recipes,\n"
@@ -145,6 +152,25 @@ class ModelNames(BatonTest):
             code, out = self.route_first(text)
             self.assertEqual(code, 0, out)
             self.assertIn(f"({tool})", out.splitlines()[0])
+
+
+class ClosedToWorkers(unittest.TestCase):
+    """That Claude obeys these rules has to be tried with the real one. Here: that they're passed, whatever a config says."""
+    def denied(self, cfg, **kind):
+        with mock.patch.dict(os.environ, BATON_HOME="/nowhere/me/.baton", BATON_CLAUDE="/bin/echo"):
+            cmd = tools.worker_command(config.plan("sonnet medium", cfg), "/nowhere/recipes", "/nowhere/me/.baton/runs/abc", cfg, **kind)
+        rules = cmd[cmd.index("--disallowedTools") + 1:]
+        return rules[:next((n for n, r in enumerate(rules) if r.startswith("--")), len(rules))]
+
+    def test_every_claude_worker_is_denied_your_commands_terminals_and_sign_in_key(self):
+        cfg = config.load("/nowhere")
+        home = os.path.realpath("/nowhere/me/.baton")
+        wanted = {f"{tool}(/{home}/{what})" for tool in ("Read", "Edit") for what in ("commands.json", "terminals/**", "app/**")}
+        self.assertTrue(all(w.split("(")[1].startswith("//") for w in wanted))
+        for kind in ({}, {"plan_only": True}, {"session": "abc"}):
+            self.assertLessEqual(wanted, set(self.denied(cfg, **kind)), kind)
+            self.assertFalse([r for r in self.denied(cfg, **kind) if "/runs" in r], kind)  # a run's own folder stays open
+        self.assertLessEqual(wanted, set(self.denied(dict(cfg, claude_denied_tools=[]))))
 
 
 class PrivateHome(BatonTest):

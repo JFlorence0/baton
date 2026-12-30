@@ -170,6 +170,7 @@ button, .row td { transition: background-color .15s, color .15s; }
         <button type="button" data-metric="runs">Runs</button><button type="button" data-metric="tokens">Tokens</button><button type="button" data-metric="cached">Re-read context</button>
       </div></div>
     <div class="card" id="work"></div>
+    <div class="card" id="reviews" style="margin-top: 14px" hidden></div>
     <div class="card" id="everything" style="margin-top: 14px"></div>
   </section>
 
@@ -401,7 +402,7 @@ button, .row td { transition: background-color .15s, color .15s; }
   // What the workers' own numbers leave out, on lines of its own, and everything together
   function renderAll(list) {
     var box = clear(document.getElementById("everything")), from = since(), low = 0;
-    var kinds = [["workers", "workers, as listed above"], ["compaction", "+ compaction (Claude)"], ["helpers", "+ helper agents (Claude)"], ["sorter", "+ sorter calls"], ["chat", "+ chat replies"], ["checks", "+ usage checks"]];
+    var kinds = [["workers", "workers, as listed above"], ["compaction", "+ compaction (Claude)"], ["helpers", "+ helper agents (Claude)"], ["reviews", "+ reviews"], ["sorter", "+ sorter calls"], ["chat", "+ chat replies"], ["checks", "+ usage checks"]];
     var rows = {}, all = { input: 0, cached: 0, output: 0 };
     kinds.forEach(function (k) { rows[k[0]] = { n: 0, input: 0, cached: 0, output: 0 }; });
     function add(kind, t) {
@@ -409,7 +410,8 @@ button, .row td { transition: background-color .15s, color .15s; }
       ["input", "cached", "output"].forEach(function (k) { rows[kind][k] += (t && t[k]) || 0; all[k] += (t && t[k]) || 0; });
     }
     function extra(x) { Object.keys(x || {}).forEach(function (k) { if (x[k].input + x[k].cached + x[k].output) add(k, x[k]); }); }
-    list.forEach(function (r) { low += r.low ? 1 : 0; r.attempts.forEach(function (a) { add("workers", a.tokens); extra(a.extra); }); });
+    list.forEach(function (r) { low += r.low ? 1 : 0; r.attempts.forEach(function (a) { add("workers", a.tokens); extra(a.extra); });
+      (r.reviews || []).forEach(function (v) { if (v.called) add("reviews", v.tokens); extra(v.extra); }); });
     (D.calls || []).concat(D.checks.map(function (c) { return { kind: "checks", at: c.at, project: c.project, tokens: c.tokens }; })).forEach(function (c) {
       if (c.at >= from && (state.all || c.project === D.project)) { add(c.kind, c.tokens); extra(c.extra); }
     });
@@ -422,6 +424,39 @@ button, .row td { transition: background-color .15s, color .15s; }
     body.appendChild(row("= together", all, ""));
     box.appendChild(h("div", { class: "wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ["all tokens", "times", "input", "cached (re-read)", "output"].map(function (c, i) { return h("th", { class: i ? "num" : "", text: c }); }))), body)));
     if (low) box.appendChild(h("div", { class: "note", text: "Undercounted: " + low + " of " + plural(list.length, "run") + ", so the real total is higher. They're from before baton counted all this, or were cut off before their tool gave its totals." }));
+  }
+  // The reviews of finished jobs by the model asked for them, as in `baton stats`; nothing at all when there were none
+  function renderReviews(list) {
+    var box = clear(document.getElementById("reviews")), rows = {}, cut = 0, files = 0, fixes = { n: 0, input: 0, cached: 0, output: 0 };
+    var counts = ["reviews", "nothing", "found", "fixed", "rejected", "open", "skipped", "partly"], tokens = ["input", "cached", "output"];
+    list.forEach(function (r) {
+      (r.reviews || []).forEach(function (v) {
+        var row = rows[v.model];
+        if (!row) { row = rows[v.model] = {}; counts.concat(tokens).forEach(function (k) { row[k] = 0; }); }
+        if (v.how === "reviewed") { row.reviews++; if (!v.found) row.nothing++; }
+        if (v.how === "skipped") row.skipped++;
+        if (v.how === "cut off") cut++;
+        if (v.unseen) row.partly++;
+        files += v.unseen;
+        ["found", "fixed", "rejected", "open"].forEach(function (k) { row[k] += v[k]; });
+        tokens.forEach(function (k) { row[k] += v.tokens[k]; });
+      });
+      r.attempts.forEach(function (a) { if (a.fixes) { fixes.n++; tokens.forEach(function (k) { fixes[k] += a.tokens[k]; }); } });
+    });
+    var models = Object.keys(rows).sort();
+    box.hidden = !models.length;
+    if (box.hidden) return;
+    var body = h("tbody", {}, models.map(function (m) {
+      return h("tr", {}, h("td", { text: m }), counts.map(function (k) { return h("td", { class: "num", text: rows[m][k] }); }),
+        tokens.map(function (k) { return h("td", { class: "num", text: short(rows[m][k]) }); }));
+    }));
+    var heads = ["review by", "reviews", "nothing found", "found", "fixed", "rejected", "open", "skipped", "partly seen", "input", "cached (re-read)", "output"];
+    box.appendChild(h("div", { class: "wrap" }, h("table", {}, h("thead", {}, h("tr", {}, heads.map(function (c, i) { return h("th", { class: i ? "num" : "", text: c }); }))), body)));
+    var notes = [];
+    if (files) notes.push("Partly seen: the reviewer didn't see every changed file, " + plural(files, "file") + " in all.");
+    if (cut) notes.push("Cut off before the end: " + plural(cut, "review") + ".");
+    if (fixes.n) notes.push("Fix turns after a review: " + fixes.n + " · input " + short(fixes.input) + " · cached " + short(fixes.cached) + " · output " + short(fixes.output) + " (already in the workers' own numbers).");
+    if (notes.length) box.appendChild(h("div", { class: "note", text: notes.join(" ") }));
   }
   function axis(v, whole) {
     // A step of 1, 2 or 5 times a power of ten, with at most 5 steps; whole numbers for run counts.
@@ -580,7 +615,7 @@ button, .row td { transition: background-color .15s, color .15s; }
   // 0. Anything waiting for you or failed, above everything else; no box at all when there's none.
   function renderAttention(list) {
     var box = clear(document.getElementById("attention"));
-    var need = list.filter(function (r) { return !r.dismissed && (r.status === "needs_decision" || FAILED[r.status]); }).reverse();
+    var need = list.filter(function (r) { return !r.gone && !r.dismissed &&(r.status === "needs_decision" || FAILED[r.status]); }).reverse();
     box.hidden = !need.length;
     if (!need.length) return;
     var waiting = need.filter(function (r) { return r.status === "needs_decision"; }).length;
@@ -627,6 +662,7 @@ button, .row td { transition: background-color .15s, color .15s; }
     renderAttention(list);
     renderPlans();
     renderWork(list);
+    renderReviews(list);
     renderAll(list);
     renderRouting(list);
     renderRuns(list);

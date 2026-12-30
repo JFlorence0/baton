@@ -828,7 +828,7 @@ review of finished work alone.
 
 ## Ollama
 
-Ollama is opt-in for worker routes and page chat. This checkout's default routes use Claude and Codex.
+Ollama is opt-in for worker routes and page chat. The shipped defaults use Claude and Codex.
 A project's `routes` object replaces the entire example route table. Copy all the routes you want to
 keep into `.baton.json` before overriding a slot in an inherited route.
 
@@ -840,12 +840,25 @@ Restore the previous pair on rollback, or remove the key if the project previous
 Change the tag after `ollama:` to select another installed model. Use `default` for the model's own
 reasoning settings.
 
+For short standalone questions such as “what is dykstra's algorithm”, this repository sets
+`"simple_chat": "ollama:qwen3.8:27b default"` in `.baton.json`. Only the question goes to the local
+model, without project tools or the ability to start jobs. Project work and follow-ups use the usual
+chat pair. **If the local attempt fails, the question goes to that pair**, which may use hosted models.
+Remove `simple_chat` or set it to `null` to use the pair for every turn.
+
+The app’s **Qwen** bar shows the share of this project’s measured chat turns and worker jobs
+handled by `ollama:qwen3.8:27b`. Each local reply, completed job or handoff to another model counts
+once, even after retries. With 8 replies, 2 finished jobs and 2 handoffs, that’s 10 of 12, or 83% local.
+The bar uses visible history and skips unresolved work without a handoff, planning, sorting and
+independent reviews. Earlier Qwen replies and saved worker attempts count. Chat handoffs and
+jobs that skip an unavailable Qwen before the first attempt are tracked from this update.
+
 Run Ollama on `127.0.0.1:11434` with the exact local tag installed and native tool calling available.
 Baton's bundled Python runner checks `POST /api/show` and streams newline-delimited JSON from
 `POST /api/chat`. It needs no API key, environment setting or separate client CLI. Ollama handles
 text only. Page chat and planning use read-only tools. Workers can make confined edits, and commands
 require an approved argument form and a verified macOS sandbox. Local connection, model and
-protocol errors stop without an automatic cloud retry.
+protocol errors in worker and regular chat slots stop without an automatic cloud retry.
 
 Mixed configurations can still use cloud models for sorting, refusal judgments even with `--route`,
 balancing checks, picture fallback, escalation, review and jobs launched from chat. Review selects
@@ -966,6 +979,7 @@ where the settings you name replace only those ones.
 | `codex_cant_run` | Tests Codex's sandbox can't run, such as ones that need a local database. Codex workers skip them, run what they can, and baton lists the skipped ones for you to run. |
 | `expected_claude_models` | What `opus`/`sonnet`/`haiku` should resolve to. Baton warns when the installed Claude Code maps them differently, which usually means it needs updating. |
 | `chat` | The `first` and `backup` plans for `baton app`. Choose Claude, Codex or Ollama. |
+| `simple_chat` | Optional Ollama plan for standalone knowledge questions. Defaults to `null`. Falls back to `chat` on failure. |
 | `chat_size` | When the app suggests a new chat, in tokens: `tip_from` (50000), `warn_over` (120000), `firm_over` (200000: firmer words), and `away_minutes` (60). |
 | `sorter`, `test_command_pattern` | The sorting plans, and how baton spots test commands in a worker's events. |
 

@@ -127,6 +127,25 @@ class Chats:
         with self.lock:
             return {m["job"]: chat for chat in self.all.values() for m in chat["messages"] if m["kind"] == "job"}
 
+    def chat_activity(self, project, model):
+        """New turns carry their own outcome. Older chats only prove attributed replies."""
+        replies = rerouted = 0
+        with self.lock:
+            for chat in self.all.values():
+                if chat["project"] != project:
+                    continue
+                tracked = False
+                for m in chat["messages"]:
+                    if m["kind"] == "nudge" or (m["kind"] == "you" and not m.get("direct")):
+                        record = m.get("local_chat", {})
+                        tracked = record.get("model") == model
+                        if tracked:
+                            replies += record.get("outcome") == "local"
+                            rerouted += record.get("outcome") == "rerouted"
+                    elif not tracked and m["kind"] == "chat" and m.get("model") == model:
+                        replies += 1
+        return {"chat_replies": replies, "chat_rerouted": rerouted}
+
     def listed(self, project, briefs):
         """This project's chats for the list, newest first, each with its jobs, newest first."""
         with self.lock:
@@ -155,11 +174,12 @@ class Chats:
             except config.ConfigError:
                 models = {"first": "none", "backup": "none"}
             away = first_is_away(chat, models)
-            hidden = ("flags", "by", "tell")
+            hidden = ("flags", "by", "tell", "local_chat")
             size = self.size(chat)
-            reading = self.talking.get(chat_id, {}).get("reading", [])
-            return {"id": chat["id"], "title": chat["title"], "busy": chat["busy"], "looked": len(reading), "reading": reading[-READING_SHOWN:], "model": models["backup" if away else "first"],
-                    "model_why": f"{models['first']} hit its limit" if away else "", "parts": checklist.shown(chat, self.watch), "size": size, "onward": self.onward.shown(chat), "leaving": deleting.leaving(chat), "undo": deleting.brief_undo(chat),
+            talk = self.talking.get(chat_id, {})
+            reading, simple = talk.get("reading", []), talk.get("simple")
+            return {"id": chat["id"], "title": chat["title"], "busy": chat["busy"], "looked": len(reading), "reading": reading[-READING_SHOWN:], "model": simple or models["backup" if away else "first"],
+                    "model_why": f"{models['first']} hit its limit" if away and not simple else "", "parts": checklist.shown(chat, self.watch), "size": size, "onward": self.onward.shown(chat), "leaving": deleting.leaving(chat), "undo": deleting.brief_undo(chat),
                     "messages": [{k: v for k, v in m.items() if k not in hidden} for m in chat["messages"]]}
 
     # Its size, and a new chat in time
@@ -275,7 +295,8 @@ class Chats:
         """Have the chat model answer the latest message. about is what's noted with the answer's numbers."""
         chat["busy"] = time.time()
         self.save(chat)
-        self.talking[chat["id"]] = {"proc": None, "stopped": False, "reading": [], "about": about or {"minutes": None, "showing": False}}
+        self.talking[chat["id"]] = {"proc": None, "stopped": False, "reading": [], "turn": onward.asked(chat),
+                                    "about": about or {"minutes": None, "showing": False}}
         threading.Thread(target=self.reply, args=(chat,), daemon=True).start()
 
     def plan_left(self, chat):
@@ -368,9 +389,37 @@ class Chats:
                 self.heard(chat, ended)
 
     def answer(self, chat):
-        """Ask the first choice, or the backup while the first is out. A limit moves on to the other one, once.
+        """Try an opted-in standalone question locally before asking the regular pair.
         Returns what you should hear: 'reply', 'not_started' or 'no_reply', or None when a job is on its way or you stopped it."""
         cfg = self.watch.config(chat["project"])
+        with self.lock:
+            question = cfg.get("simple_chat") and simple_question(chat)
+        if question:
+            plan = config.plan(cfg["simple_chat"], cfg)
+            name = f"ollama:{plan['model']} {plan['effort']}"
+            try:
+                got = self.try_model(chat, "simple", plan, name, cfg)
+            except (OSError, tools.ToolMissing, ollama.Error):
+                got = {"how": "error"}
+            with self.lock:
+                talk = self.talking[chat["id"]]
+                talk.pop("simple", None)
+                if talk["stopped"] or got["how"] == "stopped":
+                    self.add(chat, "note", text="You stopped the answer.")
+                    return None
+                if got["how"] == "said":
+                    if chat.get("deleted"):
+                        return None
+                    # Plain answers never enter the job, checklist or plan parsers.
+                    if onward.on(chat):
+                        chat["took"] = question["id"]
+                    self.local_reply(chat, name)
+                    self.add(chat, "chat", text=got["text"], model=name, by=None)
+                    return "reply"
+        return self.answer_pair(chat, cfg)
+
+    def answer_pair(self, chat, cfg):
+        """Ask the first choice, or the backup while the first is out. A limit moves on to the other one, once."""
         key, out, waits = "backup" if first_is_away(chat, cfg["chat"]) else "first", {}, {}
         while True:
             plan = config.plan(cfg["chat"][key], cfg)
@@ -378,8 +427,7 @@ class Chats:
             name, other = f"{plan['model']} {plan['effort']}", "backup" if key == "first" else "first"
             if local:
                 name = "ollama:" + name
-            missing = tools.missing(plan["tool"])
-            got = {"how": "limit", "why": f"can't run here ({missing})"} if missing else self.ask(chat, key, plan, name, cfg)
+            got = self.try_model(chat, key, plan, name, cfg)
             if got["how"] == "said":
                 with self.lock:
                     if local and self.talking[chat["id"]]["stopped"]:
@@ -387,6 +435,7 @@ class Chats:
                     else:
                         if got["older"]:
                             self.add(chat, "note", text=f"{name} was given this chat's latest {pictures.MOST} pictures. Older ones left out: {', '.join(got['older'])}.")
+                        self.local_reply(chat, name)
                         return self.said(chat, got["text"], name, got["session"])
             if got["how"] == "stopped":
                 self.add(chat, "note", text="You stopped the answer.")
@@ -415,6 +464,22 @@ class Chats:
             self.add(chat, "note", text=f"{out[key]}, so {cfg['chat'][other]} carries on from here.")
             key = other
 
+    def try_model(self, chat, key, plan, name, cfg):
+        # Selection comes before availability checks. A skipped slot alone isn't a handoff.
+        if name == watch.QWEN_CHAT:
+            with self.lock:
+                turn = self.talking[chat["id"]]["turn"]
+                turn.setdefault("local_chat", {"model": name})
+        missing = tools.missing(plan["tool"])
+        if missing:
+            return {"how": "limit", "why": f"can't run here ({missing})"}
+        return self.ask(chat, key, plan, name, cfg)
+
+    def local_reply(self, chat, name):
+        """Called under the lock with an accepted answer, including a retry of the same turn."""
+        if name == watch.QWEN_CHAT and not chat.get("deleted"):
+            self.talking[chat["id"]]["turn"]["local_chat"].setdefault("outcome", "local")
+
     def ask(self, chat, key, plan, name, cfg):
         tool = plan["tool"]
         local = tool == "ollama"
@@ -424,19 +489,28 @@ class Chats:
             known = chat["sessions"].get(key) or {}
             known = known if known.get("plan") == name and known.get("on", False) == onward.on(chat) else {}  # a setting changed, so it's a new conversation for this model
             session, last = known.get("id"), chat["messages"][-1]["n"]
-            given, older = pictures_due(chat, known.get("seen", 0))
-            if given and not tools.sees(plan):
-                return {"how": "blind", "why": "can't see pictures"}
-            gone = [path.name for path in self.files(chat, given) if not path.is_file()]
-            given = [name for name in given if name not in gone]
-            files = self.files(chat, given)
-            stands = "\n".join(x for x in (checklist.told(chat, self.watch), self.onward.told(chat, not session)) if x)
-            try:
-                prompt = message_for(chat, session, known.get("seen", 0), about_pictures(given, older, gone), stands, require_history=local)
-            except ollama.Error as e:
-                return {"how": "error", "why": ollama.failure(plan["model"], e)}
+            if key == "simple":
+                project, files, older = None, [], []
+                prompt = onward.asked(chat)["text"]
+                instructions = "Answer the standalone question directly and concisely."
+            else:
+                project = chat["project"]
+                instructions = prompts.chat(project, cfg["savings"]["plan_big_chat_work"], onward.on(chat))
+                given, older = pictures_due(chat, known.get("seen", 0))
+                if given and not tools.sees(plan):
+                    return {"how": "blind", "why": "can't see pictures"}
+                gone = [path.name for path in self.files(chat, given) if not path.is_file()]
+                given = [name for name in given if name not in gone]
+                files = self.files(chat, given)
+                stands = "\n".join(x for x in (checklist.told(chat, self.watch), self.onward.told(chat, not session)) if x)
+                try:
+                    prompt = message_for(chat, session, known.get("seen", 0), about_pictures(given, older, gone), stands, require_history=local)
+                except ollama.Error as e:
+                    return {"how": "error", "why": ollama.failure(plan["model"], e)}
             sent = tools.stdin_for(plan, prompt, files)
             talk = self.talking[chat["id"]]
+            if key == "simple":
+                talk["simple"] = name
             talk["reading"] = []  # the backup starts looking for itself
         att = {"tokens": {"input": 0, "output": 0, "cached": 0}, "files": [], "tests": [], "messages": [], "errors": [], "blocked": [],
                "actions": [], "model": plan["model"]}
@@ -451,11 +525,17 @@ class Chats:
                 if talk["stopped"]:
                     return {"how": "stopped"}
                 proc = talk["proc"] = subprocess.Popen(
-                    tools.chat_command(plan, chat["project"], prompts.chat(chat["project"], cfg["savings"]["plan_big_chat_work"], onward.on(chat)), session, files), cwd=desk, env=tools.clean_env(tool),
+                    tools.chat_command(plan, project, instructions, session, files), cwd=desk, env=tools.clean_env(tool),
                     umask=tools.USER_UMASK, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True, errors="replace", start_new_session=True)
             timer = threading.Timer(REPLY_SECONDS, lambda: (late.set(), end(proc)))
             timer.start()
             try:
+                with self.lock:
+                    record = talk["turn"].get("local_chat")
+                    if record and record["model"] != name and "outcome" not in record:
+                        # The other model has started. Its success, failure or retries don't change this.
+                        record["outcome"] = "rerouted"
+                        self.save(chat)
                 try:
                     proc.stdin.write(sent)
                     proc.stdin.close()
@@ -860,6 +940,46 @@ def overlap(a, b):
     """Whether two jobs may change the same files. Not knowing counts as yes."""
     a, b = [parts(p) for p in a] or [()], [parts(p) for p in b] or [()]
     return any(x[:min(len(x), len(y))] == y[:min(len(x), len(y))] for x in a for y in b)
+
+
+# A short definition or explanation, with no paths, code, or second instruction.
+QUESTION = re.compile(r"(?:what (?:is|are|was|were)|what's|who (?:is|was)|why (?:is|are)|define|explain|how (?:does|do)) "
+                      r"[a-z][a-z0-9'-]*(?: [a-z0-9][a-z0-9'-]*){0,11}[?.]?")
+PROJECT_OR_ACTION = set("""
+    i me my we us our you your it its they their them this that these those here there above earlier previous last next
+    baton project repo repository codebase code app page chat files file folder directory readme git branch commit diff
+    config settings implementation function class module endpoint server database logs error errors bug failing broken
+    routing route routes router model models backup usage limit limits command commands ui button menu screen feature
+    current new changed changes wrong missing left pending done failed output
+    job jobs task tasks worker workers plan plans part parts step steps status progress result results checklist report
+    pictures picture images image screenshot attachment attached photo diagram shown pictured
+    and then please can could should would add build change check create debug delete edit find fix generate implement
+    install make modify open read remove rename run running show start test tests update use write
+""".split())
+
+
+def simple_question(chat):
+    """Only a standalone user turn can skip the project-aware chat."""
+    messages = chat["messages"]
+    m = messages[-1]
+    if m["kind"] != "you" or m["direct"] or m.get("pictures") or m.get("carried"):
+        return None
+    if chat.get("plan") or chat.get("parts") or onward.active(chat) or chat.get("nudges"):
+        return None
+    if len(messages) > 1 and messages[-2]["kind"] != "chat":
+        return None  # replies to jobs, plans, decisions and reports stay with the chat
+    text = m["text"].strip()
+    if len(text) > 120 or re.search("[a-z][A-Z]", text):
+        return None
+    text = text.lower().replace("’", "'")
+    if not QUESTION.fullmatch(text):
+        return None
+    project = os.path.basename(chat["project"]).lower()
+    if PROJECT_OR_ACTION.intersection(re.findall("[a-z0-9]+", text)):
+        return None
+    if project and re.search(rf"\b{re.escape(project)}\b", text):
+        return None
+    return m
 
 
 # What a session is told

@@ -100,7 +100,7 @@ class Terminal:
                 dot, note = "live" if dot != "asks" else dot, "Stopping what it left running." if stopping else "Something it started is still running."
         if going and not stopping and s.get("stuck"):
             note = f"It couldn't be stopped completely. Still running: process {', '.join(map(str, s['stuck']))}."
-        return {"id": self.id, "name": self.name, "line": line, "dot": dot, "began": self.began, "ended": None if self.watched else s.get("ended"),
+        return {"id": self.id, "name": self.name, "folder": self.about.get("folder"), "line": line, "dot": dot, "began": self.began, "ended": None if self.watched else s.get("ended"),
                 "can": ["again", "close"] if not going else ["stop"] if s and not stopping else [],
                 "tail": self.tail() if failed else "", "note": note}
 

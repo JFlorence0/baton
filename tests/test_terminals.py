@@ -17,7 +17,7 @@ from helpers import ROOT
 from terminal_helpers import TerminalTest
 
 sys.path.insert(0, str(ROOT))
-from baton import commands, jobs, keeper, terminals  # noqa: E402
+from baton import app, commands, jobs, keeper, terminals  # noqa: E402
 
 # Ignores being asked nicely, and says so once it does.
 STUBBORN = "import signal, time\nfor s in (signal.SIGINT, signal.SIGTERM): signal.signal(s, signal.SIG_IGN)\nprint('ready', flush=True)\ntime.sleep(300)"
@@ -294,11 +294,44 @@ time.sleep(30)'""")
 
 
 class Alone(unittest.TestCase):
-    """The parts by themselves, without an app."""
+    """The parts by themselves, without an app server."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="baton-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_cards_use_the_saved_folder_and_the_most_specific_known_project(self):
+        parent = self.tmp / "bakery"
+        nested = parent / "recipes"
+        (nested / "dough").mkdir(parents=True)
+        other = self.tmp / "bakery-extra"
+        other.mkdir()
+        alias = self.tmp / "current"
+        alias.symlink_to(nested)
+        server = app.App.__new__(app.App)
+        server.settings = {"added": [str(parent)], "project": str(parent)}
+        server.watch = mock.Mock()
+        server.watch.runs.return_value = [mock.Mock(state={"project": str(nested)})]
+        state = keeper.beginning(ended=2, code=0)
+        with mock.patch.dict(os.environ, BATON_HOME=str(self.tmp), HOME=str(self.tmp)):
+            for i, (name, metadata) in enumerate((
+                ("Docker", {"folder": "~/current/dough/"}),
+                ("Fallback", {"folder": str(other)}),
+                ("Legacy", {}),
+            )):
+                session = self.tmp / "terminals" / f"20261230-133252-{i:04x}"
+                session.mkdir(parents=True)
+                (session / "about.json").write_text(json.dumps(dict(metadata, name=name, command="true", began=1)))
+                status = dict(state, helper={"pid": 42, "started": "helper"},
+                              docker={"on": True, "ready": True, "line": "Containers running", "failed": False, "detached": True}) if name == "Docker" else state
+                (session / "state.json").write_text(json.dumps(status))
+            with mock.patch.object(jobs, "processes", return_value={42: {"started": "helper", "parent": 1}}):
+                cards = {c["name"]: c for c in server.terminals({})["terminals"]}
+        self.assertEqual(cards["Docker"]["project"], {"name": nested.name, "path": str(nested)})
+        self.assertEqual((cards["Docker"]["line"], cards["Docker"]["can"]), ("Containers running", ["stop"]))
+        self.assertEqual(cards["Fallback"]["project"], {"name": other.name, "path": str(other)})
+        self.assertNotIn("project", cards["Legacy"])
+        self.assertEqual(cards["Legacy"]["can"], ["again", "close"])
 
     def program(self, code):
         p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True, start_new_session=True)

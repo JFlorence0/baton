@@ -1,5 +1,6 @@
 {
   "_about": "Baton's own settings for this repo. Everything not set here comes from baton.example.json.",
+  "simple_chat": "ollama:qwen3.8:27b default",
   "routes": {
     "hard":    {"use_for": "sync, auth, payments, hard bugs, large features across several parts of the system", "first": "opus high",     "backup": "gpt-6.3-astra high", "cost": 5, "balance": "no"},
     "feature": {"use_for": "a normal new feature or a change to how something works; performance problems; bugs whose cause is unknown",                         "first": "sonnet medium", "backup": "gpt-6.2-sol medium", "cost": 3, "escalate": "opus medium", "balance": "yes"},

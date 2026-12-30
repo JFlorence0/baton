@@ -1,4 +1,4 @@
-"""The app's local completion meter, from saved jobs without starting a server or a worker."""
+"""The app's Qwen usage, from saved jobs and chats without starting a server or a worker."""
 import json
 import os
 import shutil
@@ -7,17 +7,21 @@ import time
 import unittest
 from unittest import mock
 
+from app_helpers import wait_for
 from browser import Browser
-from helpers import ROOT, BatonTest
+from helpers import FAKES, ROOT, BatonTest
 from sidebar_helpers import Made
 from test_dashboard import CHROME
+from test_ollama_chat import ChatPage
+from test_ollama_protocol import end, frame, stream
 
 sys.path.insert(0, str(ROOT))
-from baton import app, dashboard, watch
+from baton import app, config, dashboard, engine, watch
 
 QWEN = ("ollama", "qwen3.8:27b")
 OTHER = ("ollama", "qwen3.8:8b")
 CLOUD = ("codex", "gpt-6-luna")
+LOCAL = f"ollama:{QWEN[1]} default"
 
 
 class QwenJobs(Made, BatonTest):
@@ -25,7 +29,7 @@ class QwenJobs(Made, BatonTest):
         super().setUp()
         self.addCleanup(shutil.rmtree, self.tmp)
         self.project = self.project.resolve()
-        env = mock.patch.dict(os.environ, self.env())
+        env = mock.patch.dict(os.environ, self.env(), clear=True)
         env.start()
         self.addCleanup(env.stop)
         self.page = app.App(self.project)
@@ -36,14 +40,48 @@ class QwenJobs(Made, BatonTest):
                          started="2026-01-01T12:00:00", plan="first", files=[], tests=[]) for tool, model in workers]
         self.make_run(name, "Private task", status, attempts=attempts, **fields)
 
-    def counts(self, finished, assigned):
+    def counts(self, finished, rerouted, chat_replies=0, chat_rerouted=0):
         plans = self.page.state({})["plans"]
         self.assertEqual([p["tool"] for p in plans], ["claude", "codex", "qwen"])
-        self.assertEqual(plans[-1], dict(tool="qwen", name="Qwen", finished=finished, assigned=assigned))
+        local = finished + chat_replies
+        self.assertEqual(plans[-1], dict(tool="qwen", name="Qwen", jobs_finished=finished, jobs_rerouted=rerouted,
+                                        chat_replies=chat_replies, chat_rerouted=chat_rerouted,
+                                        local=local, total=local + rerouted + chat_rerouted))
+
+    def saved_chat(self, project):
+        with mock.patch.object(self.page.chats, "start_reply"):
+            chat_id = self.page.chats.send(str(project), None, "Question", direct=False, keep=False)
+        return self.page.chats.all[chat_id]
+
+    def reply(self, chat, model=LOCAL):
+        self.page.chats.add(chat, "chat", model=model, text="Private chat reply")
+
+    def mixed_activity(self):
+        chat = self.saved_chat(self.project)
+        self.reply(chat)
+        for _ in range(6):
+            self.page.chats.add(chat, "you", direct=False, text="Ask again")
+            self.reply(chat)
+        self.page.chats.add(chat, "you", direct=False, text="Try again", local_chat=dict(model=LOCAL, outcome="rerouted"))
+        self.reply(chat, "sonnet medium")
+        self.job("one", QWEN)
+        self.job("two", QWEN, QWEN)
+        self.job("failure", QWEN, status="error")
+        self.job("handoff", QWEN, CLOUD)
+
+    def test_mixed_activity_includes_only_measured_outcomes(self):
+        self.reply(self.saved_chat(self.project))
+        self.counts(0, 0, 1)
+        self.mixed_activity()
+        self.counts(2, 1, 8, 1)
+        other = self.tmp / "other"
+        other.mkdir()
+        self.page.select_project(str(other))
+        self.counts(0, 0)
 
     def test_no_assignments_and_grok_stays_on_the_dashboard(self):
         self.job("waiting", status="needs_decision")
-        self.job("cloud-first", CLOUD, QWEN)
+        self.job("cloud-only", CLOUD, CLOUD)
         self.job("another-tag", OTHER)
         self.job("another-tool", ("codex", QWEN[1]))
         self.job("grok", ("grok", "grok-4.7"))
@@ -55,17 +93,42 @@ class QwenJobs(Made, BatonTest):
         self.counts(0, 0)
         self.job("one", QWEN, reviews=[dict(tool="claude", model="sonnet", state="done")])
         self.job("retry", QWEN, QWEN, QWEN)
-        self.counts(2, 2)  # new jobs show up even while the plan reports are cached
+        self.counts(2, 0)  # new jobs show up even while the plan reports are cached
+        self.job("finished-by-backup", CLOUD, QWEN)
+        self.counts(3, 0)
         visible = self.page.chats.runs()
-        self.assertEqual(watch.qwen_jobs(str(self.project), visible * 2)["assigned"], 2)
+        self.assertEqual(watch.qwen_jobs(str(self.project), visible * 2)["jobs_finished"], 3)
 
-    def test_unfinished_or_handed_off_jobs_only_count_as_assignments(self):
+    def test_only_handoffs_count_for_unfinished_jobs(self):
         for status in ("running", "error", "not_finished", "needs_decision", "stopped"):
             self.job(status, QWEN, status=status)
+        self.counts(0, 0)
         self.job("handoff", QWEN, CLOUD)
         self.job("back", QWEN, CLOUD, QWEN)
         self.job("different-local", QWEN, OTHER)
-        self.counts(0, 8)
+        self.job("failed-handoff", QWEN, QWEN, CLOUD, CLOUD, status="error")
+        self.counts(0, 4)
+
+    def test_initial_bypass_is_saved_but_balancing_is_not_a_handoff(self):
+        cfg = config.load(self.project)
+        cfg["routes"]["bulk"].update(first=LOCAL, backup="sonnet medium")
+        choice = dict(task="Read the recipe", route="bulk", reason="test")
+
+        def save(run, cfg, prompt, resume):
+            self.assertEqual(run.state["current"], "backup")
+            run.state["status"] = "stopped"
+            run.save()
+
+        with mock.patch.object(engine, "drive", side_effect=save):
+            engine.start(cfg, self.project, choice, balanced=dict(start="backup", shifted=True))
+            self.assertNotIn("initial_skips", self.state())
+            self.counts(0, 0)
+            with mock.patch.object(engine.tools, "missing", side_effect=lambda tool: "missing" if tool == "ollama" else None):
+                engine.start(cfg, self.project, choice)
+            self.assertEqual(self.state()["initial_skips"], [config.plan(LOCAL, cfg)])
+            self.counts(0, 1)
+            engine.start(cfg, self.project, choice, loaded=[("picture.png", b"picture")])
+            self.counts(0, 2)
 
     def test_only_visible_work_in_the_selected_project(self):
         other = self.tmp / "other"
@@ -74,10 +137,44 @@ class QwenJobs(Made, BatonTest):
         self.job("plan", QWEN, plan_only=True)
         self.job("deleted", QWEN, binned=True)
         self.job("cleared", QWEN, cleared=True)
-        self.job("dismissed", QWEN, status="error", dismissed=True)
+        self.job("dismissed", QWEN, CLOUD, status="error", dismissed=True)
         self.counts(0, 1)
         self.page.select_project(str(other))
+        self.counts(1, 0)
+
+    def test_saved_replies_follow_visibility_project_and_restart(self):
+        other = self.tmp / "other"
+        other.mkdir()
+        self.job("local", QWEN)
+        self.job("handoff", QWEN, CLOUD)
         self.counts(1, 1)
+
+        chat = self.saved_chat(self.project)
+        self.reply(chat)
+        self.counts(1, 1, 1)
+        self.reply(chat)
+        self.reply(chat, f"ollama:{OTHER[1]} default")
+        self.reply(chat, f"{CLOUD[1]} medium")
+        self.reply(chat, f"{QWEN[1]} default")
+        chat["replies"] = [{"model": LOCAL}]  # metadata does not represent another visible reply
+        self.page.chats.save(chat)
+
+        self.reply(self.saved_chat(other))
+        deleted = self.saved_chat(self.project)
+        self.reply(deleted)
+        self.counts(1, 1, 3)
+        self.page.delete({"chats": [{"id": deleted["id"]}]})
+        self.counts(1, 1, 2)
+        self.assertNotIn("Private chat reply", json.dumps(self.page.state({})))
+
+        self.page.select_project(str(other))
+        self.counts(0, 0, 1)
+        self.page.chats.close()
+        self.page = app.App(self.project)
+        self.addCleanup(self.page.chats.close)
+        self.counts(1, 1, 2)
+        self.page.restore({"chats": [deleted["id"]]})
+        self.counts(1, 1, 3)
 
     @unittest.skipUnless(CHROME, "needs Chrome or Chromium to run the page")
     def test_top_bar_and_open_details_refresh_together(self):
@@ -93,23 +190,133 @@ class QwenJobs(Made, BatonTest):
         self.assertEqual(page.js("[...document.querySelectorAll('#usage .plan > b')].map(b => b.textContent)"),
                          ["Claude", "Codex", "Qwen"])
         self.assertEqual(page.js("document.querySelectorAll('#usage .mini .meter').length"), 4)
-        self.assertIn("No jobs yet", page.js("document.querySelector('#usage .qwen').textContent"))
+        header = "document.querySelector('#usage .qwen').innerText"
+        self.assertIn("No activity yet", page.js(header))
+        self.assertNotIn("%", page.js(header))
+        width = "document.querySelector('#usage .qwen .meter.local .fill').style.width"
+        self.assertEqual(page.js(width), "0%")
         page.js("document.getElementById('usage').click()")
         detail = "document.querySelector('#usage-more.open').textContent"
-        self.assertIn("No jobs assigned yet", page.js(detail))
+        self.assertIn("No activity yet", page.js(detail))
+        self.assertIn("Chat fallbacks are tracked from this update", page.js(detail))
         self.assertNotIn("Grok", page.js(detail))
+        self.assertIn("0 chat replies", page.js(detail))
 
-        for i in range(8):
-            self.job(str(i), QWEN)
-        self.job("failure", QWEN, status="error")
-        self.job("handoff", QWEN, CLOUD)
+        chat = self.saved_chat(self.project)
+        self.reply(chat)
         page.js("window.state = " + json.dumps(self.page.state({})))
-        page.wait("!!document.querySelector('#usage .qwen .meter')")
-        header = page.js("document.querySelector('#usage .qwen').innerText")
-        self.assertIn("8 of 10", header)
-        self.assertIn("80% local", header)
-        self.assertIn("8 of 10 finished locally", page.js(detail))
-        self.assertIn("80%", page.js(detail))
+        page.wait(f"({header}).includes('100% local')")
+        self.assertEqual(page.js(width), "100%")
+        self.assertNotIn("chat reply", page.js(header))
+        self.assertIn("1 chat reply", page.js(detail))
+        self.assertIn("1 of 1 handled locally", page.js(detail))
+
+        self.mixed_activity()
+        page.js("window.state = " + json.dumps(self.page.state({})))
+        page.wait(f"({header}).includes('83% local')")
+        self.assertIn("8 chat replies", page.js(detail))
+        self.assertIn("2 jobs finished", page.js(detail))
+        self.assertEqual(page.js(detail).count("1 rerouted"), 2)
+        self.assertIn("10 of 12 handled locally", page.js(detail))
+        self.assertIn("83%", page.js(detail))
         self.assertNotIn("Private task", page.js(detail))
         for box in ("#usage", "#usage-more"):
-            self.assertEqual(page.js(f"document.querySelector('{box} .meter.local .fill').style.width"), "80%")
+            self.assertAlmostEqual(page.js(f"parseFloat(document.querySelector('{box} .meter.local .fill').style.width)"),
+                                   100 * 10 / 12, places=3)
+
+
+class QwenChatReplies(ChatPage):
+    def activity(self, local, rerouted):
+        card = self.page.state({})["plans"][-1]
+        self.assertEqual((card["chat_replies"], card["chat_rerouted"]), (local, rerouted))
+        self.assertEqual((card["local"], card["total"]), (local, local + rerouted))
+
+    def test_standalone_and_regular_replies_count_with_the_same_attribution(self):
+        self.set_config(simple_chat=LOCAL, chat={"first": LOCAL, "backup": "sonnet medium"})
+        self.simulate(stream(frame("Algorithm answer."), end()))
+        chat = self.say("What is Dykstra's algorithm?")
+        self.assertEqual(self.ended(chat)[-1]["model"], LOCAL)
+        self.assertEqual(self.page.state({})["plans"][-1]["chat_replies"], 1)
+
+        self.set_config(simple_chat=None)
+        self.simulate(stream(frame("Project answer."), end()))
+        self.assertEqual(self.ended(self.say("What is in this repo?", chat=chat))[-1]["model"], LOCAL)
+        self.assertEqual(self.page.state({})["plans"][-1]["chat_replies"], 2)
+
+        self.simulate(stream(frame("Incomplete answer.")))
+        self.assertEqual(self.ended(self.say("What is in this repo?", chat=chat))[-1]["kind"], "note")
+        self.assertEqual(self.page.state({})["plans"][-1]["chat_replies"], 2)
+
+    def test_fallback_counts_once_and_stopping_local_does_not_count(self):
+        self.set_config(simple_chat=LOCAL, chat={"first": "sonnet medium", "backup": LOCAL})
+        self.cloud.side_effect = lambda tool: str(FAKES / tool)
+        self.scenario(chat=["Cloud answer."])
+        self.simulate(stream(frame("Incomplete answer.")))
+        chat = self.say("What is Dykstra's algorithm?")
+        self.assertEqual(self.ended(chat)[-1]["model"], "sonnet medium")
+        self.activity(0, 1)
+
+        trace = self.simulate("hang")
+        chat = self.say("What is entropy?")
+        wait_for(lambda: trace.exists() and len(trace.read_text().splitlines()) == 2, what="the Qwen chat request")
+        self.post("stop", chat=chat)
+        self.assertEqual(self.ended(chat)[-1]["text"], "You stopped the answer.")
+        self.activity(0, 1)
+
+    def test_same_local_model_can_retry_and_answer_once(self):
+        self.set_config(simple_chat=LOCAL, chat={"first": LOCAL, "backup": "sonnet medium"})
+        self.simulate("disconnect")
+        self.simulate(stream(frame("Second try."), end()))
+        chat = self.post("send", text="What is entropy?")["chat"]
+        self.assertEqual(self.ended(chat)[-1]["model"], LOCAL)
+        self.activity(1, 0)
+        self.open_page()
+        self.activity(1, 0)
+        self.simulate("disconnect")
+        self.assertEqual(self.ended(self.say("What is in this repo?", chat=chat))[-1]["kind"], "note")
+        self.activity(1, 0)
+
+    def test_missing_simple_and_first_slot_with_failed_backup(self):
+        self.set_config(simple_chat=LOCAL, chat={"first": LOCAL, "backup": "sonnet medium"})
+        self.cloud.side_effect = lambda tool: str(FAKES / tool)
+        self.scenario(chat=["error", "Regular fallback."])
+        with mock.patch("baton.chats.tools.missing", side_effect=lambda tool: "missing" if tool == "ollama" else None):
+            chat = self.say("What is entropy?")
+            self.assertIn("chat crashed", self.ended(chat)[-1]["text"])
+            self.activity(0, 1)
+            self.ended(self.say("Read the recipe", chat=chat))
+        self.open_page()
+        self.activity(0, 2)
+        self.assertEqual([m["local_chat"] for m in self.page.chats.all[chat]["messages"] if m["kind"] == "you"],
+                         [dict(model=LOCAL, outcome="rerouted")] * 2)
+
+    def test_qwen_backup_only_counts_when_selected(self):
+        self.set_config(chat={"first": "sonnet medium", "backup": LOCAL})
+        self.cloud.side_effect = lambda tool: str(FAKES / tool)
+        self.scenario(chat=["Direct answer.", "limit", "Back on the first choice."])
+        chat = self.say("Read the recipe")
+        self.ended(chat)
+        self.activity(0, 0)
+        self.simulate(stream(frame("Backup reply."), end()))
+        self.assertEqual(self.ended(self.say("Read it again", chat=chat))[-1]["model"], LOCAL)
+        self.activity(1, 0)
+        # While the first choice is away, Qwen is selected first and can itself need a fallback.
+        with mock.patch("baton.chats.tools.missing", side_effect=lambda tool: "missing" if tool == "ollama" else None):
+            self.assertEqual(self.ended(self.say("Any more?", chat=chat))[-1]["model"], "sonnet medium")
+        self.open_page()
+        self.activity(1, 1)
+
+    def test_unavailable_pair_without_handoff_stays_unmeasured(self):
+        self.set_config(chat={"first": LOCAL, "backup": "sonnet medium"})
+        with mock.patch("baton.chats.tools.missing", return_value="missing"):
+            self.assertIn("No chat model", self.ended(self.say("Read the recipe"))[-1]["text"])
+        self.activity(0, 0)
+
+    def test_multiple_cloud_attempts_after_simple_failure_count_once(self):
+        self.set_config(simple_chat=LOCAL, chat={"first": "sonnet medium", "backup": "gpt-6.2-sol medium"})
+        self.cloud.side_effect = lambda tool: str(FAKES / tool)
+        self.scenario(chat=["limit", "error"])
+        self.simulate("disconnect")
+        self.ended(self.say("What is entropy?"))
+        self.assertEqual(len(self.calls("chat")), 2)
+        self.activity(0, 1)

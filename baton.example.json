@@ -27,6 +27,8 @@
   "_ollama_how": "Ollama is opt-in. Use ollama:qwen3.8:27b default in a worker slot or chat pair with that tag installed locally and Ollama running at 127.0.0.1:11434. Replace the plan string to switch back. A project's routes object replaces this entire route table. See Ollama in the README.",
   "_chat_how": "The models you talk to in `baton app`. When the first hits its limit, the backup carries on from the saved conversation. Claude, Codex or Ollama.",
   "chat": {"first": "sonnet medium", "backup": "gpt-6.2-sol medium"},
+  "_simple_chat_how": "Optional Ollama plan for standalone knowledge questions, like 'ollama:qwen3.8:27b default'. If it fails, the chat pair answers. Leave null to use the pair for every message.",
+  "simple_chat": null,
   "_chat_size_how": "When `baton app` suggests a new chat, in tokens the model re-reads with each message. From tip_from: when the work is finished, or the last message was more than away_minutes ago. Over warn_over: always, as a warning. Over firm_over: in firmer words.",
   "chat_size": {"tip_from": 50000, "warn_over": 120000, "firm_over": 200000, "away_minutes": 60},
   "sensitive_words": ["sync", "auth", "login", "log in", "sign in", "password", "token", "oauth", "payment", "billing", "subscription", "checkout", "stripe", "refund", "invoice"],

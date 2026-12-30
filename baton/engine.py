@@ -42,8 +42,12 @@ def start(cfg, project, choice, plan_text="", balanced=None, loaded=(), plan_onl
     it decides what is small itself. repairs is the failed run this one has another try at."""
     want = {"pictures": [name for name, _ in loaded], "plan_only": plan_only}
     key = startable(cfg, choice["route"], want)
+    # Record only choices that couldn't run. Balancing may deliberately pick a usable backup below.
+    route = cfg["routes"][choice["route"]]
+    slots = ("first", "backup", "third")
+    skipped = [config.plan(route[slot], cfg) for slot in slots[:slots.index(key)]]
     if balanced and balanced["start"] == "backup" and key == "first":
-        why = unfit(config.plan(cfg["routes"][choice["route"]]["backup"], cfg), want)
+        why = unfit(config.plan(route["backup"], cfg), want)
         if why:
             print(f"baton: staying on the first choice after all: {why}.")
             balanced = dict(balanced, start="first", shifted=False, line=f"{balanced['line']}. Stayed on the first choice after all: {why}")
@@ -72,11 +76,12 @@ def start(cfg, project, choice, plan_text="", balanced=None, loaded=(), plan_onl
         run.state["refusal_check"] = choice["notes"]  # why a refuse match was let through, for `baton show`
     if balanced:
         run.state["balance"] = {k: v for k, v in balanced.items() if k != "hold"}
-    route = cfg["routes"][run.state["route"]]
+    if skipped:
+        run.state["initial_skips"] = skipped
     if loaded:
         run.add_pictures(loaded)
-        for other in ("first", "backup", "third")[:("first", "backup", "third").index(key)]:
-            left_out(run, blind(config.plan(route[other], cfg), run.state))
+        for plan in skipped:
+            left_out(run, blind(plan, run.state))
     return drive(run, cfg, prompts.worker(run, config.plan(route[key], cfg), cfg), resume=False)
 
 

@@ -14,6 +14,8 @@ NEEDS_YOU = ("needs_decision",) + usage.FAILED
 DONE_SHOWN = 40  # jobs from outside the page that ended, given at a time
 EVENTS_SHOWN = 600
 PLANS_EVERY = 15   # seconds between reads of the tools' usage reports
+QWEN_MODEL = "qwen3.8:27b"
+QWEN_CHAT = f"ollama:{QWEN_MODEL} default"
 
 
 class Watch:
@@ -73,8 +75,8 @@ class Watch:
             pass
         return self.config(str(config.BATON_DIR / "baton"))  # a folder without a .baton.json: the example's settings
 
-    def plans(self, project, visible=None):
-        """Cache subscription reports, but count Qwen jobs from the page's current visible history."""
+    def plans(self, project, visible=None, *, chat_replies=0, chat_rerouted=0):
+        """Cache subscription reports and show current Qwen usage from the page's visible history."""
         cfg = self.config_or_example(project)
         with self.lock:
             when, cards = self.plans_read.get(project, (0, None))
@@ -84,7 +86,12 @@ class Watch:
                 self.plans_read[project] = (time.time(), cards)
         if visible is None:
             visible = (r for r in self.runs() if not runs.gone(r.state))
-        return cards + [qwen_jobs(project, visible)], dashboard.thresholds(cfg)
+        jobs = qwen_jobs(project, visible)
+        local = chat_replies + jobs["jobs_finished"]
+        total = local + chat_rerouted + jobs["jobs_rerouted"]
+        activity = dict(jobs, tool="qwen", name="Qwen", local=local, total=total,
+                        chat_replies=chat_replies, chat_rerouted=chat_rerouted)
+        return cards + [activity], dashboard.thresholds(cfg)
 
     def card(self, run):
         """A job's card. Made again only when something it's made from changed; the counting itself is done by the job's own baton."""
@@ -148,17 +155,28 @@ class Watch:
 def qwen_jobs(project, visible):
     """Only worker attempts are saved in attempts. Sorter calls, chats and reviews live elsewhere."""
     def local(attempt):
-        return attempt.get("tool") == "ollama" and attempt.get("model") == "qwen3.8:27b"
+        return attempt.get("tool") == "ollama" and attempt.get("model") == QWEN_MODEL
 
     jobs = {}
     for run in visible:
         s = run.state
         if s["project"] != project or s.get("plan_only"):
             continue
-        attempts = s["attempts"]
-        if attempts and local(attempts[0]):
-            jobs[run.id] = s["status"] == "done" and all(map(local, attempts))
-    return {"tool": "qwen", "name": "Qwen", "assigned": len(jobs), "finished": sum(jobs.values())}
+        if any(map(local, s.get("initial_skips", ()))):
+            jobs[run.id] = "rerouted"
+            continue
+        tried = False
+        for attempt in s["attempts"]:
+            if local(attempt):
+                tried = True
+            elif tried:
+                jobs[run.id] = "rerouted"  # even if another attempt later comes back to Qwen
+                break
+        else:
+            if tried and s["status"] == "done":
+                jobs[run.id] = "local"
+    finished = sum(outcome == "local" for outcome in jobs.values())
+    return {"jobs_finished": finished, "jobs_rerouted": len(jobs) - finished}
 
 
 def _mtime(path):

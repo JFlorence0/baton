@@ -38,6 +38,15 @@ class TerminalsPage(TerminalTest):
     def card_says(self, words):
         self.page.wait(f"!!{CARD} && {CARD}.textContent.includes({json.dumps(words)})", 15)
 
+    def check_badge(self, project):
+        badge = f"{CARD}.querySelector('.term-project')"
+        self.assertEqual(self.page.js(f"[{badge}.textContent, {badge}.title]"), [project.name, str(project.resolve())])
+        self.assertTrue(self.page.js(f"""(() => {{
+          const name = {CARD}.querySelector('h3').getBoundingClientRect();
+          const tag = {badge}.getBoundingClientRect();
+          return name.width > 0 && tag.width > 0 && name.right <= tag.left && name.top === tag.top;
+        }})()"""))
+
     def type_name(self, name):
         if self.page.js("document.getElementById('new-terminal-form').hidden"):
             self.click("new-terminal-open")
@@ -195,18 +204,36 @@ class TerminalsPage(TerminalTest):
         self.post("project/add", path=str(other.resolve()))
         self.post("project", path=str(self.project.resolve()))
         self.post("project/pick", path=str(other.resolve()), on=True)
-        terminal = self.start("Whisk", "echo frothy")
-        self.until(terminal, "Finished")
+        working = self.project / "kitchen"
+        working.mkdir()
+        terminal = self.start("Whisk", "echo frothy; sleep 300", folder=str(working.resolve()))
+        self.until(terminal, "Running")
+        self.save("Whisk", "true", was="Whisk", folder=str(other.resolve()))
         self.browse()
-        self.card_says("Finished")
+        self.card_says("Running for ")
+        self.check_badge(self.project)
         self.page.js("[...document.querySelectorAll('#project-tabs button')].find(b => b.textContent === 'recipes').click()")
         self.page.wait("document.querySelector('#project-tabs [aria-pressed=true]')?.textContent === 'recipes' && !document.querySelector('#list.away')")
         self.assertEqual(self.page.js("[...document.querySelectorAll('.term')].map(c => c.dataset.id)"), [terminal])
+        self.check_badge(self.project)
+        self.assertIn("Whisk", self.page.js(f"{CARD}.querySelector('h3').textContent"))
+        self.assertTrue(self.page.js(f"!!{CARD}.querySelector('.dot.live')"))
+        self.press_on_card("Show output")
+        self.page.wait(f"{CARD}.querySelector('.term-output').textContent.includes('frothy')")
         self.page.js("location.hash = '#chats'; dispatchEvent(new PopStateEvent('popstate'))")
         self.page.wait("!document.getElementById('all').hidden && !document.querySelector('#all.away')")
         self.press_on_card("Send to chat")
         self.page.wait("document.getElementById('all').hidden && document.activeElement.id === 'text'")
         self.assertIn("frothy", self.page.js("document.getElementById('text').value"))
+        self.press_on_card("Stop")
+        self.card_says("Stopped")
+        self.check_badge(self.project)
+        self.press_on_card("Run again")
+        self.card_says("Finished")
+        self.assertNotEqual(self.page.js(f"{CARD}.dataset.id"), terminal)
+        self.check_badge(other)
+        self.press_on_card("Close")
+        self.page.wait(f"!{CARD}")
 
 
 if __name__ == "__main__":

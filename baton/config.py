@@ -104,6 +104,7 @@ def plan(text, cfg):
 def known_models(cfg):
     """The aliases, plus every full model name the config uses: what a typo is compared against."""
     named = [cfg[who].get(k) for who in ("sorter", "chat") if isinstance(cfg.get(who), dict) for k in ("first", "backup")]
+    named.append(cfg.get("simple_chat"))
     routes = cfg.get("routes") if isinstance(cfg.get("routes"), dict) else {}
     for r in routes.values():
         if isinstance(r, dict):
@@ -170,6 +171,13 @@ def validate(cfg):
                     raise ConfigError(f"Ollama can't be the {who}. Use a Claude or Codex model")
             except ConfigError as e:
                 raise ConfigError(f"{who} {key}: {e}")
+    if cfg.get("simple_chat") is not None:
+        try:
+            simple = plan(cfg["simple_chat"], cfg)
+        except ConfigError as e:
+            raise ConfigError(f"simple_chat: {e}")
+        if not simple or simple["tool"] != "ollama":
+            raise ConfigError("'simple_chat' should be an Ollama plan like 'ollama:qwen3.8:27b default' or null")
     if not isinstance(cfg.get("refuse"), list):
         raise ConfigError("'refuse' should be a list of rules")
     for i, rule in enumerate(cfg["refuse"], 1):

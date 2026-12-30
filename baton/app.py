@@ -44,6 +44,10 @@ MANIFEST = {"id": "/", "name": "Baton", "short_name": "Baton", "description": "C
 OPEN = {"/manifest.webmanifest": "application/manifest+json", **{f"/logo/{name}": kind for name, kind in LOGO_FILES.items()}}
 
 
+def project_name(path):
+    return os.path.basename(path) or path
+
+
 class App:
     """What the page can see and do. Everything except the project list is about the selected project."""
 
@@ -203,8 +207,10 @@ class App:
         return dict(j, dot=dots.of(j, self.opened(run)))
 
     def state(self, _):
+        project = self.project
         with self.chats.lock:  # so a chat deleted right now takes its jobs along
             whole, every, mine = self.watch.runs(), self.chats.runs(), self.chats.jobs()  # whole: also the runs of deleted chats
+            chat_activity = self.chats.chat_activity(project, watch.QWEN_CHAT)
         here, needs, going, handled = {}, {}, {}, self.chats.onward.handled()  # what baton sees to itself doesn't need you
         shown, known = {}, {r.id for r in every}  # shown: project -> the dots its own is the most urgent of
         with self.chats.lock:
@@ -216,38 +222,38 @@ class App:
                 shown.setdefault(c["project"], []).extend(dots.of_chat_itself(asks, c["busy"] or begins, self.chats.busy_itself(c)))
         for r in every:
             status = watch.status_of(r)
-            if r.state["project"] == self.project or not (status == "done" and self.opened(r)):  # another project's old ones have nothing to show
+            if r.state["project"] == project or not (status == "done" and self.opened(r)):  # another project's old ones have nothing to show
                 j = self.listed(r, status, handled)
                 shown.setdefault(r.state["project"], []).append(j["dot"])
-                if r.state["project"] == self.project:
+                if r.state["project"] == project:
                     here[r.id] = j
             if watch.needs_you(r, status) and r.id not in handled:
                 needs[r.state["project"]] = needs.get(r.state["project"], 0) + 1
             if status == "running":
                 going[r.state["project"]] = going.get(r.state["project"], 0) + 1
         problem, routes = None, []
-        if self.project:
+        if project:
             try:
-                routes = list(self.watch.config(self.project)["routes"])
+                routes = list(self.watch.config(project)["routes"])
             except ConfigError as e:
                 problem = f"This project's settings have a mistake, so nothing can start: {e}"
-        plans, thresholds = self.watch.plans(self.project or "", every)
+        plans, thresholds = self.watch.plans(project or "", every, **chat_activity)
         others = [j for j in reversed(here.values()) if j["id"] not in mine]
         rest = [j for j in others if not in_sight(j)]
-        listed = self.chats.listed(self.project, here)
+        listed = self.chats.listed(project, here)
         for c in listed:
             for j in c["jobs"]:
                 j.setdefault("dot", dots.of(j, False))  # one that's still choosing its route
             c["dot"] = dots.first(dots.of_chat_itself(c["asks"], c["busy"], c["going"]) + [j["dot"] for j in c["jobs"]])
         known_projects = self.projects(whole)
-        return {"code": self.code.running, "update": self.news_of_update(whole), "login": self.login(), "blocked": self.access.get(self.project),
-                "project": self.project, "problem": problem, "plans": plans, "thresholds": thresholds, "routes": routes,
+        return {"code": self.code.running, "update": self.news_of_update(whole), "login": self.login(), "blocked": self.access.get(project),
+                "project": project, "problem": problem, "plans": plans, "thresholds": thresholds, "routes": routes,
                 "news": self.bell.told(), "chime": self.bell.chime,
                 "sounds": dict(self.settings["sounds"], names=sounds.NAMES, by="server" if sounds.player() else "page"),
-                "chats": listed, "deleted": self.chats.deleting.listed(self.project), "other": [j for j in others if in_sight(j)],
+                "chats": listed, "deleted": self.chats.deleting.listed(project), "other": [j for j in others if in_sight(j)],
                 "done": {"count": len(rest), "failed": sum(j["status"] in watch.NEEDS_YOU and not j["dismissed"] for j in rest), "dot": dots.first(j["dot"] for j in rest)},
                 "picked": self.picked(known_projects), "picks": PICKS,
-                "projects": [{"path": p, "name": os.path.basename(p) or p, "needs": needs.get(p, 0), "running": going.get(p, 0), "dot": dots.first(shown.get(p, ()))} for p in known_projects]}
+                "projects": [{"path": p, "name": project_name(p), "needs": needs.get(p, 0), "running": going.get(p, 0), "dot": dots.first(shown.get(p, ()))} for p in known_projects]}
 
     def done(self, query):
         """The jobs behind "Show done", newest first: as many as its page has room for, and how many there are."""
@@ -282,7 +288,21 @@ class App:
 
     # The terminal cards: the same in every project, and never part of api/state either
     def terminals(self, _):
-        return terminals.listed()
+        listed = terminals.listed()
+        if not listed["terminals"]:
+            return listed
+        known = {}
+        for path in self.projects(self.watch.runs()):
+            known.setdefault(Path(os.path.realpath(path)), path)
+        for card in listed["terminals"]:
+            saved = card.pop("folder")
+            folder = os.path.expanduser(saved) if isinstance(saved, str) else ""
+            if not os.path.isabs(folder):
+                continue
+            working = Path(os.path.realpath(folder))
+            path = next((known[p] for p in (working, *working.parents) if p in known), os.path.normpath(folder))
+            card["project"] = {"name": project_name(path), "path": path}
+        return listed
 
     def terminal_output(self, query):
         return terminals.output(query.get("id"), query.get("since"))

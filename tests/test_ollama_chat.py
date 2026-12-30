@@ -10,23 +10,26 @@ from helpers import BatonTest, FAKES, ROOT
 from picture_helpers import png
 from test_ollama_protocol import MODEL, SHOW, end, frame, read, stream
 
-from baton import app, chats, reader, tools
+from baton import app, chats, config, reader, tools
 
 
 LOCAL = f"ollama:{MODEL} default"
+QUESTION = "what is dykstra's algorithm"
 
 
 def block(kind, **content):
     return f"```baton-{kind}\n{json.dumps(content)}\n```\n"
 
 
-class LocalChat(BatonTest):
+class ChatPage(BatonTest):
+    settings = {"chat": {"first": LOCAL, "backup": LOCAL}}
+
     def setUp(self):
         super().setUp()
         self.addCleanup(shutil.rmtree, self.tmp)
         self.project = self.project.resolve()
         self.home = self.project / "private"
-        self.set_config(chat={"first": LOCAL, "backup": LOCAL})
+        self.set_config(**self.settings)
         env = mock.patch.dict(os.environ, self.env())
         env.start()
         self.addCleanup(env.stop)
@@ -38,6 +41,8 @@ class LocalChat(BatonTest):
 
         def simulate(*args, **kwargs):
             cmd = command(*args, **kwargs)
+            if args[0]["tool"] != "ollama":
+                return cmd  # only tests that explicitly enable the fake cloud tools
             self.assertEqual(cmd[2], str(ROOT / "baton" / "ollama.py"))
             script, trace = self.turns.pop(0)
             cmd[2:3] = [str(FAKES / "ollama.py"), "--trace", str(trace), str(script)]
@@ -86,6 +91,146 @@ class LocalChat(BatonTest):
 
         return wait_for(done, what="the page chat reply")["messages"]
 
+
+class SimpleChat(ChatPage):
+    settings = {"simple_chat": LOCAL}
+
+    def pair(self, *answers):
+        self.cloud.side_effect = lambda tool: str(FAKES / tool)
+        self.scenario(chat=list(answers))
+
+    def test_project_opt_in_and_validation(self):
+        own = config.load(ROOT)
+        self.assertEqual(own["simple_chat"], own["routes"]["bulk"]["first"])
+        self.assertEqual(own["simple_chat"], LOCAL)
+        self.assertEqual(own["chat"], config.load(self.tmp)["chat"])
+        self.assertIsNone(config.load(self.tmp)["simple_chat"])
+        for value in ("sonnet low", "stop", "ollama:bad! default", True):
+            with self.subTest(value=value), self.assertRaisesRegex(config.ConfigError, "simple_chat"):
+                config.validate(dict(own, simple_chat=value))
+
+    def test_standalone_question_goes_straight_to_qwen(self):
+        trace = self.simulate(stream(frame("A projection algorithm."), end(prompt_eval_count=20, eval_count=5)))
+        chat = self.post("send", text=QUESTION)["chat"]  # page default, keep going on
+        asked, answer = self.ended(chat)
+        self.assertEqual((answer["kind"], answer["model"], answer["text"]), ("chat", LOCAL, "A projection algorithm."))
+        show, request = self.requests(trace)
+        self.assertEqual(show, {"model": MODEL})
+        self.assertEqual(request["messages"][-1], {"role": "user", "content": QUESTION})
+        self.assertNotIn("tools", request)
+        saved = self.page.chats.all[chat]
+        self.assertEqual(saved["took"], asked["id"])
+        self.assertEqual(saved["replies"][0]["model"], LOCAL)
+        self.assertEqual((saved["sessions"], saved["first_back"]), ({}, 0))
+        self.assertFalse(saved.get("steps"))
+        self.assertFalse((self.home / "limits.jsonl").exists())
+        self.cloud.assert_not_called()
+        self.spawn.assert_not_called()
+
+    def test_simple_reply_cannot_start_work(self):
+        for keep in (True, False):
+            self.simulate(stream(frame("Example:\n" + block("job", task="change the recipe")), end()))
+            chat = self.post("send", text="How does photosynthesis work?", keep=keep)["chat"]
+            self.assertEqual([m["kind"] for m in self.ended(chat)], ["you", "chat"])
+            self.assertFalse(self.page.chats.all[chat].get("steps"))
+        self.cloud.assert_not_called()
+        self.spawn.assert_not_called()
+
+    def test_fallback_resumes_sessions_and_respects_usage_limits(self):
+        self.pair("The recipe uses peas.", "limit", "From backup.", "Still here.")
+        chat = self.say("Read the recipe")
+        self.ended(chat)
+        saved = self.page.chats.all[chat]
+        session = dict(saved["sessions"]["first"])
+        trace = self.simulate(stream(frame("A projection algorithm."), end()))
+        self.ended(self.say(QUESTION, chat=chat))
+        self.assertNotIn("peas", json.dumps(self.requests(trace)))
+        self.assertEqual(saved["sessions"], {"first": session})
+
+        failed = self.simulate(stream(frame("partial answer")))
+        messages = self.ended(self.say("What is entropy?", chat=chat))
+        self.assertEqual(len(self.requests(failed)), 2)
+        self.assertNotIn("partial answer", json.dumps(messages))
+        self.assertIn("sonnet medium hit its usage limit", messages[-2]["text"])
+        self.assertEqual(messages[-1]["model"], "gpt-6.2-sol medium")
+        _, resumed, backup = self.calls("chat")
+        self.assertIn("--resume", resumed["argv"])
+        for text in (QUESTION, "A projection algorithm.", "What is entropy?"):
+            self.assertIn(text, resumed["prompt"])
+            self.assertIn(text, backup["prompt"])
+        back = saved["first_back"]
+        self.assertGreater(back, time.time())
+        missing = self.simulate(show=(404, "application/json", '{"error":"model not found"}'))
+        answer = self.ended(self.say("Who was Ada Lovelace?", chat=chat))[-1]
+        self.assertEqual(len(self.requests(missing)), 1)
+        self.assertEqual((answer["model"], answer["text"]), ("gpt-6.2-sol medium", "Still here."))
+        self.assertIn("resume", self.calls("chat")[-1]["argv"])
+        self.assertEqual(saved["first_back"], back)
+        self.spawn.assert_not_called()
+
+    def test_stopping_local_does_not_fall_back(self):
+        trace = self.simulate("hang")
+        chat = self.say(QUESTION)
+        wait_for(lambda: trace.exists() and len(trace.read_text().splitlines()) == 2, what="local question")
+        self.assertEqual(self.view(chat)["model"], LOCAL)
+        self.post("stop", chat=chat)
+        self.assertEqual(self.ended(chat)[-1]["text"], "You stopped the answer.")
+        self.cloud.assert_not_called()
+
+    def test_disconnected_server_uses_custom_pair_without_marking_it_away(self):
+        self.set_config(chat={"first": "haiku low", "backup": "gpt-6-luna medium"})
+        self.pair("From the first choice.")
+        trace = self.simulate("disconnect")
+        chat = self.say(QUESTION)
+        _, answer = self.ended(chat)
+        self.assertEqual(len(self.requests(trace)), 2)
+        self.assertEqual((answer["model"], answer["text"]), ("haiku low", "From the first choice."))
+        self.assertEqual(self.page.chats.all[chat]["first_back"], 0)
+        self.assertFalse((self.home / "limits.jsonl").exists())
+
+    def test_job_and_plan_follow_ups_stay_with_the_pair(self):
+        self.pair("On it.\n" + block("job", task="change the recipe"), "Project answer.")
+        chat = self.say("Change the recipe")
+        self.ended(chat)
+        self.spawn.assert_called_once()
+        self.assertEqual(self.ended(self.say(QUESTION, chat=chat))[-1]["model"], "sonnet medium")
+        other = self.post("send", text="Discuss the recipe")["chat"]
+        self.ended(other)
+        saved = self.page.chats.all[other]
+        self.page.chats.onward.nudge(saved, QUESTION, [], "Revisit the work.")
+        self.page.chats.onward.answer_again(saved)
+        self.ended(other)
+        self.assertIn("BATON NOW SAYS", self.calls("chat")[-1]["prompt"])
+        saved["plan"] = {"run": "previous", "list": None}
+        self.assertEqual(self.ended(self.say(QUESTION, chat=other))[-1]["model"], "sonnet medium")
+        self.assertTrue(all(c.args[0]["tool"] == "claude" for c in tools.chat_command.call_args_list))
+
+    def test_project_work_and_context_stay_with_the_pair(self):
+        self.pair("Project answer.")
+        for text in ("What is Baton?", "What is in this repo?", "Explain our routing", "What is in src/main.py?",
+                     "What is entropy and implement it", "Run the tests", "Make a chart", "What is the next step?",
+                     "What is that?", "What is the job status?", "What is shown in the screenshot?",
+                     "What is the default model?", "How does routing work?", "What is loadSettings?"):
+            with self.subTest(text=text):
+                self.assertEqual(self.ended(self.say(text))[-1]["model"], "sonnet medium")
+        ticket = self.page.upload({"project": str(self.project)}, png())["picture"]
+        chat = self.say(QUESTION, pictures=[ticket])
+        self.assertEqual(self.ended(chat)[-1]["model"], "sonnet medium")
+        self.assertTrue(self.calls("chat")[-1]["pictures"])
+        carried = self.say(QUESTION, **{"from": chat, "note": "Use the earlier recipe"})
+        self.assertEqual(self.ended(carried)[-1]["model"], "sonnet medium")
+        self.page.chats.add(self.page.chats.all[chat], "report", job="previous", status="done", text="Ready.")
+        self.assertEqual(self.ended(self.say(QUESTION, chat=chat))[-1]["model"], "sonnet medium")
+        self.assertTrue(all(c.args[0]["tool"] == "claude" for c in tools.chat_command.call_args_list))
+
+    def test_without_opt_in_the_pair_still_answers(self):
+        self.set_config(simple_chat=None)
+        self.pair("Regular answer.")
+        self.assertEqual(self.ended(self.say(QUESTION))[-1]["model"], "sonnet medium")
+        tools.chat_command.assert_called_once()
+
+
+class LocalChat(ChatPage):
     def test_read_tool_history_and_restart_with_a_new_tag(self):
         (self.project / "recipe").write_text("fresh peas")
         trace = self.simulate(

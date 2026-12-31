@@ -27,7 +27,7 @@ BLOCKED = re.compile(r"operation not permitted|sandbox|read-only file system|per
 
 
 def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None, fixes=False, *,
-            worker_scope=tools.PROJECT_EDITS, trial_event=None):
+            worker_scope=tools.PROJECT_EDITS, trial_event=None, dispatch_reason=""):
     """shown is the names of the run's pictures to give it now. live counts what changed meanwhile (changes.Live). fixes is for
     a turn on what the review found."""
     project = Path(run.state["project"])
@@ -38,6 +38,8 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
            "effort": plan["effort"], "model_id": None, "started": runs.now(), "session": session,
            "tokens": {"input": 0, "output": 0, "cached": 0}, "files": [], "tests": [], "messages": [], "said_at": [],
            "errors": [], "blocked": [], "actions": [], "not_run": [], "outcome": None, "detail": ""}
+    if dispatch_reason:
+        att["dispatch_reason"] = dispatch_reason
     if shown:
         att["pictures"] = list(shown)
     att["savings"] = dict(cfg["savings"])  # which were on, so jobs with and without one can be compared

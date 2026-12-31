@@ -148,6 +148,8 @@ def takeover_reason(atts, i, s=None):
     if i == 0:
         return ""
     before = atts[i - 1]
+    if before.get("trial") and a.get("tool") != "ollama":
+        return f"handoff: {describe(a)} took over after Qwen’s trial attempt"
     if a["plan"] == before["plan"]:
         if a["tool"] != before["tool"] or a["model"] != before["model"]:
             return f"handoff: the configured model changed from {describe(before)}"

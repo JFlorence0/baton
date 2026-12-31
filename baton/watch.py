@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import card, config, dashboard, engine, proof, reviewed, runs, testruns, tools, trial, usage
+from . import card, config, dashboard, engine, progress, proof, reviewed, runs, testruns, tools, trial, usage
 from .overview import status_of
 from .workers import answer_text
 
@@ -224,17 +224,22 @@ def brief(run, status=None):
         except OSError:
             pass  # its worker hasn't said anything yet
     before = sum(max(0, b - a) for a, b in (spans[:-1] if on else spans))
+    current = atts[-1] if atts else {}
     return {"id": run.id, "task": s["task"], "route": s["route"], "status": status, "dismissed": bool(s.get("dismissed")),
-            "model": f"{atts[-1]['model']} {atts[-1]['effort']}" if atts else "", "created": s.get("created", 0),
+            "progress": progress.worker(s) if on else "",
+            "model": " ".join(filter(None, (current.get("model") or current.get("model_id"), current.get("effort")))),
+            "created": s.get("created", 0),
             "since": (spans[-1][0] if spans else s.get("created", 0)) - before if on else None, "worked": None if on else before,
-            "last": last, "ended": None if on else updated, "why": re.sub(r"\A(gpt|claude|haiku|sonnet|opus|fable)[\w.-]*: ", "", s["reason"]),
+            "last": last, "ended": None if on else updated, "why": progress.route_reason(s),
             "switched": next((w for w in (took_over(atts, i, s) for i in reversed(range(len(atts)))) if w), "")}
 
 
 def took_over(atts, i, s):
     """Why this attempt wasn't on the route's first choice, or the model changed. Empty when neither."""
-    if i == 0 and (s.get("balance") or {}).get("shifted"):
+    if i == 0 and not atts[i].get("trial") and (s.get("balance") or {}).get("shifted"):
         return plans_said(s)
+    if not atts[i].get("plan") or i > 0 and not atts[i - 1].get("plan"):
+        return ""
     return proof.takeover_reason(atts, i, s).removeprefix("handoff: ")
 
 

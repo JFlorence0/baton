@@ -395,6 +395,7 @@ mark { background: var(--accent-faint); color: inherit; border-radius: 3px; }
 .jc-head h1 { min-width: 0; } .jc-head h1 > span { margin-right: 9px; white-space: nowrap; }
 .jc-head .sub { white-space: nowrap; }
 .jc p { margin: 0; color: color-mix(in srgb, var(--ink) 61%, var(--ink-2)); }
+.jc .jc-worker b { color: var(--ink); }
 .jc .live { color: var(--accent); } .jc .later { color: color-mix(in srgb, var(--ink) 30%, var(--ink-2)); }
 .jc-bar { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; }
 .jc-bar span { height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--ink) 12%, var(--surface)); }
@@ -2372,10 +2373,10 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     return j.status === "stopped" ? "Stopped" : (j.handled ? "Baton saw to it" : "Dismissed") + (why ? ": " + why : "");
   }
   function jobLine(j) {  // its dot, model and time
-    var model = j.model || { starting: "choosing a route", running: "starting its model" }[j.status];
+    var model = j.progress || j.model || { starting: "Baton is routing your request", running: "Choosing a worker" }[j.status];
     return [statusDot(j.dot, jobWords(j)), model ? model + " · " : "", onIt(j) ? live("for", j.since) : brief(j.ended || j.last)];
   }
-  function sigOf(j) { return [j.id, j.task, j.status, j.model, j.dismissed, j.handled, j.ended, quietFor(j), j.why, j.switched, j.unproven, looks(j.dot)]; }
+  function sigOf(j) { return [j.id, j.task, j.status, j.model, j.progress, j.dismissed, j.handled, j.ended, quietFor(j), j.why, j.switched, j.unproven, looks(j.dot)]; }
   // What has finished is new until you've opened it: its chat or its own page, really on screen. The server remembers which.
   var noting = false;
   function noteSeen() {
@@ -3340,12 +3341,20 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   }
   function jobCard(c, chatty, test) {
     var on = c.state === "working", soon = c.status === "starting", state = STATES[c.state], done = c.tasks.filter(function (t) { return t.is === "done"; }).length;
-    var side = soon ? ["choosing a route · ", live("took", c.since)] : [c.model ? capital(c.model) : "starting its model", " · "].concat(on ? [live("took", c.since), " so far · ", live("active", c.last)] :
+    var choices = c.worker_choices || [];
+    var worker = !choices.length && c.model ? (c.provider ? c.provider + " · " : "") + capital(c.model) : "";
+    var side = soon ? [live("took", c.since)] : (worker ? [worker, " · "] : []).concat(on ? [live("took", c.since), " so far · ", live("active", c.last)] :
       [took(c.worked), " · ", new Date(c.ended * 1000).toDateString() === new Date().toDateString() ? clock(c.ended) : when(c.ended), c.dismissed ? " · dismissed" : ""]);
     return h("section", { class: "jc " + c.state, "aria-label": titleOf(c) },
       h("div", { class: "jc-top" + (on ? " barred" : "") },
         h("div", { class: "jc-head" }, h("h1", {}, h("span", { class: state[1] }, on ? dot("live") : c.state === "waiting" ? dot("asks") : null, soon ? "Starting" : state[0]), titleOf(c)), h("span", { class: "sub" }, side)),
         on && c.tasks.length ? bar(done + " of " + plural(c.tasks.length, "task") + " done", c.tasks.map(function (t) { return t.is; })) : null,
+        choices.map(function (choice, i) {
+          return h("p", { class: "jc-worker" }, h("b", { text: (i ? "Took over · " : "Worker · ") + choice.model }),
+            choice.reason ? " · " + choice.reason : "");
+        }),
+        c.trial_result && !choices.some(function (choice) { return choice.takes_over_trial; }) ? h("p", { text: c.trial_result }) : null,
+        soon || c.progress ? h("p", { text: soon ? "Baton is routing your request" : c.progress }) : null,
         c.summary ? h("p", { text: c.summary }) : null, on && !c.tasks.length && c.doing ? h("p", { class: "sub", text: c.doing }) : null),
       on ? null : totals(c, done), columns(c, on, done),
       c.state === "check" ? toCheck(c.tests.claimed) : !on && c.tests.state === "failed" ? h("div", { class: "jc-tests" }, h("b", { text: "Failed tests" }), h("span", { text: failedTests(c.tests) })) : null,
@@ -3455,9 +3464,18 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     var last = {}, out = [];
     chat.messages.forEach(function (m) { if (m.job && m.kind !== "migration") last[m.job] = m.id; });  // a migration has a box of its own
     chat.messages.forEach(function (m) {
-      var j = m.job && allJobs().filter(function (x) { return x.id === m.job; })[0], c = m.job && (chat.cards[m.job] || (j && j.status === "starting" ? starting(j) : null)), here = c && last[m.job] === m.id;
+      var j = m.job && allJobs().filter(function (x) { return x.id === m.job; })[0];
+      var c = m.job && (chat.cards[m.job] || (j && j.status === "starting" ? starting(j) :
+        m.kind === "job" && m.starting ? starting({ id: m.job, task: m.task, since: m.at }) : null)), here = c && last[m.job] === m.id;
+      if (m.kind === "job" && m.prepared) out.push({ key: "prepared-" + m.id, sig: m.prepared, make: function () {
+        var role = m.prepared.startsWith("ollama:") ? "Local chat" : "Hosted chat";
+        return h("div", { class: "note-line", text: role + " (" + m.prepared + ") prepared this job." });
+      } });
       if (m.carried) out.push(broughtAlong(m));
       if (!c || m.kind === "note" || (!here && m.kind !== "plan")) out.push(message(m, c));
+      if (m.trial_result) out.push({ key: "grade-" + m.id, sig: m.trial_result, make: function () {
+        return h("div", { class: "note-line", text: m.trial_result });
+      } });
       if (here) out.push(cardItem(c, true));
       if (c && m.kind === "plan") out.push(message(m, c));  // the whole plan stays in sight, under its card
     });
@@ -3683,13 +3701,14 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     sync($("chat-head"), [none ? { key: "new", sig: S.project, make: function () {
       return h("div", { class: "empty" }, h("h1", { text: S.project ? "New chat" : "Pick a project first" }),
         S.project ? "Ask about this project, or say what you want done. The chat can read the project but can't change it: it hands the work to baton." : "Use the project button at the top left.");
-    } } : chat && { key: "h", sig: [chat.title, chat.model, chat.model_why], make: function () {
-      return h("div", {}, h("h1", { text: chat.title }), h("div", { class: "sub", text: "Chat model: " + chat.model + (chat.model_why ? " (" + chat.model_why + ")" : "") + ". It can read this project, not change it." }));
+    } } : chat && { key: "h", sig: [chat.title, chat.model, chat.model_why, chat.busy], make: function () {
+      return h("div", {}, h("h1", { text: chat.title }), h("div", { class: "sub", text: chat.busy ? "Chat can read this project. Workers make changes." : "Chat model: " + chat.model + (chat.model_why ? " (" + chat.model_why + ")" : "") + ". It can read this project, not change it." }));
     } }]);
     sync($("parts"), [chat && chat.parts && checklist(chat.parts, chat.id)]);
     drawCarried();
     var list = chat ? messages() : [];
-    if (chat && chat.busy) list.push({ key: "busy", sig: [chat.busy, chat.model, chat.looked, chat.reading], make: function () { return h("div", { class: "dim" }, dot("live"), chat.model + (chat.looked ? " has looked in " + plural(chat.looked, "place") : " is thinking") + " · ", live("for", chat.busy), " · ", h("button", { type: "button", class: "link", "data-k": "quiet", text: "Stop", click: function () { act("api/chat/stop", { chat: view.chat }); } }),
+    if (sending === view) list.push({ key: "sending", make: function () { return h("div", { class: "dim" }, dot("live"), "Sending your request to Baton"); } });
+    if (chat && chat.busy) list.push({ key: "busy", sig: [chat.busy, chat.progress, chat.looked, chat.reading], make: function () { return h("div", { class: "dim" }, dot("live"), chat.progress || "Baton is routing your request", chat.looked ? " · Looked in " + plural(chat.looked, "place") : "", " · ", live("for", chat.busy), " · ", h("button", { type: "button", class: "link", "data-k": "quiet", text: "Stop", click: function () { act("api/chat/stop", { chat: view.chat }); } }),
       chat.reading.map(function (r, i) { return h("div", { class: "looking" + (i === chat.reading.length - 1 ? " now" : ""), text: r }); })); } });
     if (chat && chat.onward) chat.onward.waiting.forEach(function (w) { list.push({ key: "w-" + w.id, sig: w, make: function () { return h("div", { class: "note-line" }, h("b", { text: "Waiting: " }), w.name + " · " + w.why); } }); });
     if (chat && chat.leaving) list.push(leavingLine(chat));
@@ -3776,7 +3795,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     function words(key, title, text) { if (text) part(key, title, text, function () { return h("div", { class: "words", text: text }); }); }
     function fact(name, value, more) { return h("div", {}, h("dt", { text: name }), h("dd", { class: "v" }, value), more ? h("dd", { class: "sub" }, more) : null); }
     part("facts", "", [j.model, j.model_id, j.switched, j.route, j.reason, j.created, j.last, j.last_what, j.tests, j.handoffs], function () {
-      return h("dl", { class: "facts" }, fact(on ? "Model now" : "Last model", j.model, [j.model_id && j.model_id !== j.model.split(" ")[0] ? h("div", { text: "ran as " + j.model_id }) : null, j.switched ? h("div", { text: upper(j.switched) }) : null]),
+      return h("dl", { class: "facts" }, fact("Last worker", j.model, [j.model_id && j.model_id !== j.model.split(" ")[0] ? h("div", { text: "ran as " + j.model_id }) : null, j.switched ? h("div", { text: upper(j.switched) }) : null]),
         fact("Route", j.route, j.reason), fact("Started", when(j.created)), fact("Last activity", live("ago", j.last), j.last_what), fact("Tests", j.tests), fact("Handoffs", String(j.handoffs)));
     });
     if (j.plans && j.plans !== j.switched) words("plans", "Plan usage when it started", upper(j.plans));
@@ -4304,7 +4323,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     var text = $("text").value.trim(), from = view.chat, key = "chat/" + draftOf(from), list = picsOf(key).slice(), direct = $("direct").checked, along = carriedNow();
     if ((!text && !list.length) || $("send").disabled) return;
     cut(); text = $("text").value.trim();
-    sending = true; render();
+    sending = view; render();
     alsoPosting(upload(list, from ? "&chat=" + encodeURIComponent(from) : "").then(function (tickets) {
       return call("api/chat/send", Object.assign({ chat: from, text: text, direct: direct, keep: from ? undefined : keepNew }, tickets.length ? { pictures: tickets } : {}, along ? { from: along.from, note: along.text.trim(), more: along.more.trim() } : {}));
     }).then(function (d) {

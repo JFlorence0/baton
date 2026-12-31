@@ -20,7 +20,7 @@ import threading
 import time
 import traceback
 
-from . import card, carry, chatsize, checklist, config, deleting, jobs, limits, ollama, onward, pictures, planning, prompts, resets, review, runs, search, tools, trial, watch, workers
+from . import card, carry, chatsize, checklist, config, deleting, jobs, limits, ollama, onward, pictures, planning, progress, prompts, resets, review, runs, search, tools, trial, watch, workers
 from .workers import more_than_reading
 
 NEWS_MAX = 60000     # characters of earlier conversation a session is given
@@ -197,9 +197,22 @@ class Chats:
             size = self.size(chat)
             talk = self.talking.get(chat_id, {})
             reading, active = talk.get("reading", []), talk.get("model")
+            messages = []
+            turns = {}
+            for m in chat["messages"]:
+                shown = {k: v for k, v in m.items() if k not in hidden}
+                if event := m.get("qwen_trial"):
+                    line = progress.chat_result(event, m is talk.get("turn"))
+                    if line:
+                        shown["trial_result"] = line
+                        turns[m["id"]] = shown
+                if turn := turns.pop(m.get("trial_note"), None):
+                    shown["text"] = turn.pop("trial_result")  # use the existing handoff note when present
+                messages.append(shown)
             return {"id": chat["id"], "title": chat["title"], "busy": chat["busy"], "looked": len(reading), "reading": reading[-READING_SHOWN:], "model": active or models.get(key, "Chat models off"),
+                    "progress": progress.chat(talk),
                     "model_why": "" if active else why, "parts": checklist.shown(chat, self.watch, self.moving), "size": size, "onward": self.onward.shown(chat), "leaving": deleting.leaving(chat), "undo": deleting.brief_undo(chat),
-                    "messages": [{k: v for k, v in m.items() if k not in hidden} for m in chat["messages"]]}
+                    "messages": messages}
 
     # Its size, and a new chat in time
     def size(self, chat):
@@ -370,7 +383,7 @@ class Chats:
                     chat.setdefault("steps", []).append(self.onward.again(chat, m))
                 self.save(chat)
                 return
-            self.launch(chat, m["task"], m["touches"], m["flags"], m.get("attached", ()), m.get("part"))
+            self.launch(chat, m["task"], m["touches"], m["flags"], m.get("attached", ()), m.get("part"), prepared=m.get("prepared"))
 
     def part(self, project, chat_id, key, what):
         """You ticked, unticked or removed a part of the checklist. Only the page can ask for this."""
@@ -482,6 +495,8 @@ class Chats:
                     with self.lock:  # saved now: a restart during the grade must not lose why it ended
                         turn["qwen_trial"]["stopped"] = event["stopped"]
                         self.save(chat)
+                with self.lock:
+                    talk["grading"] = True
                 answer, why = trial.judge_chat(cfg, event, turn["text"], draft,
                                                context=talk.pop("context", None), reads=talk.pop("reads", []),
                                                cancelled=lambda: talk["stopped"] or got["how"] == "stopped" or bool(chat.get("deleted")))
@@ -489,6 +504,8 @@ class Chats:
                 why = "the local model could not answer"
             with self.lock:
                 talk.pop("model", None)
+                talk.pop("plan", None)
+                talk.pop("grading", None)
                 if event:
                     turn["qwen_trial"] = event
                 if talk["stopped"] or got["how"] == "stopped" or chat.get("deleted"):
@@ -578,6 +595,10 @@ class Chats:
                     out[slot] = why
         while True:
             plan = config.plan(cfg["chat"][key], cfg)
+            with self.lock:
+                talk.pop("model", None)
+                talk.pop("plan", None)
+                talk["reading"] = []
             local = plan["tool"] == "ollama"
             name, other = f"{plan['model']} {plan['effort']}", "backup" if key == "first" else "first"
             if local:
@@ -716,6 +737,7 @@ class Chats:
                 proc = talk["proc"] = tools.launch(tool, cmd, cwd=desk, env=tools.clean_env(tool),
                     umask=tools.USER_UMASK, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, text=True, errors="replace", start_new_session=True)
                 talk["model"] = name
+                talk["plan"] = plan
             timer = threading.Timer(REPLY_SECONDS, lambda: (late.set(), end(proc)))
             timer.start()
             try:
@@ -865,10 +887,10 @@ class Chats:
                 return "not_started"
             holds = self.deleting.holds(chat)
             if to_plan and holds:
-                self.add(chat, "held", task=to_plan["task"], touches=[], flags=planning.flags(cfg), text=f"This one {holds}. Start it when you want.", **with_some(attached=to_plan.get("attached")))
+                self.add(chat, "held", task=to_plan["task"], touches=[], flags=planning.flags(cfg), prepared=name, text=f"This one {holds}. Start it when you want.", **with_some(attached=to_plan.get("attached")))
                 return "not_started"
             if to_plan:
-                self.launch(chat, to_plan["task"], [], planning.flags(cfg), to_plan.get("attached", ()))
+                self.launch(chat, to_plan["task"], [], planning.flags(cfg), to_plan.get("attached", ()), prepared=name)
                 return "not_started" if left else None
             going = self.going(chat["project"])
             for n, ask in enumerate(asked):
@@ -885,10 +907,10 @@ class Chats:
                 if holds or clash or n >= AT_ONCE:
                     why = f"This one {holds}. Start it when you want." if holds else (f"Comes after “{short(clash['task'], 80)}”. Both may change the same files, so baton doesn't run them together. "
                            "Start it when that one is done." if clash else f"Baton starts at most {AT_ONCE} jobs at once.")
-                    self.add(chat, "held", task=ask["task"], touches=ask["touches"], flags=flags, text=why, **with_some(attached=ask.get("attached"), part=part))
+                    self.add(chat, "held", task=ask["task"], touches=ask["touches"], flags=flags, prepared=name, text=why, **with_some(attached=ask.get("attached"), part=part))
                     left = True
                 else:
-                    self.launch(chat, ask["task"], ask["touches"], flags, attached=ask.get("attached", ()), part=part)
+                    self.launch(chat, ask["task"], ask["touches"], flags, attached=ask.get("attached", ()), part=part, prepared=name)
                     going.append(ask)
         return "not_started" if left else None if asked else "reply"
 
@@ -931,7 +953,7 @@ class Chats:
         with self.lock:
             return any(watch.needs_you(found[m["job"]], watch.status_of(found[m["job"]])) for m in chat["messages"] if m["kind"] == "job" and m["job"] in found)
 
-    def launch(self, chat, task, touches=(), flags=(), attached=(), part=None, job=None):
+    def launch(self, chat, task, touches=(), flags=(), attached=(), part=None, job=None, prepared=None):
         """Start one ordinary background run. flags come from this file only, never from the page or a model.
         attached names pictures of this chat, which the run copies into its own folder. job is its number, if it was given one."""
         project = chat["project"]
@@ -941,7 +963,7 @@ class Chats:
             self.deleting.ready(project)
             job = job or runs.new_id()
             checklist.started(chat, part, job, time.time())
-            m = self.add(chat, "job", job=job, task=task, touches=list(touches), flags=list(flags), starting=True, **with_some(attached=list(attached), part=part))
+            m = self.add(chat, "job", job=job, task=task, touches=list(touches), flags=list(flags), starting=True, **with_some(attached=list(attached), part=part, prepared=prepared))
             self.send_off(chat, m)
 
     def send_off(self, chat, m):
@@ -999,7 +1021,7 @@ class Chats:
     def turned_away(self, chat, m, code, text):
         """Say in the chat why a job never began. Returns the kind of message that says it."""
         chat["messages"].remove(m)
-        same = {k: m[k] for k in ("job", "task", "touches", "flags", "attached", "part") if k in m}
+        same = {k: m[k] for k in ("job", "task", "touches", "flags", "attached", "part", "prepared") if k in m}
         if code == 3:
             same["flags"] = m["flags"] + ["--reviewed"]
             self.add(chat, "refused", **same, text=text.split(" If the task only mentions them")[0])

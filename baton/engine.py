@@ -47,8 +47,9 @@ def start(cfg, project, choice, plan_text="", balanced=None, loaded=(), plan_onl
     it decides what is small itself. repairs is the failed run this one has another try at."""
     want = {"pictures": [name for name, _ in loaded], "plan_only": plan_only}
     blocked = None
+    skipped_reasons = []
     try:
-        key = startable(cfg, choice["route"], want)
+        key = startable(cfg, choice["route"], want, skipped_reasons)
     except tools.ProviderOff as e:
         # Save the routed task, plan and pictures with a Retry button, without a fake attempt.
         key, blocked = "first", str(e)
@@ -100,7 +101,8 @@ def start(cfg, project, choice, plan_text="", balanced=None, loaded=(), plan_onl
             left_out(run, blind(plan, run.state))
     if blocked:
         return paused(run, blocked)
-    return drive(run, cfg, prompts.worker(run, config.plan(route[key], cfg), cfg), resume=False)
+    return drive(run, cfg, prompts.worker(run, config.plan(route[key], cfg), cfg), resume=False,
+                 dispatch_reason=". ".join(skipped_reasons))
 
 
 def blind(plan, s):
@@ -141,12 +143,21 @@ def took_over(s):
     return bool(attempts) and attempts[-1].get("tool") != "ollama" and any(a.get("tool") == "ollama" for a in attempts)
 
 
-def qwen_successor(cfg, s):
+def qwen_successor(cfg, s, rejected=None):
     """The route's slot that takes over from Qwen now, or None."""
     def problem(plan):
-        if plan["tool"] in s["out"] + s.get("too_busy", []) or review.plan_out(None, plan["tool"], cfg):
-            return "it's out of usage"
-        return unfit(plan, s, cfg)
+        tool = plan["tool"]
+        if tool in s["out"]:
+            why = "its usage limit was reached"
+        elif tool in s.get("too_busy", []):
+            why = "the provider was still busy after waiting"
+        elif review.plan_out(None, tool, cfg):
+            why = "its usage limit was reached"
+        else:
+            why = unfit(plan, s, cfg)
+        if why and rejected is not None and plan["tool"] == "codex":
+            rejected.append(why)
+        return why
 
     return trial.takeover_slot(cfg, cfg["routes"][s["route"]], problem)
 
@@ -236,12 +247,12 @@ def paused(run, why):
     return finish(run, "error", f"{why.rstrip('.')}. Work saved. Check the usage switches and retry.")
 
 
-def startable(cfg, name, s=None):
+def startable(cfg, name, s=None, skipped=None):
     """Which of the route's choices can run here: 'first', else 'backup', else 'third', if its tool is
     installed. Raises ToolMissing, before any run exists, when none can. s holds the task's pictures, if any."""
     route, s = cfg["routes"][name], s or {}
     if trial.active(cfg):
-        return hosted_slot(cfg, name, s)
+        return hosted_slot(cfg, name, s, skipped)
     first, backup, third = (config.plan(route.get(key), cfg) for key in ("first", "backup", "third"))
     why = unfit(first, s)
     if not why:
@@ -254,6 +265,8 @@ def startable(cfg, name, s=None):
                 continue
             problem = unfit(p, s)
             if not problem:
+                if skipped is not None:
+                    skipped.extend(dict.fromkeys(reasons))
                 print(f"baton: {why}, so using {describe(p)} instead.")
                 return key
             reasons.append(problem)
@@ -263,9 +276,13 @@ def startable(cfg, name, s=None):
             raise tools.ProviderOff(f"No model on the {name} route can take this job: {reasons}{stop}")
         raise tools.ToolMissing(f"no model on the {name} route can take this job{'' if s.get('plan_only') else ' with its pictures'}: {reasons}. {'Change' if s.get('plan_only') else 'Send it without them, or change'} the route.")
     if backup and not tools.missing(backup["tool"]):
+        if skipped is not None:
+            skipped.append(f"{first['tool'].title()} is unavailable")
         print(f"baton: {first['tool']} isn't available, so using {describe(backup)} instead" + ("." if third else " (no backup for this run)."))
         return "backup"
     if third and not tools.missing(third["tool"]):
+        if skipped is not None:
+            skipped.append(f"{first['tool'].title()} and {backup['tool'].title()} are unavailable")
         print(f"baton: {first['tool']} and {backup['tool']} aren't available, so using {describe(third)} instead.")
         return "third"
     other = f"its backup {describe(backup)} can't run either" if backup else "its backup is 'stop'"
@@ -273,7 +290,7 @@ def startable(cfg, name, s=None):
     raise tools.ToolMissing(f"can't run the {name} route: {describe(first)} needs {first['tool']} ({why}), and {other}.")
 
 
-def hosted_slot(cfg, name, state):
+def hosted_slot(cfg, name, state, skipped=None):
     """Use a configured starting slot, including when a trial replaces a legacy Ollama slot."""
     reasons = []
     for key in config.hosted_slots(cfg, cfg["routes"][name]):
@@ -282,6 +299,8 @@ def hosted_slot(cfg, name, state):
         if plan["tool"] in state.get("out", []) + state.get("too_busy", []):
             problem = problem or "this plan is out of usage or busy"
         if not problem:
+            if skipped is not None:
+                skipped.extend(reasons)
             return key
         reasons.append(f"{describe(plan)}: {problem}")
     raise tools.ProviderOff(f"No hosted worker on the {name} route can take this job now ({'; '.join(reasons)})")
@@ -311,11 +330,13 @@ def resume(cfg, run, answer=None, switch=False, loaded=(), stronger=False, on=No
     trial.interrupt_worker(run)
     if not s["attempts"] and s.get("provider_blocked") and not (switch or stronger or on):
         # No worker started. Recheck all slots, including picture support, from scratch.
+        skipped = []
         try:
-            s["current"] = startable(cfg, s["route"], s)
+            s["current"] = startable(cfg, s["route"], s, skipped)
         except tools.ProviderOff as e:
             return paused(run, str(e))
-        return drive(run, cfg, prompts.worker(run, current_plan(cfg, s), cfg), resume=False)
+        return drive(run, cfg, prompts.worker(run, current_plan(cfg, s), cfg), resume=False,
+                     dispatch_reason=". ".join(skipped))
     fixing = review.fixing(s)  # whoever carries the run on is told again what there is to fix
     again = "\n\n" + prompts.review_fix(fixing["findings"]) if fixing else ""
     were_out = s["out"]
@@ -358,7 +379,9 @@ def resume(cfg, run, answer=None, switch=False, loaded=(), stronger=False, on=No
         print(f"baton: handing run {run.id} from {describe(before)} to {describe(target)}{named[other] if 'third' in route or stronger else ''}.")
         s["current"] = other
         why = "every plan it could use ran out, and this one is back" if on else f"it stopped before finishing ({stopped}) and the user asked baton to switch"
-        return drive(run, cfg, prompts.takeover(run, target, cfg, describe(before), why) + again, resume=False, allow_trial=False)
+        selected = "This provider had usage available again" if on else "You requested a handover"
+        return drive(run, cfg, prompts.takeover(run, target, cfg, describe(before), why) + again,
+                     resume=False, allow_trial=False, dispatch_reason=selected)
     now = current_plan(cfg, s)
     if now and f"{now['tool']} {now['model']}" in s.get("blind", []):  # its session never saw the pictures, so don't carry on in it
         to = alternative(cfg, s, s["current"])
@@ -531,7 +554,7 @@ def all_out(s, hit, limit, everything, three):
     return everything + reset_times(s)
 
 
-def drive(run, cfg, prompt, resume, *, allow_trial=True):
+def drive(run, cfg, prompt, resume, *, allow_trial=True, dispatch_reason=""):
     """One Grok worker runs at a time, so a run keeps Grok's turn while it's on Grok, waits included."""
     s = run.state
     run.live = changes.Live(run)
@@ -546,7 +569,7 @@ def drive(run, cfg, prompt, resume, *, allow_trial=True):
         footprint.resumed(run)
         with runs.GrokTurn() as turn:
             run.turn = turn
-            return drive_on(run, cfg, prompt, resume, turn, allow_trial=allow_trial)
+            return drive_on(run, cfg, prompt, resume, turn, allow_trial=allow_trial, dispatch_reason=dispatch_reason)
     except KeyboardInterrupt:  # Ctrl-C or `baton stop`, wherever it was: save it so it can be picked up
         trial.interrupt_worker(run)
         return finish(run, *jobs.stopped(run))
@@ -554,7 +577,7 @@ def drive(run, cfg, prompt, resume, *, allow_trial=True):
         trial.finish_shadow(run, cancel=True)  # also release the local call on an unexpected worker exception
 
 
-def drive_on(run, cfg, prompt, resume, turn, *, allow_trial=True):
+def drive_on(run, cfg, prompt, resume, turn, *, allow_trial=True, dispatch_reason=""):
     route = cfg["routes"][run.state["route"]]
     s = run.state
     s.pop("provider_blocked", None)
@@ -568,12 +591,19 @@ def drive_on(run, cfg, prompt, resume, turn, *, allow_trial=True):
         active = trial.active(cfg, at)
         why = handover_reason(previous)
         if why:  # Qwen had its one attempt: its work goes to a hosted model
-            to = qwen_successor(cfg, s)
+            rejected = []
+            to = qwen_successor(cfg, s, rejected)
             if not to:
                 return paused(run, f"{why.rstrip('.')}. No Codex or Claude choice on the {s['route']} route can take over now "
                                    "(Opus never takes over straight from Qwen)")
             s["current"] = key = to
             plan, fixing = current_plan(cfg, s), None
+            if plan["tool"] == "codex":
+                source = "Qwen" if previous_trial else "local worker"
+                dispatch_reason = f"Codex has priority for {source} takeovers"
+            else:
+                details = ", ".join(dict.fromkeys(rejected))
+                dispatch_reason = "No eligible Codex choice could take over" + (f" ({details})" if details else "")
             s["failed_checks"].pop(key, None)
             for record in reviewed.all_of(s):
                 record["handed"] = True
@@ -600,6 +630,8 @@ def drive_on(run, cfg, prompt, resume, turn, *, allow_trial=True):
             if exclusion:
                 trial.exclusion(run, cfg, target, exclusion, at, fixes=bool(fixing))
             why = trial.EXCLUSION_REASONS[exclusion] if exclusion else "the trial requires a hosted route choice"
+            if not exclusion:
+                dispatch_reason = why
             prompt = prompts.takeover(run, target, cfg, describe(plan), why) if previous else prompts.worker(run, target, cfg)
             if fixing:
                 prompt += "\n\n" + prompts.review_fix(fixing["findings"])
@@ -614,6 +646,7 @@ def drive_on(run, cfg, prompt, resume, turn, *, allow_trial=True):
                 return paused(run, f"{off}. {reason}")
             s["current"] = to
             target = current_plan(cfg, s)
+            dispatch_reason = off
             print(f"baton: {off}, so using {describe(target)} instead.")
             prompt = prompts.takeover(run, target, cfg, describe(plan), off) if s["attempts"] else prompts.worker(run, target, cfg)
             resume = False
@@ -682,9 +715,11 @@ def drive_on(run, cfg, prompt, resume, turn, *, allow_trial=True):
             continue  # the trial may have started since this slot was selected
         trial.start_shadow(run, cfg)
         try:
-            att = workers.attempt(run, key, plan, told, session, cfg, turn, shown, run.live, bool(fixing))
+            att = workers.attempt(run, key, plan, told, session, cfg, turn, shown, run.live, bool(fixing),
+                                  dispatch_reason=dispatch_reason)
         except tools.ProviderOff:
             continue  # changed during preparation, before the worker started
+        dispatch_reason = ""
         if att.get("warning") and att["warning"] not in s["warnings"]:
             s["warnings"].append(att["warning"])
         outcome = att["outcome"]

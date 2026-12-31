@@ -7,7 +7,7 @@ import json
 import os
 import re
 
-from . import engine, reviewed, testruns
+from . import engine, progress, reviewed, testruns
 from .workers import answer_text
 
 FILES = 500  # listed on a card; the totals count them all
@@ -25,7 +25,10 @@ def of(run, status, cfg):
     known = files(run)
     left = run.not_run()
     return {"id": run.id, "state": state, "title": bare(tasks.get("title", "")) or ("Plan: " + " ".join(s["task"].split())[:80] if s.get("plan_only") else ""), "task": s["task"][:300], "summary": bare(summary(s, last, status, state)),
-            "tasks": listed(tasks.get("list", []), state, status), "doing": last.get("now", "") if state == "working" else "",
+            "tasks": listed(tasks.get("list", []), state, status), "doing": last.get("now", "") if state == "working" and not last.get("ended") else "",
+            "provider": (last.get("tool") or "").capitalize(),
+            "worker_choices": progress.worker_choices(s),
+            "trial_result": progress.job_result(s, status),
             "files": known["files"][:FILES], "totals": known["totals"], "changes": known["changes"],
             "tests": {k: tests[k] for k in ("state", "count", "names", "old", "commands", "claimed")} | {"not_run": len(left)},
             "for_you": for_you(run, left), "for_you_tests": left, "decided": decided(run), "reason": reason(s, status) if state == "stopped" else "",

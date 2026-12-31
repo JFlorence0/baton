@@ -77,6 +77,7 @@ class TrialChat(ChatPage):
         self.assertEqual(reply["model"], LOCAL)
         self.assertEqual(reply["text"], ANSWER + "\n\nSources: docs/release.md:2-4, deploy.sh:1-2")
         self.assertNotIn("qwen_trial", asked)
+        self.assertEqual(asked["trial_result"], "Codex scored Qwen’s answer 9.0/10. It passed.")
         self.assertNotIn("private verdict", json.dumps(self.view(chat)))
         _, first, second = self.requests(trace)
         self.assertEqual([t["function"]["name"] for t in first["tools"]], [t["name"] for t in reader.FILE_TOOLS])
@@ -208,6 +209,7 @@ class TrialChat(ChatPage):
         chat = self.say(QUESTION)
         self.assertIn("Your message is saved", self.ended(chat)[-1]["text"])
         self.assertNotIn("takeover", self.event(chat))
+        self.assertIn("No hosted chat model took over", self.view(chat)["messages"][1]["text"])
         self.assertEqual(len(self.calls("chat")), 1)
 
     def test_missing_or_disabled_codex_leaves_claude(self):
@@ -238,6 +240,7 @@ class TrialChat(ChatPage):
             self.assertEqual(self.ended(chat)[-1]["model"], "sonnet medium")
         event = self.event(chat)
         self.assertEqual(event["reviewer"]["skip"], "plan")
+        self.assertIn("Codex reached its usage limit", self.view(chat)["messages"][1]["text"])
         self.assertEqual(handoff(self.calls("chat")[-1])["qwen_answer"], "An ungraded draft.")
 
     def test_actions_plans_pictures_and_orchestration_skip_all_local_slots(self):
@@ -292,9 +295,36 @@ class TrialChat(ChatPage):
         self.ended(chat)
         [step] = self.page.chats.all[chat]["steps"]
         self.assertEqual((step["state"], step["task"]), ("waiting", "Update docs"))
+        self.assertEqual(step["prepared"], "sonnet medium")
         self.assertEqual(self.ended(self.say(ASK, chat=chat))[-1]["text"], "Working.")
         self.assertFalse(self.calls("review"))
         self.activity(0, 0)
+
+    def test_direct_and_hosted_preparation_are_distinct(self):
+        self.scenario(chat=[block("job", task="Update docs", touches=["docs/"])])
+        hosted = self.say("Update docs")
+        job = self.ended(hosted)[-1]
+        self.assertEqual((job["kind"], job["prepared"]), ("job", "sonnet medium"))
+        direct = self.say("Update docs", direct=True)
+        self.assertFalse(self.view(direct)["busy"])
+        self.assertNotIn("prepared", self.view(direct)["messages"][-1])
+        self.assertFalse(self.calls("review"))
+
+    def test_live_hosted_answer_and_takeover(self):
+        self.scenario(chat=["hangs", "hangs"], review=[judge(HANDOFF)])
+        for text, expected in (("Update docs", "Hosted chat · Claude (sonnet)"), (QUESTION, "Sending it to Codex (gpt-6.2-sol)")):
+            if text == QUESTION:
+                self.simulate(stream(frame("A weak draft."), end()))
+            chat = self.say(text)
+            try:
+                wait_for(lambda: len(self.calls("chat")) == (2 if text == QUESTION else 1), what="the hosted call")
+                self.assertIn(expected, self.view(chat)["progress"])
+                if text == QUESTION:
+                    self.assertIn("9.0/10", self.view(chat)["messages"][1]["text"])
+            finally:
+                self.post("stop", chat=chat)
+                self.ended(chat)
+            self.assertFalse(self.view(chat)["progress"])
 
     def test_handoff_resumes_with_original_context_and_honors_cooldown(self):
         self.set_config(chat={"first": "gpt-6.2-sol medium", "backup": "sonnet medium"})
@@ -335,6 +365,11 @@ class TrialChat(ChatPage):
         self.assertEqual(self.ended(chat)[-1]["text"], "Claude answered.")
         event = self.event(chat)
         self.assertEqual((event["hosted_calls"], event["handoff_to"]), (2, "gpt-6.2-sol medium"))
+        self.open_page()
+        note = self.view(chat)["messages"][1]["text"]
+        self.assertIn("9.0/10", note)
+        self.assertIn("Claude (sonnet) took over", note)
+        self.assertNotIn("private verdict", note)
         self.assertEqual((event["takeover"]["slot"], event["takeover"]["tool"], event["takeover"]["finished"]),
                          ("first", "claude", True))
         first, second = self.calls("chat")
@@ -362,6 +397,7 @@ class TrialChat(ChatPage):
         event = self.event(chat)
         self.assertNotIn("pending_draft", event)
         self.assertEqual((event["hosted_calls"], event["takeover"]["finished"]), (3, True))
+        self.assertIn("Codex (gpt-6.2-sol) took over", self.view(chat)["messages"][1]["text"])
 
     def test_why_baton_ended_it_is_saved_before_the_grade_starts(self):
         self.scenario(chat=["Hosted."])
@@ -401,6 +437,7 @@ class TrialChat(ChatPage):
         trace = self.simulate("hang")
         chat = self.say(ASK)
         wait_for(lambda: trace.exists() and len(trace.read_text().splitlines()) == 2)
+        self.assertIn("Sending to Qwen via Ollama", self.view(chat)["progress"])
         self.post("stop", chat=chat)
         self.assertEqual(self.ended(chat)[-1]["text"], "You stopped the answer.")
         self.assertEqual(self.event(chat)["reviewer"]["status"], "interrupted")
@@ -421,6 +458,7 @@ class TrialChat(ChatPage):
         self.local()
         chat = self.say(ASK)
         wait_for((self.fake / "reviewing").exists)
+        self.assertEqual(self.view(chat)["progress"], "Codex is grading Qwen’s answer")
         self.post("stop", chat=chat)
         _, note = self.ended(chat)
         self.assertEqual(note["text"], "You stopped the answer.")

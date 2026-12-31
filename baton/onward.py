@@ -116,7 +116,7 @@ class Onward:
                 self.chats.add(chat, "note", text=f"The chat changed its checklist in a way baton doesn't accept ({why}), so that was left out.")
             refs, bad = self.ask(chat, questions)
             wrong += bad + [why for why in (self.change(chat, c, refs, own) for c in changes) if why]
-            wrong += self.add(chat, asks, refs)
+            wrong += self.add(chat, asks, refs, name)
             for why in wrong if own else []:
                 self.chats.add(chat, "note", text=f"The chat asked for something in a way baton doesn't accept ({why}), so that was left out.")
             if wrong and own:
@@ -144,7 +144,7 @@ class Onward:
         self.chats.heard(chat, "decisions")
         return {i["id"]: f"{m['id']}/{i['id']}" for i in items}, wrong
 
-    def add(self, chat, asks, refs):
+    def add(self, chat, asks, refs, prepared=None):
         """Queue jobs. Returns what couldn't be taken over, in words."""
         fresh, wrong = [], []
         new = [ask["part"] for ask in asks if ask.get("part") and not checklist.named(chat, ask["part"]) and not re.fullmatch(r"p\d+", ask["part"])]
@@ -155,6 +155,8 @@ class Onward:
             if why:
                 wrong.append(why)
             else:
+                if prepared:
+                    step["prepared"] = prepared
                 fresh.append(step)
         needed = {ref for s in fresh for ref in s["needs"]}
         for ref in refs.values():  # a decision nobody named: then everything asked for with it waits
@@ -194,7 +196,7 @@ class Onward:
         chat["queued"] = chat.get("queued", 0) + 1
         part = checklist.of(chat, m.get("part"))
         return {"id": f"s{chat['queued']}", "name": part["name"] if part else chats.short(m["task"], 80), "task": m["task"], "touches": m["touches"], "flags": [f for f in m["flags"] if f != "--keep-going"],
-                "attached": list(m.get("attached", ())), "part": m.get("part") if part else None, "after": [], "needs": [], "free": True, "state": "waiting", "job": None, "jobs": [], "repairs": 0, "why": "", "made": self.clock()}
+                "attached": list(m.get("attached", ())), "prepared": m.get("prepared"), "part": m.get("part") if part else None, "after": [], "needs": [], "free": True, "state": "waiting", "job": None, "jobs": [], "repairs": 0, "why": "", "made": self.clock()}
 
     def links(self, chat, ask, refs):
         """(the parts it comes after, the decisions it needs, None), or what's wrong."""
@@ -559,7 +561,7 @@ class Onward:
         s.update(state="starting", job=job, jobs=s["jobs"] + [job], why="repairing it" if s["repairs"] else "", sent=0)
         s.pop("ended", None)
         try:
-            self.chats.launch(chat, task, s["touches"], flags, s["attached"], s["part"], job)
+            self.chats.launch(chat, task, s["touches"], flags, s["attached"], s["part"], job, prepared=s.get("prepared"))
         except chats.No as e:
             s.update(state="failed", why=str(e).rstrip("."), jobs=s["jobs"][:-1], job=s["jobs"][-2] if len(s["jobs"]) > 1 else None, ended=self.clock())
             self.chats.add(chat, "note", text=f"{quote(s['name'])} couldn't start: {e}")

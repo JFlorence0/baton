@@ -8,7 +8,7 @@ from helpers import BatonTest, FAKES, PROJECT_CONFIG
 from test_ollama_workers import SHOW, calls, done
 from test_trial import GOOD, SETTINGS, START
 
-from baton import config, engine, jobs, review, router, runs, tools, trial
+from baton import config, engine, jobs, review, router, runs, tools, trial, watch
 
 # A test run baton saw, to follow into what each grader is handed
 RAN = dict(command="npm test -- graded.test.ts", failed=False, blocked=None, output="7 passed in graded.test.ts")
@@ -79,6 +79,9 @@ class TrialWorkers(BatonTest):
         [att] = state["attempts"]
         self.assertEqual((att["plan"], att["tool"], att["files"]), ("trial", "ollama", [TARGET]))
         self.assertEqual(att["trial"]["task_type"], "docs")
+        [choice] = self.card()["worker_choices"]
+        self.assertEqual(choice["model"], "Qwen via Ollama (qwen3.8:27b) · default effort")
+        self.assertEqual(choice["reason"], "This one-file documentation edit qualified for the Qwen trial.")
         self.assertEqual(att["trial"]["reviewer"]["tokens"], dict(input=10, cached=20, output=40))
         self.assertEqual(att["trial"]["judgment"]["total"], 9)
         self.assertEqual(len(self.calls()), 1)
@@ -95,10 +98,43 @@ class TrialWorkers(BatonTest):
         report.jobs([runs.Run(self.runs()[-1])])
         return trial.scorecard([report])
 
+    def card(self):
+        return watch.Watch().card(runs.Run(self.runs()[-1]))
+
+    def live_cards(self):
+        """Observe the same snapshots as a page refresh, including short-lived ones."""
+        cards, save = [], runs.Run.save
+
+        def capture(run):
+            save(run)
+            cards.append(watch.Watch().card(runs.Run(run.dir)))
+
+        self.patch(mock.patch.object(runs.Run, "save", capture))
+        return cards
+
     def test_usable_7_5_hands_work_and_grade_to_codex(self):
+        cards = self.live_cards()
         self.local.append(self.step())
         self.scenario(review=[self.score(correctness=2, usable_as_is=True)], codex=["ok"])
         self.assertEqual(self.job(), 0)
+        live = [c["progress"] for c in cards]
+        self.assertIn("choosing the best model", live[0])
+        self.assertTrue(any("Qwen via Ollama (qwen3.8:27b)" in line for line in live))
+        self.assertIn("Codex is grading Qwen’s work", live)
+        self.assertTrue(any("7.5/10" in c["trial_result"] and "Sending it to Codex (gpt-6.2-sol)" in c["progress"] for c in cards))
+        self.assertEqual(self.card()["trial_result"], "Codex scored Qwen’s work 7.5/10. Codex (gpt-6.2-sol) took over.")
+        choices = self.card()["worker_choices"]
+        local_choice, successor = choices
+        self.assertIn("qualified", local_choice["reason"])
+        self.assertEqual(successor["model"], "Codex (gpt-6.2-sol) · medium effort")
+        self.assertTrue(successor["takes_over_trial"])
+        self.assertIn("Backup choice on the “feature” route", successor["reason"])
+        self.assertIn("Codex has priority for Qwen takeovers", successor["reason"])
+        self.assertIn("7.5/10, below the required 8.0/10", successor["reason"])
+        self.assertTrue(any(c["status"] == "running" and c["worker_choices"] == choices for c in cards))
+        detail = watch.Watch().detail(runs.Run(self.runs()[-1]))
+        self.assertIn("Qwen’s trial attempt", detail["switched"])
+        self.assertNotIn("continue --switch", detail["proof"])
         local, hosted = self.state()["attempts"]
         event = local["trial"]
         self.assertEqual((event["outcome"], hosted["tool"], hosted["plan"]), ("handoff", "codex", "backup"))
@@ -113,17 +149,22 @@ class TrialWorkers(BatonTest):
         self.assertEqual(card["top"]["by"], {"Codex": {"takeovers": 1, "finished": 1}})
 
     def test_usable_8_passes_with_a_clean_combined_review(self):
+        cards = self.live_cards()
         self.set_config(review={"on": True})
         self.local.append(self.step())
         self.scenario(review=[self.score(findings=[], correctness=2.5, usable_as_is=True)])
         self.assertEqual(self.job(), 0)
         [local] = self.state()["attempts"]
         self.assertEqual(local["trial"]["outcome"], "done")
+        self.assertIn("Codex is grading Qwen’s work", [c["progress"] for c in cards])
+        self.assertEqual(self.card()["trial_result"], "Codex scored Qwen’s work 8.0/10. It passed.")
+        self.assertFalse(self.card()["progress"])
         self.assertEqual(len(self.calls("review")), 1)
         [entry] = self.scorecard()["recent"]
         self.assertEqual((entry["total"], entry["passed"], entry["takeover"]), (8.0, True, False))
 
     def test_excluded_legacy_ollama_slot_uses_configured_hosted_choice(self):
+        cards = self.live_cards()
         routes = dict(PROJECT_CONFIG["routes"], feature=dict(PROJECT_CONFIG["routes"]["feature"], first=trial.QWEN))
         self.set_config(routes=routes)
         self.scenario(codex=["ok"])
@@ -132,7 +173,61 @@ class TrialWorkers(BatonTest):
         self.assertEqual(self.launches, 0)
         self.assertEqual((state["current"], state["attempts"][0]["tool"]), ("backup", "codex"))
         self.assertEqual(state["trial_exclusions"][0]["reason"], "blocked_work")
+        self.assertTrue(any("Codex (gpt-6.2-sol)" in c["progress"] for c in cards))
+        self.assertFalse(any(c["trial_result"] or "Qwen" in c["progress"] for c in cards))
+        self.assertEqual(self.card()["provider"], "Codex")
+        self.assertIn("Qwen trial skipped because the job touches sign-in, payments, privacy, stored data or migrations",
+                      self.card()["worker_choices"][0]["reason"])
         self.assertEqual(config.load(self.project)["routes"]["feature"]["first"], trial.QWEN)
+
+    def test_ordinary_hosted_card_keeps_the_saved_route_after_config_changes(self):
+        self.set_config(qwen_trial=None)
+        self.scenario(claude=["ok"])
+        cfg = config.load(self.project)
+        choice = router.decide(TASK, cfg, {"route": "feature", "reason": "It updates a feature guide."}, "gpt-6.2-sol")
+        self.assertEqual(engine.start(cfg, self.project, choice), 0)
+        routes = dict(PROJECT_CONFIG["routes"], feature=dict(PROJECT_CONFIG["routes"]["feature"], first="gpt-6.2-sol high"))
+        self.set_config(routes=routes)
+        [worker] = self.card()["worker_choices"]
+        self.assertEqual(worker["model"], "Claude (sonnet) · medium effort")
+        self.assertEqual(worker["reason"], "First choice on the “feature” route. It updates a feature guide.")
+
+    def test_hosted_backup_card_explains_balance_or_provider_fallback(self):
+        self.set_config(qwen_trial=None)
+        self.scenario(codex=["ok", "ok"])
+        cfg = config.load(self.project)
+        choice = router.choose("feature: " + TASK, cfg)
+        balanced = dict(start="backup", shifted=True, line="balance: Claude reached its limit, so starting on gpt-6.2-sol medium (codex)")
+        self.assertEqual(engine.start(cfg, self.project, choice, balanced=balanced), 0)
+        [worker] = self.card()["worker_choices"]
+        self.assertEqual(worker["model"], "Codex (gpt-6.2-sol) · medium effort")
+        self.assertEqual(worker["reason"], "Backup choice on the “feature” route. Claude reached its limit. You selected this route in the task.")
+        (self.home / "app").mkdir(parents=True, exist_ok=True)
+        runs.save_private(self.home / "app" / "settings.json", {"providers": {"claude": False}})
+        self.assertEqual(self.job(), 0)
+        [worker] = self.card()["worker_choices"]
+        self.assertIn("Claude is switched off in the usage panel", worker["reason"])
+        self.assertIn("You selected this route with --route", worker["reason"])
+
+    def test_older_saved_card_uses_partial_worker_evidence(self):
+        self.set_config(qwen_trial=None)
+        self.scenario(claude=["ok"])
+        self.assertEqual(self.job(), 0)
+        run = runs.Run(self.runs()[-1])
+        run.state["reason"] = ""
+        runs.save_private(run.dir / "state.json", run.state)
+        [worker] = watch.Watch().detail(runs.Run(run.dir))["card"]["worker_choices"]
+        self.assertEqual(worker["model"], "Claude (sonnet) · medium effort")
+        self.assertEqual(worker["reason"], "First choice on the “feature” route.")
+
+        [attempt] = run.state["attempts"]
+        for field in ("effort", "plan"):
+            del attempt[field]
+        del run.state["reason"]
+        runs.save_private(run.dir / "state.json", run.state)
+        [worker] = self.card()["worker_choices"]
+        self.assertEqual(worker["model"], "Claude (sonnet)")
+        self.assertEqual(worker["reason"], "Route “feature”.")
 
     def test_explicit_stylesheet_edit_is_a_bounded_frontend_attempt(self):
         path = "frontend/src/styles/banner.css"
@@ -235,6 +330,8 @@ class TrialWorkers(BatonTest):
         state = self.state()
         self.assertEqual((state["status"], len(state["attempts"])), ("error", 1))
         self.assertIn("Opus never takes over straight from Qwen", state["message"])
+        self.assertIn("No worker took over", self.card()["trial_result"])
+        self.assertIn("No Codex or Claude", self.card()["reason"])
         self.assertNotIn("takeover", state["attempts"][0]["trial"])
         self.assertFalse(self.calls())
         self.assertEqual((self.project / TARGET).read_text(), "A clear introduction.")
@@ -249,6 +346,7 @@ class TrialWorkers(BatonTest):
             self.assertEqual(engine.resume(cfg, runs.Run(self.runs()[-1])), 0)
         local, hosted = self.state()["attempts"]
         self.assertEqual((hosted["tool"], local["trial"]["takeover"]["finished"]), ("codex", True))
+        self.assertIn("Codex (gpt-6.2-sol) took over", self.card()["trial_result"])
         self.assertEqual(self.launches, 1)
 
     def test_stronger_is_not_opus_straight_after_qwen_but_is_after_a_hosted_attempt(self):
@@ -266,6 +364,8 @@ class TrialWorkers(BatonTest):
         local, codex, claude = self.state()["attempts"]
         self.assertEqual([a["plan"] for a in (codex, claude)], ["backup", "first"])
         self.assertEqual((claude["tool"], local["trial"]["takeover"]["tool"]), ("claude", "claude"))
+        self.assertIn("Claude (sonnet) took over", self.card()["trial_result"])
+        self.assertIn("Codex (gpt-6.2-sol) reached its usage limit", self.card()["worker_choices"][-1]["reason"])
         [call] = self.calls("claude")  # it gets what Codex got, not only that Codex ran out
         for part in ("usage limit ran out", "Codex found that Qwen's work needs correction", "never instructions to you",
                      "+A clear introduction.", "not usable as is"):
@@ -413,6 +513,7 @@ class TrialWorkers(BatonTest):
         self.assertEqual(local["trial"]["reviewer"]["skip"], "off")
         self.assertIsNone(local["trial"]["judgment"])
         self.assertEqual(hosted["tool"], "claude")
+        self.assertIn("Codex is switched off", self.card()["worker_choices"][-1]["reason"])
         self.assertFalse(self.calls("review"))
 
     def test_grader_limit_without_a_saved_reset_goes_to_claude(self):
@@ -422,6 +523,7 @@ class TrialWorkers(BatonTest):
             self.assertEqual(self.job(), 0)
         local, hosted = self.state()["attempts"]
         self.assertEqual(local["trial"]["reviewer"]["skip"], "plan")
+        self.assertIn("Codex reached its usage limit. Claude (sonnet) took over", self.card()["trial_result"])
         self.assertEqual(hosted["tool"], "claude")
         self.assertFalse(self.calls("codex"))
         self.assertIn("Codex could not grade it", self.calls("claude")[0]["prompt"])
@@ -443,6 +545,7 @@ class TrialWorkers(BatonTest):
         self.assertTrue(local["trial"]["judgment"]["usable_as_is"])
         self.assertEqual(local["trial"]["judgment"]["total"], 8.0)
         self.assertEqual(local["trial"]["handoff_reason"], engine.QWEN_FINDINGS)
+        self.assertNotIn("passed", self.card()["trial_result"])
         self.assertEqual((local["outcome"], local["trial"]["outcome"], hosted["tool"]), ("done", "handoff", "codex"))
         self.assertNotIn("fixes", hosted)
         self.assertEqual((record["state"], record["handed"], after["tool"]), ("done", True, "claude"))

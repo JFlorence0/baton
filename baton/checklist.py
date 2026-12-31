@@ -112,13 +112,20 @@ def press(chat, key, what):
     return True
 
 
-def shown(chat, seen):
+def shown(chat, seen, moving=()):
     """The list as the page shows it, or None. Every state comes from the jobs, unless the person set it."""
     plan = chat.get("parts")
     if not plan:
         return None
-    runs = {r.id: r for r in seen.runs()}
-    return {"title": plan["title"], "parts": [dict(one(p, chat, runs, seen), key=f"{plan['n']}/{p['id']}", id=p["id"], name=p["name"], **waits(p, f"{plan['n']}/{p['id']}", chat)) for p in plan["parts"]]}
+    runs = {r.id: r for r in seen.runs() if r.state["project"] == chat["project"]}
+    return {"title": plan["title"], "parts": [row(p, chat, runs, seen, moving) for p in plan["parts"]]}
+
+
+def row(part, chat, runs, seen, moving):
+    key = f"{chat['parts']['n']}/{part['id']}"
+    out = one(part, chat, runs, seen, moving)
+    out.update(waits(part, key, chat))
+    return dict(out, key=key, id=part["id"], name=part["name"])
 
 
 def waits(part, key, chat):
@@ -138,7 +145,7 @@ def waits(part, key, chat):
     return {}
 
 
-def one(part, chat, runs, seen):
+def one(part, chat, runs, seen, moving=()):
     jobs = [look(j, chat, runs, seen) for j in part["jobs"]]
     # A job that began after another had ended is another try at it. Jobs that ran side by side all count.
     now = [j for i, j in enumerate(jobs) if not any(later["at"] >= j["ended"] for later in jobs[i + 1:])]
@@ -147,11 +154,22 @@ def one(part, chat, runs, seen):
     cards = [j["card"] for j in jobs if j["card"]]
     counted = [c["totals"] for c in cards if "added" in c["totals"]]
     out.update(job=next((j["id"] for j in ([first] if first else []) + now[::-1] if j["card"]), None), files=len({f["path"] for c in cards for f in c["files"]}))
+    key = f"{chat['parts']['n']}/{part['id']}"
+    if not any(j["id"] in moving or j["state"] in ("working", "waiting") for j in now):
+        out["mark_done_jobs"] = mark_done_jobs(chat, key, now)
     if counted:
         out.update(added=sum(t["added"] for t in counted), removed=sum(t["removed"] for t in counted))
     if part["set"]:
         out.update(state=part["set"], note="ticked by you" if part["set"] == "done" else "unticked by you")
     return out
+
+
+def mark_done_jobs(chat, key, current):
+    """Current failed jobs for this exact part, while the part has no job being picked up or waiting for an answer."""
+    if chat.get("keep", True) and any(s["part"] == key and s["state"] in ("starting", "resuming", "asking", "out", "cut", "held") for s in chat.get("steps", [])):
+        return []
+    owned = {m["job"] for m in chat["messages"] if m["kind"] == "job" and m.get("part") == key}
+    return [j["id"] for j in reversed(current) if j["id"] in owned and j["state"] == "failed" and j["card"]]
 
 
 def look(job, chat, runs, seen):

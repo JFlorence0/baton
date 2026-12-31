@@ -39,7 +39,8 @@ def due(run, cfg):
     s = run.state
     if not cfg["review"]["on"] or s.get("plan_only") or not s["attempts"]:
         return False
-    if any(reviewed.final(r) for r in reviewed.all_of(s)):
+    # A review of work that was then handed over from Qwen isn't the job's one: what took over gets its own.
+    if any(reviewed.final(r) and not r.get("handed") for r in reviewed.all_of(s)):
         return False
     return s["route"] in cfg["review"]["on_for"] or sensitive(run, cfg)  # sensitive wins over the off list
 

@@ -6,10 +6,11 @@ import unittest
 from unittest import mock
 
 from app_helpers import wait_for
+from browser import CHROME_FLAGS
 from test_chats import ChatTest, request
 from test_dashboard import CHROME, NASTY, NASTY_ANSWER
-from test_onward import Pretend
-from baton import cli, config, engine
+from test_onward import Pretend, job, parts
+from baton import app, chats, cli, config, engine
 
 
 class JobTargets(Pretend):
@@ -46,6 +47,80 @@ class JobTargets(Pretend):
         self.assertIsNone(args.touches)
         self.assertIsNone(cli.parser().parse_args(cli.run_argv(args)).touches)
         self.assertFalse(args.reviewed or args.route)
+
+
+class MarkPartDone(Pretend):
+    def setUp(self):
+        super().setUp()
+        self.page = app.App.__new__(app.App)
+        self.page.chats, self.page.watch = self.chats, self.watch
+        self.page.settings = {"project": str(self.project.resolve()), "seen": {"since": 0, "jobs": {}}}
+
+    def act(self, action, **body):
+        return self.page.act("api/" + action, dict(project=self.page.project, **body))
+
+    def test_dismissed_failure_can_complete_the_exact_part_and_unblock_its_dependents(self):
+        self.says(parts("a", "b", "c") + job("a") + job("b", after=["a"]))
+        with mock.patch.object(chats.time, "time", side_effect=lambda: self.now):
+            first = self.ends("a", "not_finished")
+        with self.assertRaises(chats.No):
+            self.act("job/mark-part-done", job=first)
+        failed = self.ends("a", "checks_failed", tests=[{"command": "python3 -m unittest test_example", "failed": True, "before_edits": False,
+                                                        "found": {"failed": 1, "names": ["test_example.test_one"]}}])
+        self.assertEqual(self.started(), ["a", "a"])
+        self.assertEqual(self.page.job({"id": failed})["card"]["job_part"], {"key": "1/p1", "done": False})
+        self.act("job/dismiss", job=failed)
+        before = self.page.job({"id": failed})
+        state = self.home / "runs" / failed / "state.json"
+        saved = state.read_bytes()
+        self.assertTrue(before["dismissed"])
+        self.assertEqual(before["card"]["tests"]["names"], ["test_example.test_one"])
+        self.assertEqual(before["card"]["job_part"], {"key": "1/p1", "done": False})
+        self.assertEqual(self.page.chat({"id": self.chat["id"]})["parts"]["parts"][0]["mark_done_jobs"], [failed])
+        with self.assertRaises(chats.No):
+            self.act("job/mark-part-done", job=first)
+        for _ in range(2):
+            self.act("job/mark-part-done", job=failed, chat="elsewhere", part="1/p3")
+        after = self.page.job({"id": failed})
+        self.assertEqual(after["card"].pop("job_part"), {"key": "1/p1", "done": True})
+        before["card"].pop("job_part")
+        self.assertEqual(after, before)
+        self.assertEqual(state.read_bytes(), saved)
+        self.assertEqual(self.shown()["a"], ("done", "ticked by you"))
+        self.assertEqual(self.shown()["c"], ("open", ""))
+        self.tick()
+        self.assertEqual(self.started(), ["a", "a", "b"])
+        self.act("chat/part", chat=self.chat["id"], part="1/p1", do="untick")
+        self.assertEqual(self.shown()["a"], ("open", "unticked by you"))
+        self.assertFalse(self.page.job({"id": failed})["card"]["job_part"]["done"])
+
+    def test_rejects_ineligible_jobs_and_preserves_migration_confirmation(self):
+        self.says(parts("schema", "a", "b") + job("schema") + job("a", after=["schema"], needs_migration=False)
+                  + job("b", after=["a"]) + request("unlinked", "other/"))
+        unlinked = self.ends("unlinked", "not_finished", provider_blocked=True)
+        schema = self.ends("schema", migrations=[{"file": "db/2.sql", "command": "make migrate"}])
+        self.begins("a")
+        for invalid in (schema, unlinked, self.job_of("a")):
+            self.assertIsNone(self.page.job({"id": invalid})["card"]["job_part"])
+            with self.assertRaises(chats.No):
+                self.act("job/mark-part-done", job=invalid)
+        self.fails("a")
+        failed = self.job_of("a")
+        self.page.settings["project"] = str(self.tmp)
+        with self.assertRaises(chats.No):
+            self.act("job/mark-part-done", job=failed)
+        self.page.settings["project"] = self.chat["project"]
+        self.act("job/mark-part-done", job=failed)
+        self.tick()
+        [migration] = self.kinds("migration")
+        self.assertFalse(migration.get("done"))
+        self.assertEqual(self.why("b"), "waits until you've run the migration of “schema”")
+        self.act("chat/migrated", chat=self.chat["id"], message=migration["id"])
+        self.tick()
+        self.assertEqual(self.started()[-1], "b")
+        self.act("chat/part", chat=self.chat["id"], part="1/p2", do="remove")
+        with self.assertRaises(chats.No):
+            self.act("job/mark-part-done", job=failed)
 
 
 class JobButtons(ChatTest):
@@ -156,7 +231,7 @@ class JobButtons(ChatTest):
 @unittest.skipUnless(CHROME, "needs Chrome or Chromium to run the page (set BATON_TEST_CHROME)")
 class InABrowser(ChatTest):
     def seen(self, where):
-        return subprocess.run([CHROME, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={self.tmp / 'chrome'}", "--virtual-time-budget=4000",
+        return subprocess.run([CHROME, *CHROME_FLAGS, f"--user-data-dir={self.tmp / 'chrome'}", "--virtual-time-budget=4000",
                                "--dump-dom", self.link(where)], capture_output=True, text=True, timeout=60).stdout
 
     def test_hostile_text_shows_as_text_in_a_chat_and_a_job(self):

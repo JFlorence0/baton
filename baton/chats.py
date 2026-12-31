@@ -20,7 +20,7 @@ import threading
 import time
 import traceback
 
-from . import card, carry, chatsize, checklist, config, deleting, jobs, limits, ollama, onward, pictures, planning, prompts, resets, runs, search, tools, trial, watch, workers
+from . import card, carry, chatsize, checklist, config, deleting, jobs, limits, ollama, onward, pictures, planning, prompts, resets, review, runs, search, tools, trial, watch, workers
 from .workers import more_than_reading
 
 NEWS_MAX = 60000     # characters of earlier conversation a session is given
@@ -41,7 +41,7 @@ class No(Exception):
 class Chats:
     def __init__(self, seen, clock=time.time):
         self.lock = threading.RLock()
-        self.watch = seen
+        self.watch, self.clock = seen, clock
         self.heard = lambda chat, what, job=None: None  # told when an answer ends, and what a chat that keeps going has to say; see sounds.py
         self.whole = set()  # chats that are being changed in several steps, and saved once at the end
         self.onward = onward.Onward(self, clock)
@@ -67,12 +67,17 @@ class Chats:
                 if event and event["reviewer"]["status"] == "pending":
                     trial.outcome(event, "interrupted")
                     event["reviewer"].update(status="interrupted", skip="interrupted")
+                trial.record_chat_takeover(chat, event)
                 if chat.get("deleted"):
                     continue
                 if onward.on(chat):
                     self.onward.cut_short(chat)
+                    if event and not chat.get("again"):
+                        event.pop("pending_draft", None)
                     self.save(chat)
                     continue
+                if event:
+                    event.pop("pending_draft", None)
                 self.add(chat, "note", text="The page was closed before the chat answered. Send a message to carry on.")
 
     # Saved chats
@@ -96,7 +101,7 @@ class Chats:
     def add(self, chat, kind, **more):
         with self.lock:
             chat["count"] += 1
-            message = dict(more, id=f"m{chat['count']}", n=chat["count"], kind=kind, at=time.time())
+            message = dict(more, id=f"m{chat['count']}", n=chat["count"], kind=kind, at=self.clock())
             chat["messages"].append(message)
             chat["updated"] = message["at"]
             self.save(chat)
@@ -156,11 +161,13 @@ class Chats:
                         hosted_history(chat, report)
         return {"chat_replies": replies, "chat_rerouted": rerouted}
 
-    def listed(self, project, briefs):
+    def listed(self, project, briefs, every=None):
         """This project's chats for the list, newest first, each with its jobs, newest first."""
+        tonight = self.deleting.tonight(project, self.watch.runs() if every is None else every)
         with self.lock:
             mine = sorted((c for c in self.all.values() if c["project"] == project), key=lambda c: -c["updated"])
-            return [{"id": c["id"], "title": c["title"], "updated": c["updated"], "asks": self.onward.asks(c), "busy": bool(c["busy"]),
+            return [{"id": c["id"], "title": c["title"], "updated": c["updated"], "expires": tonight.get(c["id"]),
+                     "asks": self.onward.asks(c), "busy": bool(c["busy"]),
                      "going": self.busy_itself(c), "leaving": deleting.leaving(c), "undo": deleting.brief_undo(c),
                      "jobs": [b for b in (briefs.get(m["job"]) or starting(m) for m in reversed(c["messages"]) if m["kind"] == "job") if b]} for c in mine]
 
@@ -191,7 +198,7 @@ class Chats:
             talk = self.talking.get(chat_id, {})
             reading, active = talk.get("reading", []), talk.get("model")
             return {"id": chat["id"], "title": chat["title"], "busy": chat["busy"], "looked": len(reading), "reading": reading[-READING_SHOWN:], "model": active or models.get(key, "Chat models off"),
-                    "model_why": "" if active else why, "parts": checklist.shown(chat, self.watch), "size": size, "onward": self.onward.shown(chat), "leaving": deleting.leaving(chat), "undo": deleting.brief_undo(chat),
+                    "model_why": "" if active else why, "parts": checklist.shown(chat, self.watch, self.moving), "size": size, "onward": self.onward.shown(chat), "leaving": deleting.leaving(chat), "undo": deleting.brief_undo(chat),
                     "messages": [{k: v for k, v in m.items() if k not in hidden} for m in chat["messages"]]}
 
     # Its size, and a new chat in time
@@ -279,7 +286,7 @@ class Chats:
             old = self.get(project, carried["from"]) if carried else None
             loaded = [pictures.read(path) for path in self.waiting.paths(tickets or [], ("chat", project, chat_id or ""))]
             if not chat:
-                now = time.time()
+                now = self.clock()
                 chat = {"id": runs.new_id(), "project": project, "title": short(text, 70) or counted(loaded).capitalize(), "created": now, "updated": now, "count": 0,
                         "messages": [], "sessions": {}, "reported": {}, "busy": None, "first_back": 0, "keep": keep}
                 self.all[chat["id"]] = chat
@@ -295,6 +302,10 @@ class Chats:
                 if (carried["text"] or carried["more"]) and self.plan_left(old):  # its parts still need the plan, so it comes along whole
                     planning.keep(chat, old["plan"]["run"])
                     self.add(chat, "plan", text=planning.text(old["plan"]["run"]))
+            if not direct:
+                event = (onward.asked(chat) or {}).get("qwen_trial")
+                if event:
+                    event.pop("pending_draft", None)
             self.add(chat, "you", text=text, direct=direct, **with_some(pictures=names, carried=self.taken(old, carried) if old else None))
             chat["again"] = chat.get("again") if direct else None  # what you say now is answered with it
             if direct and onward.on(chat):
@@ -350,7 +361,7 @@ class Chats:
             self.deleting.free(chat)
             if not onward.on(chat):
                 self.deleting.ready(project)
-            m["done"] = time.time()
+            chat["updated"] = m["done"] = self.clock()
             if onward.on(chat):
                 s = onward.step_of(chat, m.get("job")) if m.get("job") else None
                 if s and s["state"] == "refused":
@@ -369,7 +380,27 @@ class Chats:
                 self.onward.unlist(chat, key)
             if not checklist.press(chat, key, what):
                 raise No("That part isn't on the list any more.")
+            chat["updated"] = self.clock()
             self.save(chat)
+
+    def job_part(self, project, chat, job):
+        """The current part this job can manually complete. Called with the chats' lock held."""
+        if not chat or chat["project"] != project or deleting.leaving(chat) or deleting.in_undo(chat):
+            return None
+        message = next((m for m in chat["messages"] if m["kind"] == "job" and m["job"] == job), None)
+        part = checklist.of(chat, message and message.get("part"))
+        if part:
+            found = {r.id: r for r in self.watch.runs() if r.state["project"] == project}
+            if job in checklist.one(part, chat, found, self.watch, self.moving).get("mark_done_jobs", ()):
+                return {"key": message["part"], "done": part["set"] == "done"}
+
+    def mark_part_done(self, project, job):
+        with self.lock:
+            chat = self.jobs().get(job)
+            part = self.job_part(project, chat, job)
+            if not part:
+                raise No("That job can't mark a checklist part done.")
+            self.part(project, chat["id"], part["key"], "tick")
 
     def control(self, project, chat_id, what):
         """Keep going on or off, Pause, Carry on and Stop all. Only the page can ask for this."""
@@ -395,10 +426,14 @@ class Chats:
             self.add(chat, "note", text=f"The chat couldn't answer: {e if isinstance(e, (config.ConfigError, tools.ToolMissing)) else type(e).__name__}.")
         finally:
             with self.lock:
-                self.talking.pop(chat["id"], None)
+                talk = self.talking.pop(chat["id"])
+                event = talk["turn"].get("qwen_trial")
+                trial.record_chat_takeover(chat, event)
                 chat["busy"] = None
                 if onward.on(chat):
                     ended = self.onward.answered(chat, onward.asked(chat), ended)
+                if event and not (chat.get("again") or {}).get("wait"):
+                    event.pop("pending_draft", None)
                 self.save(chat)
             if ended and not chat.get("deleted"):
                 self.heard(chat, ended)
@@ -413,12 +448,18 @@ class Chats:
         with self.lock:
             talk = self.talking[chat["id"]]
             turn = talk["turn"]
-            if active:
+            saved = turn.get("qwen_trial") or {}
+            retry = "pending_draft" in saved
+            if retry:
+                talk["takeover"] = prompts.chat_takeover(turn["text"], saved["pending_draft"], saved)
+            elif active:
                 task, why = self.trial_question(chat, turn, cfg)
                 if why and not turn.get("qwen_trial"):
                     turn.setdefault("trial_exclusion", {"reason": why, "starts_at": cfg["qwen_trial"]["starts_at"]})
             else:
                 task = "simple_chat" if cfg.get("simple_chat") and simple_question(chat) else None
+        if retry:
+            return self.answer_pair(chat, cfg, hosted=True)
         if task:
             simple = task == "simple_chat"
             plan = config.plan(cfg["simple_chat"] if simple else trial.QWEN, cfg)
@@ -435,12 +476,13 @@ class Chats:
                 got = {"how": "error", "code": getattr(e, "code", None)}
             answer = got.get("text") if got["how"] == "said" else None
             if event:
+                draft = got.get("text")
                 if got["how"] not in ("said", "stopped") and not talk["stopped"]:
                     event["stopped"] = got.get("code") or "tool_error"
                     with self.lock:  # saved now: a restart during the grade must not lose why it ended
                         turn["qwen_trial"]["stopped"] = event["stopped"]
                         self.save(chat)
-                answer, why = trial.judge_chat(cfg, event, turn["text"], answer,
+                answer, why = trial.judge_chat(cfg, event, turn["text"], draft,
                                                context=talk.pop("context", None), reads=talk.pop("reads", []),
                                                cancelled=lambda: talk["stopped"] or got["how"] == "stopped" or bool(chat.get("deleted")))
             elif not answer:
@@ -466,6 +508,11 @@ class Chats:
             with self.lock:
                 if talk["stopped"] or chat.get("deleted"):
                     return None
+                if event:
+                    # A chat that keeps going can retry this same handoff after a limit or a restart.
+                    event["pending_draft"] = draft
+                    talk["takeover"] = prompts.chat_takeover(turn["text"], draft, event)
+                    talk["codex_out"] = event["reviewer"]["skip"] == "plan"
                 if not any(m.get("trial_note") == turn["id"] for m in chat["messages"]):
                     self.add(chat, "note", trial_note=turn["id"], text=f"Passing this to hosted chat because {why}.")
         return self.answer_pair(chat, cfg, hosted=active)
@@ -495,13 +542,33 @@ class Chats:
 
     def answer_pair(self, chat, cfg, *, hosted=False):
         """Ask the first choice, or the backup while the first is out. A limit moves on to the other one, once."""
-        key, why = chat_choice(chat, cfg, hosted=hosted)
+        talk = self.talking[chat["id"]]
+        takeover = bool(talk.get("takeover"))
+        out, waits = {}, {}
+        if takeover:
+            choices = {slot: cfg["chat"][slot] for slot in ("first", "backup")}
+            for slot, name in choices.items():
+                plan = config.plan(name, cfg)
+                tool = plan["tool"]
+                if tool == "ollama" or trial.opus(plan):
+                    out[slot] = f"{name} is skipped for this handoff"
+                elif why := tools.missing(tool):
+                    out[slot] = why
+                elif ((slot == "first" and chat["first_back"] > time.time())
+                      or (tool == "codex" and talk.get("codex_out")) or review.plan_out(None, tool, cfg)):
+                    out[slot] = f"{name} hit its limit"
+
+            def next_takeover():
+                return trial.takeover_slot(cfg, {slot: name for slot, name in choices.items() if slot not in out}, lambda plan: None)
+
+            key, why = next_takeover(), " and ".join(dict.fromkeys(out.values()))
+        else:
+            key, why = chat_choice(chat, cfg, hosted=hosted)
         if not key:
             retry = "Send another when a hosted model is available." if hosted else "Switch one on and send another to try again."
             self.add(chat, "note", text=f"No chat model can answer now: {why}. Your message is saved. {retry}")
             return "no_reply"
-        out, waits = {}, {}
-        if hosted:
+        if hosted and not takeover:
             # Never cycle back to an Ollama, disabled or cooling first slot.
             choices = config.hosted_slots(cfg, cfg["chat"], ("first", "backup"))
             for slot in ("first", "backup"):
@@ -520,15 +587,28 @@ class Chats:
                 got = self.try_model(chat, key, plan, name, cfg)
             except tools.ProviderOff as e:
                 got = {"how": "off", "why": f"can't answer because {e}"}
+            except tools.ToolMissing as e:
+                if not takeover:
+                    raise
+                got = {"how": "missing", "why": f"can't run here ({e})"}
             if got["how"] == "said":
                 with self.lock:
-                    if (local or hosted) and self.talking[chat["id"]]["stopped"]:
+                    if chat.get("deleted"):
+                        return None
+                    if (local or hosted) and talk["stopped"]:
                         got = {"how": "stopped"}
                     else:
                         if got["older"]:
                             self.add(chat, "note", text=f"{name} was given this chat's latest {pictures.MOST} pictures. Older ones left out: {', '.join(got['older'])}.")
                         self.local_reply(chat, name)
-                        return self.said(chat, got["text"], name, got["session"])
+                        with self.together(chat) if takeover else contextlib.nullcontext():
+                            result = self.said(chat, got["text"], name, got["session"])
+                            if takeover:
+                                event = talk["turn"]["qwen_trial"]
+                                event["takeover"]["finished"] = True
+                                trial.record_chat_takeover(chat, event)
+                                event.pop("pending_draft", None)
+                            return result
             if got["how"] == "stopped":
                 self.add(chat, "note", text="You stopped the answer.")
                 return None
@@ -537,26 +617,32 @@ class Chats:
                     chat["sessions"].pop(key, None)
             if got["how"] == "lost":
                 continue
-            if got["how"] == "error":
+            if got["how"] == "error" or takeover and got["how"] == "blind":
                 why = got["why"] if local else f"{name} couldn't answer: {got['why']}"
                 self.add(chat, "note", text=f"{why.rstrip('.')}. Send a message to try again.")
                 return "no_reply"
             out[key] = f"{name} {got['why']}"
-            if key == "first" and got["how"] not in ("blind", "off"):
+            if key == "first" and got["how"] not in ("blind", "off", "missing"):
                 chat["first_back"] = got.get("back") or time.time() + AWAY
             if got.get("hit"):
                 waits[plan["tool"]] = got["hit"], got.get("back") or resets.until(plan["tool"], got["hit"], got["resets"], self.watch)
-            if other in out and waits and onward.on(chat):
+            if takeover:
+                if config.plan(cfg["chat"][other], cfg)["tool"] == plan["tool"]:
+                    out.setdefault(other, out[key])
+                target = next_takeover()
+            else:
+                target = None if other in out else other
+            if not target and waits and onward.on(chat):
                 with self.lock:
                     when = self.onward.cant_answer(chat, waits)
                 self.add(chat, "note", text=f"No chat model can answer now: {out['first']}, and {out['backup']}. {when}.")
                 return None
-            if other in out:
+            if not target:
                 self.add(chat, "note", text=f"No chat model can answer now: {out['first']}, and {out['backup']}. Your message is saved; send another to try again.")
                 return "no_reply"
-            if not tools.disabled(config.plan(cfg["chat"][other], cfg)["tool"]):
-                self.add(chat, "note", text=f"{out[key]}, so {cfg['chat'][other]} carries on from here.")
-            key = other
+            if not tools.disabled(config.plan(cfg["chat"][target], cfg)["tool"]):
+                self.add(chat, "note", text=f"{out[key]}, so {cfg['chat'][target]} carries on from here.")
+            key = target
 
     def try_model(self, chat, key, plan, name, cfg):
         # Selection comes before availability checks. A skipped slot alone isn't a handoff.
@@ -567,7 +653,8 @@ class Chats:
         missing = tools.missing(plan["tool"])
         if missing:
             tools.require_enabled(plan["tool"])
-            return {"how": "limit", "why": f"can't run here ({missing})"}
+            how = "missing" if self.talking[chat["id"]].get("takeover") else "limit"
+            return {"how": how, "why": f"can't run here ({missing})"}
         return self.ask(chat, key, plan, name, cfg)
 
     def local_reply(self, chat, name):
@@ -603,8 +690,8 @@ class Chats:
                     prompt = message_for(chat, session, known.get("seen", 0), about_pictures(given, older, gone), stands, require_history=local)
                 except ollama.Error as e:
                     return {"how": "error", "why": ollama.failure(plan["model"], e), "code": e.code}
-            sent = tools.stdin_for(plan, prompt, files)
             talk = self.talking[chat["id"]]
+            sent = tools.stdin_for(plan, prompt + talk.get("takeover", ""), files)
             if key == "project":
                 talk["context"] = {"instructions": instructions, "message": prompt}
                 talk["reads"] = []
@@ -641,7 +728,11 @@ class Chats:
                         if event and not local:
                             event["handoff_to"] = name
                         self.save(chat)
-                    if trial_turn and not local:  # each one that ends is saved with its tokens, so one that was cut off can be told
+                    if talk.get("takeover"):
+                        trial.record_chat_takeover(chat, trial_turn)
+                        trial.start_chat_takeover(trial_turn, key, plan)
+                        self.save(chat)
+                    elif trial_turn and not local:  # legacy trial turn retried through the normal chat pair
                         trial_turn["hosted_calls"] = trial_turn.get("hosted_calls", 0) + 1
                         self.save(chat)
                 try:
@@ -706,7 +797,8 @@ class Chats:
             why = att["errors"][-1] if att["errors"] else ollama.failure(plan["model"], ollama.PROTOCOL)
             if late.is_set():
                 why = ollama.failure(plan["model"], "timed out. Check the local server or shorten the message.")
-            return {"how": "error", "why": why, "code": "timed_out" if late.is_set() else att.get("stopped")}
+            return {"how": "error", "why": why, "code": "timed_out" if late.is_set() else att.get("stopped"),
+                    "text": att["messages"][-1] if att["messages"] else None}
         hit = limits.detect(plan["tool"], errors) if code or att["errors"] else None
         if hit:
             runs.log_limit(dict(hit, tool=plan["tool"], model=plan["model"], run=f"chat {chat['id']}", time=runs.now()))
@@ -730,7 +822,7 @@ class Chats:
                 chat["sessions"][key] = {"id": session, "plan": name, "seen": last, **with_some(on=onward.on(chat), size=used["size"], tip=known.get("tip") if resumed else None, used=att.get("session_usage"))}
             replies = chat.setdefault("replies", [])
             origin = talk["turn"]
-            replies.append({"at": time.time(), "model": name, **{k: used[k] for k in ("size", "input", "cached", "output")}, **talk["about"],
+            replies.append({"at": self.clock(), "model": name, **{k: used[k] for k in ("size", "input", "cached", "output")}, **talk["about"],
                             **({"counted": False} if trial_turn and not complete else {}),
                             **({"turn": origin["id"]} if origin.get("qwen_trial") or origin.get("trial_exclusion") else {}),
                             "used": bool(chat.get("from")) and not replies, **with_some(extra={k: v for k, v in (att.get("extra") or {}).items() if any(v.values())})})

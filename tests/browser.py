@@ -8,6 +8,10 @@ import subprocess
 import time
 
 
+# Test browsers can inherit a temporary HOME without a keychain.
+CHROME_FLAGS = ("--headless=new", "--disable-gpu", "--no-first-run", "--use-mock-keychain", "--password-store=basic")
+
+
 class Browser:
     def __init__(self, chrome, folder, address, before=""):  # before: a script that runs ahead of the page's own, on every load
         there, self.out = os.pipe()
@@ -17,12 +21,19 @@ class Browser:
             a, b = os.dup(there), os.dup(here)
             os.dup2(a, 3)
             os.dup2(b, 4)
-        self.proc = subprocess.Popen([chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--window-size=1200,900", "--remote-debugging-pipe",
+        self.proc = subprocess.Popen([chrome, *CHROME_FLAGS, "--window-size=1200,900", "--remote-debugging-pipe",
                                       f"--user-data-dir={folder}", "about:blank"], preexec_fn=wire, close_fds=False,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         os.close(there)
         os.close(here)
         self.n, self.left, self.session = 0, b"", None
+        try:
+            self.connect(address, before)
+        except BaseException:
+            self.close()
+            raise
+
+    def connect(self, address, before):
         target = next(t for t in self.do("Target.getTargets")["targetInfos"] if t["type"] == "page")["targetId"]
         self.session = self.do("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
         self.do("Page.enable")
@@ -45,7 +56,10 @@ class Browser:
                         raise AssertionError(f"{method}: {said['error']}")
                     return said["result"]
             if select.select([self.back], [], [], 1)[0]:
-                self.left += os.read(self.back, 1 << 20)
+                chunk = os.read(self.back, 1 << 20)
+                if not chunk:  # EOF stays readable, even when Chrome aborted before loading the page.
+                    raise AssertionError(f"Chrome closed its pipe during {method} (exit code {self.proc.poll()})")
+                self.left += chunk
         raise AssertionError(f"Chrome didn't answer {method}")
 
     def js(self, code):

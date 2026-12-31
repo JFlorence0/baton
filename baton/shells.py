@@ -24,11 +24,12 @@ CHUNK = 32768
 # Acquire the controlling terminal in a fresh process. preexec_fn isn't safe in a threaded server.
 # A leading dash asks for a login shell. Both stdin and stderr are the terminal.
 LOGIN = """
-import fcntl, os, signal, termios
+import fcntl, os, signal, sys, termios
 fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 shell = os.environ["SHELL"]
-os.execv(shell, ["-" + os.path.basename(shell)])
+args = sys.argv[1:]
+os.execv(shell, [os.path.basename(shell), "-c", args[0]] if args else ["-" + os.path.basename(shell)])
 """
 
 
@@ -40,7 +41,7 @@ def size(body):
 
 
 class Shell:
-    def __init__(self, project, dimensions):
+    def __init__(self, project, dimensions, command=None):
         self.project = project
         self.contact = time.monotonic()
         self.pending = bytearray()
@@ -50,7 +51,8 @@ class Shell:
             os.set_blocking(self.fd, False)
             self.resize(dimensions)
             self.proc = subprocess.Popen(
-                [sys.executable, "-I", "-S", "-c", LOGIN], cwd=project, start_new_session=True,
+                [sys.executable, "-I", "-S", "-c", LOGIN, *([command] if command is not None else [])],
+                cwd=project, start_new_session=True,
                 stdin=slave, stdout=slave, stderr=slave, env=dict(keeper.environment(), TERM="vt100"),
                 umask=int(os.environ.get("BATON_USER_UMASK") or "0o22", 8))
         except Exception:
@@ -125,16 +127,22 @@ class Sessions:
     def __init__(self):
         self.active = {}
 
-    def open(self, project, body):
+    def open(self, project, body, test=False):
         if os.environ.get("BATON_WORKER"):
             raise No("A worker can't open a terminal.")
-        if set(body) != {"project", "rows", "cols"}:
+        fields = {"project", "rows", "cols"}
+        if set(body) != (fields | {"command"} if test else fields):
             raise No("Open the terminal before sending input.")
+        command = body.get("command")
+        if test and (not isinstance(command, str) or not command.strip()
+                     or any(ord(c) < 32 or 127 <= ord(c) <= 159 or 0xd800 <= ord(c) <= 0xdfff or c in "\u2028\u2029" for c in command)
+                     or len(command.encode("utf-8")) > 16000):
+            raise No("Give one line of text for the test command.")
         if len(self.active) >= 8:
             raise No("Close another terminal first.")
         key = secrets.token_urlsafe(24)
         try:
-            self.active[key] = Shell(project, size(body))
+            self.active[key] = Shell(project, size(body), command)
         except (OSError, ValueError) as e:
             raise No(f"Couldn't open the terminal. {e}")
         return {"id": key}

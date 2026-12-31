@@ -259,7 +259,7 @@ class App:
         plans, thresholds = self.watch.plans(project or "", every, report=report, **chat_activity)
         others = [j for j in reversed(here.values()) if j["id"] not in mine]
         rest = [j for j in others if not in_sight(j)]
-        listed = self.chats.listed(project, here)
+        listed = self.chats.listed(project, here, whole)
         for c in listed:
             for j in c["jobs"]:
                 j.setdefault("dot", dots.of(j, False))  # one that's still choosing its route
@@ -356,8 +356,8 @@ class App:
         with self.lock:
             if self.closing or not self.project or body.get("project") != self.project:
                 raise No("This project is no longer open.")
-            if action == "open":
-                return self.shells.open(self.project, body)
+            if action in ("open", "test"):
+                return self.shells.open(self.project, body, test=action == "test")
             return self.shells.use(self.project, body, close=action == "close")
 
     def close_shells(self):
@@ -366,9 +366,14 @@ class App:
             self.shells.clean(all_sessions=True)
 
     def job(self, query):
-        run = self.run(query.get("id"))
-        chat = self.chats.jobs().get(run.id)
-        return dict(self.watch.detail(run), chat=chat and {"id": chat["id"], "title": chat["title"]}, dot=self.listed(run, watch.status_of(run), self.chats.onward.handled())["dot"])
+        with self.chats.lock:
+            project = self.project
+            run = self.run(query.get("id"))
+            chat = self.chats.jobs().get(run.id)
+            job_part = self.chats.job_part(project, chat, run.id)
+        detail = self.watch.detail(run)
+        return dict(detail, chat=chat and {"id": chat["id"], "title": chat["title"]}, card=dict(detail["card"], job_part=job_part),
+                    dot=self.listed(run, watch.status_of(run), self.chats.onward.handled())["dot"])
 
     def changes(self, query):
         """The lines a job changed, only when its page asks: they can be long."""
@@ -508,6 +513,9 @@ class App:
         run = runs.Run(self.offered(body, "dismiss").dir)
         run.state["dismissed"] = runs.now()
         run.write_state()
+
+    def mark_part_done(self, body):
+        self.chats.mark_part_done(body.get("project"), text_of(body, "job"))
 
     def offered(self, body, what):
         run = self.run(body.get("job"))
@@ -678,8 +686,10 @@ class App:
     ACTS = {"api/project": choose, "api/project/pick": pick, "api/project/add": add, "api/background": set_login, "api/restart": restart, "api/sounds": set_sounds, "api/sounds/hear": hear, "api/chat/send": send, "api/chat/stop": quiet, "api/chat/part": part, "api/chat/rename": rename, "api/chats/delete": delete, "api/chats/restore": restore, "api/chats/forget": forget, "api/chat/leaving": leaving, "api/chat/undo": do_undo,
             "api/chat/override": override, "api/chat/start": start, "api/chat/control": control, "api/chat/decide": decide, "api/chat/migrated": migrated, "api/seen": see,
             "api/job/stop": stop, "api/job/answer": answer, "api/job/retry": retry, "api/job/handover": hand_over, "api/job/stronger": stronger, "api/job/dismiss": dismiss,
+            "api/job/mark-part-done": mark_part_done,
             "api/provider": set_provider, "api/commands/save": save_command, "api/commands/delete": delete_command,
             "api/shell/open": lambda self, body: self.shell_action(body, "open"),
+            "api/shell/test": lambda self, body: self.shell_action(body, "test"),
             "api/shell/exchange": lambda self, body: self.shell_action(body, "exchange"),
             "api/shell/close": lambda self, body: self.shell_action(body, "close"),
             "api/terminals/start": start_terminal, "api/terminals/stop": stop_terminal, "api/terminals/again": terminal_again, "api/terminals/close": close_terminal}

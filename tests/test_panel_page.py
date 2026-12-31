@@ -42,10 +42,12 @@ class PanelTest(AppTest):
         }
         other_git = dict(git, project=projects[1], branch={"name": "pie", "detached": False, "commits": 0},
                          uncommitted={"count": 0, "more": 0, "inner": False, "files": []},
-                         unpushed={"count": 0, "why": None}, pushed={"at": 1700000000, "what": "origin/pie", "why": None})
+                         unpushed={"count": 0, "why": None}, pushed={"at": 1700000000, "what": "origin/pie", "why": None},
+                         others={"main": "main", "why": None, "more": 0, "branches": []})
         before = f"""
           window.gitReplies = {json.dumps(dict(zip(projects, (git, other_git))))};
-          window.heldProject = {json.dumps(projects[0] if hold_git else None)};
+          window.heldProjects = new Set({json.dumps(projects if hold_git else [])});
+          window.releaseGit = {{}};
           window.gitRequests = [];
           window.stateReplies = 0;
           const fetchFromApp = window.fetch.bind(window);
@@ -55,9 +57,14 @@ class PanelTest(AppTest):
               const project = url.searchParams.get('project');
               window.gitRequests.push(project);
               const reply = () => new Response(JSON.stringify(window.gitReplies[project]));
-              if (project === window.heldProject) return new Promise(resolve => {{ window.releaseGit = () => resolve(reply()); }});
+              if (window.heldProjects.has(project)) return new Promise(resolve => {{
+                window.releaseGit[project] = () => {{ delete window.releaseGit[project]; resolve(reply()); }};
+              }});
               return Promise.resolve(reply());
             }}
+            if (url.pathname === '/api/project' && window.heldProjects.size) return new Promise(resolve => {{
+              window.releaseProjectSwitch = () => resolve(fetchFromApp(path, options));
+            }});
             return fetchFromApp(path, options).then(response => {{
               if (url.pathname === '/api/state') window.stateReplies++;
               return response;
@@ -134,20 +141,58 @@ class PanelTest(AppTest):
         self.page.wait(f"{GIT}.textContent.includes('26 files')")
         self.assertEqual(self.page.js(f"[{DETAILS}.open, document.getElementById('terminals-scroll').scrollTop]"), [True, 200])
 
+    def assert_loading_git(self):
+        self.assertTrue(self.page.js(f"{GIT}.checkVisibility()"))
+        self.assertFalse(self.page.js("document.getElementById('git-status').checkVisibility()"))
+        self.assertEqual(self.page.js("""
+          [...document.querySelectorAll('#git-summary dt, #git-summary dd')]
+            .filter(el => el.checkVisibility()).map(el => el.innerText)
+        """), ["Branch", "Loading…", "Commits", "Loading…", "Uncommitted", "Loading…",
+               "Commits not pushed", "Loading…", "Last pushed from this Mac", "Loading…"])
+        self.assertTrue(self.page.js(f"{DETAILS}.querySelector('summary').checkVisibility()"))
+        self.assertEqual(self.page.js(f"{DETAILS}.querySelector('summary').innerText"), "Details")
+        self.assertFalse(self.page.js(f"{DETAILS}.open"))
+        self.page.js(f"{DETAILS}.querySelector('summary').click()")
+        self.assertEqual(self.page.js("""
+          [...document.querySelectorAll('#git-detail-rows > div > *')]
+            .filter(el => el.checkVisibility()).map(el => el.innerText)
+        """), ["Uncommitted files", "Loading…", "Other branches", "Loading…"])
+
     def test_polling_waits_for_visibility_and_discards_an_old_project_reply(self):
-        _, second = self.browse(hold_git=True)
+        first, second = map(json.dumps, self.browse(hold_git=True))
         self.size(1200)
         self.page.wait("window.stateReplies >= 2")
         self.assertEqual(self.page.js("window.gitRequests"), [])
         self.page.js(BUTTON + ".click()")
-        self.page.wait("!!window.releaseGit")
+        self.page.wait(f"!!window.releaseGit[{first}]")
+        self.assert_loading_git()
         states = self.page.js("window.stateReplies")
         self.page.wait(f"window.stateReplies > {states}")
         self.assertEqual(self.page.js("window.gitRequests.length"), 1)
+        self.page.js(f"window.releaseGit[{first}]()")
+        self.page.wait(f"{DETAILS}.innerText.includes('bread/<b>0</b>.txt')")
+        self.page.wait(f"!!window.releaseGit[{first}]")  # hold the first project's refresh across the switch
         self.page.js("[...document.querySelectorAll('#project-tabs button')].find(b => b.textContent === 'recipes').click()")
-        self.page.wait(f"{GIT}.textContent.includes('origin/pie')")
-        self.assertEqual(self.page.js("window.gitRequests.at(-1)"), second)
-        self.page.js("window.releaseGit()")
-        self.page.wait(f"new Promise(done => setTimeout(() => done({GIT}.textContent.includes('origin/pie')), 100))")
-        self.assertNotIn("bread", self.page.js(GIT + ".textContent"))
-        self.assertNotIn("Not known", self.page.js(GIT + ".textContent"))
+        self.page.wait("!!window.releaseProjectSwitch")
+        self.assertFalse(self.page.js(f"window.gitRequests.includes({second})"))
+        self.assert_loading_git()
+        self.assertNotIn("bread", self.page.js(f"{GIT}.textContent"))
+        self.assertNotIn("cakes", self.page.js(f"{GIT}.textContent"))
+        loading = self.page.js(f"{GIT}.innerText")
+        self.page.js("window.releaseProjectSwitch()")
+        self.page.wait(f"!!window.releaseGit[{second}]")
+        self.assertEqual(self.page.js(f"{GIT}.innerText"), loading)
+        self.page.js(f"window.releaseGit[{second}]()")
+        self.page.wait(f"{GIT}.innerText.includes('origin/pie')")
+        values = "[...document.querySelectorAll('#git-summary dd')].map(el => el.innerText)"
+        summary = self.page.js(values)
+        self.assertEqual(summary[:4], ["pie", "0 commits", "0 files", "0 commits"])
+        self.assertRegex(summary[4], r"^[A-Z][a-z]{2} \d{2} [A-Z][a-z]{2} \d{2}:\d{2}\norigin/pie$")
+        self.assertTrue(self.page.js(f"{DETAILS}.open"))
+        details = self.page.js(f"{DETAILS}.innerText")
+        self.assertIn("No uncommitted files.", details)
+        self.assertIn("No other branches with commits outside main.", details)
+        self.assertNotIn("Loading…", details)
+        self.page.js(f"new Promise(done => {{ window.releaseGit[{first}](); setTimeout(done, 100); }})")
+        self.assertEqual(self.page.js(values), summary)
+        self.assertEqual(self.page.js(f"{DETAILS}.innerText"), details)

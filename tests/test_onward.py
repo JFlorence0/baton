@@ -102,12 +102,12 @@ class Pretend(BatonTest):
         folder = self.home / "runs" / s["job"]
         folder.mkdir(parents=True, exist_ok=True)
         old = json.loads((folder / "state.json").read_text()) if (folder / "state.json").exists() else {}
-        said = {k: more.pop(k) for k in ("decided", "migrations", "changes_next", "run_yourself", "plan_usage", "summary") if k in more}
+        said = {k: more.pop(k) for k in ("decided", "migrations", "changes_next", "run_yourself", "plan_usage", "summary", "tests") if k in more}
         at = datetime.fromtimestamp(self.now).isoformat(timespec="seconds")
-        att = dict({"plan": "first", "tool": "claude", "model": "sonnet", "effort": "medium", "files": [], "tests": [], "messages": [more.pop("answer", "Done.")], "actions": [], "errors": [], "blocked": [],
+        att = dict({"n": len(old.get("attempts", [])) + 1, "plan": "first", "tool": "claude", "model": "sonnet", "effort": "medium", "files": [], "tests": [], "messages": [more.pop("answer", "Done.")], "actions": [], "errors": [], "blocked": [],
                     "tokens": {"input": 0, "output": 0, "cached": 0}, "started": at, "ended": at, "outcome": "limit" if status == "out_of_plans" else status}, **said)
         state = dict({"id": s["job"], "project": str(self.project.resolve()), "task": s["task"], "route": "feature", "reason": "", "status": status, "pid": os.getpid(), "current": "first",
-                      "attempts": old.get("attempts", []) + [att] * (status != "running"), "created": self.now, "updated": at, "out": [], "limits": [], "warnings": [], "message": "", "sessions": {}}, **more)
+                      "attempts": old.get("attempts", []) + [att] * (status != "running"), "created": self.now, "started": at, "updated": at, "out": [], "limits": [], "warnings": [], "message": "", "sessions": {}}, **more)
         (folder / "state.json").write_text(json.dumps(state))
         if status == "running":
             self.alive.add(s["job"])

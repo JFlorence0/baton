@@ -7,7 +7,7 @@ from collections import Counter
 
 from . import config, runs, trial
 
-# The SoKal example, for projects without trial settings of their own.
+# Matches qwen_trial in the README's SoKal opt-in example.
 EXAMPLE = {
     "starts_at": "2026-12-31T00:00:00Z",
     "writing_paths": ["backend/content/blog/", "docs/"],

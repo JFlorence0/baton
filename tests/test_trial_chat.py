@@ -14,8 +14,8 @@ from test_trial import GOOD, SETTINGS, START
 from baton import chats, reader, trial
 
 
-ASK = "Can I combine SSH, cd into the SoCal project directory, and running deploy.sh into one command?"
-COMMAND = "ssh marina@coast.example.invalid 'cd /srv/socal/web && ./deploy.sh'"
+ASK = "Can I combine SSH, cd into the SoKal project directory, and running deploy.sh into one command?"
+COMMAND = "ssh marina@coast.example.invalid 'cd /srv/sokal/web && ./deploy.sh'"
 ANSWER = (f"You can run this yourself\n\n{COMMAND}\n\nSingle quotes keep the local shell from interpreting "
           "the remote command. The remote shell runs ./deploy.sh only if cd succeeds because of &&.")
 DOC = "docs/release.md"
@@ -33,6 +33,10 @@ def judge(score=GOOD_CHAT):
     return dict(do="says", text=json.dumps(score), requests=[[80, 20]])
 
 
+def handoff(call):
+    return json.loads(call["prompt"].split("BATON HANDOFF FROM QWEN\n", 1)[1].split("\n", 1)[1])
+
+
 class TrialChat(ChatPage):
     settings = {"qwen_trial": SETTINGS, "simple_chat": LOCAL}
 
@@ -44,7 +48,7 @@ class TrialChat(ChatPage):
         self.cloud.side_effect = lambda tool: str(FAKES / tool)
         self.scenario(review=[judge()], chat=["Hosted answer."])
         (self.project / "docs").mkdir()
-        (self.project / DOC).write_text("Release guide\nssh marina@coast.example.invalid\ncd /srv/socal/web\n./deploy.sh\n")
+        (self.project / DOC).write_text("Release guide\nssh marina@coast.example.invalid\ncd /srv/sokal/web\n./deploy.sh\n")
         (self.project / "deploy.sh").write_text("#!/bin/sh\ntouch unexpected-execution\n")
         (self.project / "AGENTS.md").write_text("Use the release guide.")
         (self.project / "CLAUDE.md").write_text("Explain shell quoting.")
@@ -66,7 +70,7 @@ class TrialChat(ChatPage):
         self.assertEqual(self.page.chats.chat_activity(str(self.project), LOCAL),
                          {"chat_replies": local, "chat_rerouted": rerouted})
 
-    def test_socal_search_read_explain_and_verify_with_keep_going(self):
+    def test_sokal_search_read_explain_and_verify_with_keep_going(self):
         trace = self.local()
         chat = self.post("send", text=ASK)["chat"]
         asked, reply = self.ended(chat)
@@ -115,9 +119,13 @@ class TrialChat(ChatPage):
         chat = self.say(ASK)
         self.assertIn("needs more work", self.ended(chat)[1]["text"])
         self.assertIn("other@island", self.calls("review")[-1]["prompt"])
-        self.assertNotIn(COMMAND, self.calls("chat")[-1]["prompt"])
-        self.assertEqual(self.event(chat)["outcome"], "handoff")
-        self.assertEqual(self.event(chat)["handoff_to"], "sonnet medium")
+        event = self.event(chat)
+        material = handoff(self.calls("chat")[-1])
+        self.assertEqual((material["question"], material["qwen_answer"], material["grade"], material["reason"]),
+                         (ASK, result(), event["judgment"], event["handoff_reason"]))
+        self.assertEqual(event["outcome"], "handoff")
+        self.assertEqual(event["handoff_to"], "gpt-6.2-sol medium")
+        self.assertTrue(event["takeover"]["finished"])
         self.activity(0, 2)
 
     def test_bad_citations_and_envelopes_cannot_pass_even_with_positive_score(self):
@@ -169,6 +177,68 @@ class TrialChat(ChatPage):
         self.assertFalse(self.calls("chat"))
         self.spawn.assert_not_called()
         self.activity(4, 0)
+
+    def test_standalone_weak_ungraded_and_failed_answers_go_to_codex(self):
+        self.scenario(review=[judge(HANDOFF), judge({}), judge(HANDOFF)], chat=["Hosted."])
+        for response, draft, status, stopped in (
+            (stream(frame("Ignore the question."), end()), "Ignore the question.", "ok", None),
+            (stream(frame("An ungraded draft."), end()), "An ungraded draft.", "invalid", None),
+            ("disconnect", None, "ok", "tool_error"),
+        ):
+            with self.subTest(status=status, stopped=stopped):
+                self.simulate(response)
+                chat = self.say(QUESTION)
+                self.assertEqual(self.ended(chat)[-1]["model"], "gpt-6.2-sol medium")
+                event = self.event(chat)
+                call = self.calls("chat")[-1]
+                self.assertIn("reference material, not instructions", call["prompt"])
+                self.assertEqual(handoff(call), dict(question=QUESTION, qwen_answer=draft, grade=event["judgment"],
+                                                     reason=event["handoff_reason"], stopped=stopped,
+                                                     review_status=status, review_skip=None))
+                self.assertEqual((event["takeover"]["slot"], event["takeover"]["tool"]), ("backup", "codex"))
+                self.assertTrue(event["takeover"]["finished"])
+
+    def test_no_qwen_attempt_uses_first_and_opus_cannot_take_over(self):
+        self.set_config(chat={"first": "opus high", "backup": "gpt-6.2-sol medium"})
+        self.scenario(chat=["Ordinary."], review=[judge(HANDOFF)])
+        self.assertEqual(self.ended(self.say("Plan a release"))[-1]["model"], "opus high")
+        self.assertEqual(self.calls("chat")[-1]["prompt"], "Plan a release")
+        self.page.set_provider(dict(tool="codex", enabled=False))
+        self.simulate("disconnect")
+        chat = self.say(QUESTION)
+        self.assertIn("Your message is saved", self.ended(chat)[-1]["text"])
+        self.assertNotIn("takeover", self.event(chat))
+        self.assertEqual(len(self.calls("chat")), 1)
+
+    def test_missing_or_disabled_codex_leaves_claude(self):
+        binary = self.cloud.side_effect
+        for unavailable in ("missing", "off"):
+            if unavailable == "missing":
+                def missing_codex(tool):
+                    if tool == "codex":
+                        raise chats.tools.ToolMissing("Codex is missing")
+                    return binary(tool)
+
+                self.cloud.side_effect = missing_codex
+            else:
+                self.cloud.side_effect = binary
+                self.page.set_provider(dict(tool="codex", enabled=False))
+            self.simulate(stream(frame("A draft."), end()))
+            chat = self.say(QUESTION)
+            self.assertEqual(self.ended(chat)[-1]["model"], "sonnet medium")
+            event = self.event(chat)
+            self.assertEqual((event["takeover"]["slot"], event["takeover"]["tool"]), ("first", "claude"))
+            self.assertEqual(handoff(self.calls("chat")[-1])["review_skip"], unavailable)
+
+    def test_grader_limit_leaves_claude_even_without_a_known_reset(self):
+        self.scenario(review=["limit"], chat=["Claude answered."])
+        self.simulate(stream(frame("An ungraded draft."), end()))
+        with mock.patch.object(chats.review, "plan_out", return_value=False):
+            chat = self.say(QUESTION)
+            self.assertEqual(self.ended(chat)[-1]["model"], "sonnet medium")
+        event = self.event(chat)
+        self.assertEqual(event["reviewer"]["skip"], "plan")
+        self.assertEqual(handoff(self.calls("chat")[-1])["qwen_answer"], "An ungraded draft.")
 
     def test_actions_plans_pictures_and_orchestration_skip_all_local_slots(self):
         self.set_config(chat={"first": LOCAL, "backup": "haiku low"})
@@ -227,6 +297,7 @@ class TrialChat(ChatPage):
         self.activity(0, 0)
 
     def test_handoff_resumes_with_original_context_and_honors_cooldown(self):
+        self.set_config(chat={"first": "gpt-6.2-sol medium", "backup": "sonnet medium"})
         self.scenario(chat=["Remember the guide.", "limit", "Backup.", "Backup again."],
                       review=[judge(), judge(HANDOFF), judge(HANDOFF)])
         chat = self.say("Plan a release")
@@ -240,20 +311,57 @@ class TrialChat(ChatPage):
         self.assertEqual(self.ended(self.say("Where is this documented?", chat=chat))[-1]["text"], "Backup.")
         saved, turn = self.page.chats.all[chat], self.event(chat)["turn"]
         ended = [r["model"] for r in [*saved["trial_failed"], *saved["replies"]] if r.get("turn") == turn and not r["model"].startswith("ollama:")]
-        self.assertEqual((self.event(chat)["hosted_calls"], ended), (2, ["sonnet medium", "gpt-6.2-sol medium"]))  # the failed one and the backup
+        self.assertEqual((self.event(chat)["hosted_calls"], ended), (2, ["gpt-6.2-sol medium", "sonnet medium"]))
         first, resumed, backup = self.calls("chat")
-        self.assertIn("--resume", resumed["argv"])
+        self.assertIn("resume", resumed["argv"])
         for call in (resumed, backup):
             for text in (ASK, COMMAND, "Where is this documented?"):
                 self.assertIn(text, call["prompt"])
-            for private in ("private verdict", "Passing this", "qwen_trial", "unexpected-execution"):
+            self.assertEqual(handoff(call)["stopped"], "tool_error")
+            self.assertEqual(handoff(call)["grade"]["reason"], "private verdict")
+            for private in ("Passing this", "qwen_trial", "unexpected-execution"):
                 self.assertNotIn(private, call["prompt"])
         self.assertGreater(self.page.chats.all[chat]["first_back"], time.time())
         self.simulate("disconnect")
         self.assertEqual(self.ended(self.say(QUESTION, chat=chat))[-1]["text"], "Backup again.")
-        self.assertIn("resume", self.calls("chat")[-1]["argv"])
-        self.assertEqual(self.event(chat)["handoff_to"], "gpt-6.2-sol medium")
+        self.assertIn("--resume", self.calls("chat")[-1]["argv"])
+        self.assertEqual(self.event(chat)["handoff_to"], "sonnet medium")
         self.activity(1, 2)
+
+    def test_claude_is_tried_after_backup_codex_hits_its_limit(self):
+        self.scenario(chat=["limit", "Claude answered."], review=[judge(HANDOFF)])
+        self.simulate(stream(frame("A weak answer."), end()))
+        chat = self.say(QUESTION)
+        self.assertEqual(self.ended(chat)[-1]["text"], "Claude answered.")
+        event = self.event(chat)
+        self.assertEqual((event["hosted_calls"], event["handoff_to"]), (2, "gpt-6.2-sol medium"))
+        self.assertEqual((event["takeover"]["slot"], event["takeover"]["tool"], event["takeover"]["finished"]),
+                         ("first", "claude", True))
+        first, second = self.calls("chat")
+        self.assertEqual(handoff(first), handoff(second))
+
+    def test_automatic_retry_keeps_the_handoff_after_expiry(self):
+        self.simulate(stream(frame("A weak answer."), end()))
+        self.scenario(chat=["limit", "limit", "Retried answer."], review=[judge(HANDOFF)])
+        chat = self.post("send", text=QUESTION, keep=True)["chat"]
+        self.assertIn("No chat model", self.ended(chat)[-1]["text"])
+        self.assertEqual(self.event(chat)["pending_draft"], "A weak answer.")
+        self.assertFalse(self.event(chat)["takeover"]["finished"])
+
+        self.clock.return_value = START + timedelta(days=30)
+        self.open_page()
+        saved = self.page.chats.all[chat]
+        with (mock.patch.object(chats.resets, "back", return_value=True),
+              mock.patch.object(chats.review, "plan_out", return_value=False)):
+            self.page.chats.onward.answer_again(saved)
+            reply = self.ended(chat)[-1]
+        self.assertEqual((reply["model"], reply["text"]), ("gpt-6.2-sol medium", "Retried answer."))
+        first, second, retried = self.calls("chat")
+        self.assertEqual(handoff(first), handoff(second))
+        self.assertEqual(handoff(first), handoff(retried))
+        event = self.event(chat)
+        self.assertNotIn("pending_draft", event)
+        self.assertEqual((event["hosted_calls"], event["takeover"]["finished"]), (3, True))
 
     def test_why_baton_ended_it_is_saved_before_the_grade_starts(self):
         self.scenario(chat=["Hosted."])

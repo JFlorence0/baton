@@ -78,21 +78,23 @@ class TheFixTurn(ReviewJobs):
         self.set_config(routes=dict(PROJECT_CONFIG["routes"], feature=grok))
         self.through("feature: add a timer", "grok", "codex")
 
-    def test_an_ollama_worker_gets_a_codex_review_and_a_stateless_fix_turn(self):
+    def test_codex_takes_over_what_its_review_found_in_ollama_work(self):
         from test_ollama_workers import LOCAL, SHOW, calls, done, offline
-        route = dict(PROJECT_CONFIG["routes"]["feature"], first=LOCAL, backup="stop")
+        route = dict(PROJECT_CONFIG["routes"]["feature"], first=LOCAL)
         self.set_config(routes=dict(PROJECT_CONFIG["routes"], feature=route))
-        self.scenario(review=[FOUND])
-        offline(self, [SHOW, calls(("edit_file", dict(path="app.py", old="", new="one\ntwo\n"))), done()],
-                [SHOW, calls(("edit_file", dict(path="app.py", old="two", new="fixed"))), done(BOTH)])
+        self.scenario(review=[FOUND, dict(do="finds", findings=[])], codex=["ok"])
+        offline(self, [SHOW, calls(("edit_file", dict(path="app.py", old="", new="one\ntwo\n"))), done()])
         code, out = self.run_job()
         self.assertEqual(code, 0, out)
-        self.check_one_review_one_turn()
-        self.assertEqual(self.only()["tool"], "codex")
-        self.assertEqual(self.outcomes(), ["fixed", "rejected"])
-        self.assertEqual(self.fix_attempts()[0]["tool"], "ollama")
-        self.assertIsNone(self.fix_attempts()[0]["session"])
-        self.assertIn("1. app.py:1 (bug): problem 1", (self.runs()[0] / "attempt-2.prompt.txt").read_text())
+        state = self.state()
+        self.assertEqual([a["tool"] for a in state["attempts"]], ["ollama", "codex"])
+        self.assertFalse(self.fix_attempts())
+        first, after = state["reviews"]
+        self.assertEqual((first["tool"], first["state"], first["handed"]), ("codex", "done", True))
+        self.assertEqual(after["tool"], "claude")  # what took over gets its own independent review
+        prompt = (self.runs()[0] / "attempt-2.prompt.txt").read_text()
+        self.assertIn("app.py:1: problem 1", prompt)
+        self.assertIn("+two", prompt)
 
     def test_findings_left_unanswered_stay_open(self):
         self.scenario(claude=[WORK, fix("Done.\nREVIEW 1: rejected\nCHECKS: pass")], review=[FOUND])

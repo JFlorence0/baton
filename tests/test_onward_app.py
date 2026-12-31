@@ -195,21 +195,22 @@ class Page(PageTest, KeepsGoing):
         self.says("build it")
         wait_for(lambda: self.kinds("migration"), what="the migration")
         self.look("chat/" + self.chat)
-        self.page.wait("document.querySelectorAll('fieldset').length === 2")
+        self.page.wait("document.querySelectorAll('fieldset.ask-one').length === 2")
         self.assertEqual(self.page.js("[document.getElementById('keep').checked, document.getElementById('pause').hidden, document.getElementById('stop-all').hidden, document.getElementById('carry-on').hidden]"), [True, False, False, True])
         self.assertEqual(self.text("#onward-says"), "1 running, 3 waiting")
         self.assertEqual(self.text("#show-asks"), "2 things need you")
         self.page.js("document.getElementById('show-asks').click(); 1")
         time.sleep(0.4)
-        self.assertTrue(self.page.js("document.querySelector('fieldset').getBoundingClientRect().top > document.getElementById('parts').getBoundingClientRect().bottom"))
+        self.assertTrue(self.page.js("document.querySelector('fieldset.ask-one').getBoundingClientRect().top > document.getElementById('parts').getBoundingClientRect().bottom"))
         self.shot("1-asks")
-        self.assertEqual(self.page.js("document.querySelectorAll('fieldset b').length"), 0)  # words stay words
-        self.page.js("document.querySelector('fieldset input[value=\"1\"]').click(); document.querySelectorAll('fieldset')[1].querySelector('input[type=text]').value = 'Only me'; 1")
+        self.assertEqual(self.page.js("document.querySelectorAll('fieldset.ask-one b').length"), 0)  # words stay words
+        self.page.js("var asks = document.querySelectorAll('fieldset.ask-one');"
+                     " asks[0].querySelector('input[value=\"1\"]').click(); asks[1].querySelector('input[type=text]').value = 'Only me'; 1")
         time.sleep(2)  # what you typed stays through a refresh
         self.page.js("[...document.querySelectorAll('.card button')].find(b => b.textContent === \"I've run it\").scrollIntoView(); 1")
         self.shot("1-migration")
         self.click("Send answers", ".card")
-        self.page.wait("document.querySelectorAll('fieldset').length === 0")
+        self.page.wait("document.querySelectorAll('fieldset.ask-one').length === 0")
         self.click("I've run it", ".card")
         self.until("done", "done", "working", "done", "done")
         prompts = " ".join(c["prompt"] for c in self.calls("claude"))

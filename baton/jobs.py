@@ -259,6 +259,7 @@ def stop(run):
         trial.interrupt_shadow(run)
         trial.interrupt_worker(run)
         run.state["status"], run.state["message"] = stopped(run)
+        trial.record_takeovers(run.state, run.state["status"])
         run.save()
         if not cut:  # a review noted how the project was when its worker had ended, and that still holds
             footprint.end(run)

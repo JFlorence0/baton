@@ -23,11 +23,12 @@ def of(run, status, cfg):
         state = "check" if engine.to_check(run, tests) else "unfinished"
     tasks = s.get("tasks") or {}
     known = files(run)
+    left = run.not_run()
     return {"id": run.id, "state": state, "title": bare(tasks.get("title", "")) or ("Plan: " + " ".join(s["task"].split())[:80] if s.get("plan_only") else ""), "task": s["task"][:300], "summary": bare(summary(s, last, status, state)),
             "tasks": listed(tasks.get("list", []), state, status), "doing": last.get("now", "") if state == "working" else "",
             "files": known["files"][:FILES], "totals": known["totals"], "changes": known["changes"],
-            "tests": {k: tests[k] for k in ("state", "count", "names", "old", "commands", "claimed")} | {"not_run": len(run.not_run())},
-            "for_you": for_you(run), "decided": decided(run), "reason": reason(s, status) if state == "stopped" else "",
+            "tests": {k: tests[k] for k in ("state", "count", "names", "old", "commands", "claimed")} | {"not_run": len(left)},
+            "for_you": for_you(run, left), "for_you_tests": left, "decided": decided(run), "reason": reason(s, status) if state == "stopped" else "",
             "question": question(s) if status == "needs_decision" else "",
             "review": reviewed.shown(reviewed.latest(s), status == "running")}
 
@@ -67,10 +68,11 @@ def listed(tasks, state, status):
     return out if state == "working" else sorted(out, key=lambda t: order[t["is"]])
 
 
-def for_you(run):
+def for_you(run, left=None):
     """Everything the person has to do: what the workers named, and the tests that couldn't run here."""
     named = [x for a in run.state["attempts"] for x in a.get("run_yourself", [])]
-    left = run.not_run()
+    if left is None:
+        left = run.not_run()
     return list(dict.fromkeys(named)) + ([("Run this test yourself: " if len(left) == 1 else "Run these tests yourself: ") + " ; ".join(left)] if left else [])
 
 

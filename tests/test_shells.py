@@ -74,7 +74,7 @@ class ProjectShell(unittest.TestCase):
         self.fail(f"Waiting for {wanted!r}, got {text!r}")
 
     def test_signed_in_same_origin_current_project_only(self):
-        for route in ("open", "exchange", "close"):
+        for route in ("open", "test", "exchange", "close"):
             path = "shell/" + route
             self.post(path, 403, signed=False)
             self.post(path, 403, origin="http://other.test")
@@ -84,7 +84,24 @@ class ProjectShell(unittest.TestCase):
         self.post("shell/open", 400, rows=True, cols=40)
         with mock.patch.dict(os.environ, BATON_WORKER="1"):
             self.post("shell/open", 400, rows=10, cols=40)
+            self.post("shell/test", 400, rows=10, cols=40, command="pwd")
         self.assertFalse(self.site.shells.active)
+
+    def test_test_terminal_accepts_only_one_line_as_a_process_argument(self):
+        for command in (None, "", " \u00a0 ", "echo\nnext", "echo\rnext", "echo\x1b", "echo\t", "echo\x85", "echo\u2028", "é" * 8001):
+            with self.subTest(command=repr(command[:20]) if isinstance(command, str) else command):
+                self.post("shell/test", 400, rows=10, cols=40, command=command)
+        self.assertFalse(self.site.shells.active)
+
+        command = "  printf  '%s' \"a b\" | grep 'a b'  "
+        with mock.patch.object(shells.subprocess, "Popen") as spawn:
+            key = self.post("shell/test", rows=10, cols=40, command=command)["id"]
+            session = self.site.shells.active.pop(key)
+            self.addCleanup(os.close, session.fd)
+        args, options = spawn.call_args
+        self.assertEqual(args[0][-2:], [shells.LOGIN, command])
+        self.assertEqual(options["cwd"], self.a)
+        self.assertEqual(session.pending, b"")
 
     def test_folder_tty_read_resize_interrupt_and_exit(self):
         shell = self.start()

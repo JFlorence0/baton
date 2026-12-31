@@ -599,10 +599,45 @@ def fix_context(fixing):
 
 
 def worker_outcome(event, reason, hosted):
+    """hosted is the plan that would take over, or None when none can."""
     if reason:
-        outcome(event, "handoff", handoff_to=config.describe(hosted), handoff_reason=reason[:TEXT_LIMIT])
+        outcome(event, "handoff", handoff_to=config.describe(hosted) if hosted else None, handoff_reason=reason[:TEXT_LIMIT])
     else:
         outcome(event, "done")
+
+
+def takeover_slot(cfg, choices, problem):
+    """Who takes over from Qwen: the Codex choice among first, backup and third, or the Claude one only when no Codex
+    choice can run. Never Opus, and None when nothing else is left. problem(plan) says why a plan can't take it now."""
+    plans = {key: config.plan(choices.get(key), cfg) for key in ("first", "backup", "third")}
+    for tool in ("codex", "claude"):
+        for key, plan in plans.items():
+            if plan and plan["tool"] == tool and not opus(plan) and not problem(plan):
+                return key
+    return None
+
+
+def opus(plan):
+    return "opus" in plan["model"].lower()
+
+
+def record_takeovers(state, status):
+    """On each Qwen attempt's event, who carried its work on and how that ended. Made anew from the attempts whenever
+    the job ends, so continuing a job updates it."""
+    attempts = state["attempts"]
+    for at, attempt in enumerate(attempts):
+        if not (event := attempt.get("trial")):
+            continue
+        later = [a for a in attempts[at + 1:] if a["tool"] != "ollama"]
+        if not later:
+            continue
+        tokens = _tokens()
+        for a in later:
+            _add(tokens, a)
+        counted = tokens.pop("complete")
+        last = later[-1]  # the last one to work on it counts
+        event["takeover"] = dict(slot=last["plan"], tool=last["tool"], model=last["model"], effort=last["effort"],
+                                 tokens=tokens, counted=counted, finished=status == "done" and last["outcome"] == "done")
 
 
 def judge_worker(run, cfg, att, fixing):
@@ -653,25 +688,24 @@ def interrupt_worker(run):
 
 
 def judge_chat(cfg, event, request, answer, *, context, reads, cancelled):
-    """Standalone replies retain their ordinary behavior. For project answers require
-    both checked citations and a usable Codex verdict with full evidence credit."""
+    """Require a usable Codex verdict. Project answers also need checked citations, full evidence credit and 8 points."""
     project = event["task_type"] != "simple_chat"
     material = {"request": request, "answer": answer}
-    why = None if answer else NO_ANSWER
+    why = NO_ANSWER if event.get("stopped") or not (answer and answer.strip()) else None
     if project:
         material.update(context=context, evidence=reads)
-        if answer:
+        if not why:
             answer, why = project_answer(answer, reads)
     outcome(event, "handoff" if why else "answer", handoff_reason=why)
     judge(cfg, event, material, cancelled=cancelled)
     if cancelled():
         outcome(event, "interrupted")
         return None, None
-    if project and not why:
+    if not why:
         score = event["judgment"]
         if not score:
             why = "Codex could not verify Qwen's answer"
-        elif not score["usable_as_is"] or score["evidence"] != 2 or score["total"] < 8:
+        elif not score["usable_as_is"] or (project and (score["evidence"] != 2 or score["total"] < 8)):
             why = "Codex found that Qwen's answer needs more work"
         if why:
             outcome(event, "handoff", handoff_reason=why)
@@ -697,6 +731,29 @@ def _add(total, record):
         total["complete"] = False
     for extra in (record.get("extra") or {}).values():
         _add(total, extra)
+
+
+def start_chat_takeover(event, slot, plan):
+    """Save who actually launched, even if the page closes before that call ends."""
+    prior = event.get("takeover") or {}
+    event["takeover"] = dict(plan, slot=slot, tokens=prior.get("tokens", dict(input=0, cached=0, output=0)),
+                             counted=False, finished=False)
+    event["hosted_calls"] = event.get("hosted_calls", 0) + 1
+    event["handoff_to"] = event.get("handoff_to") or f"{plan['model']} {plan['effort']}"
+
+
+def record_chat_takeover(chat, event):
+    """Total all hosted calls for the turn, including failed calls and partial usage."""
+    if not event or not (takeover := event.get("takeover")):
+        return
+    tokens, ended = _tokens(), 0
+    for source in ("replies", "trial_failed"):
+        for reply in chat.get(source, []):
+            if reply.get("turn") == event["turn"] and not reply["model"].startswith("ollama:"):
+                _add(tokens, reply)
+                ended += 1
+    counted = tokens.pop("complete") and ended == event["hosted_calls"]
+    takeover.update(tokens=tokens, counted=counted)
 
 
 def _total(tokens):
@@ -828,7 +885,7 @@ class Report:
                 if reply.get("model", "").startswith("ollama:"):
                     _add(row["local"], reply)
                     local.add(turn)
-                else:
+                elif not event.get("takeover"):
                     _add(row["hosted"], reply)
                     _add(row["takeovers"], reply)
                     ended[turn] += 1
@@ -836,6 +893,12 @@ class Report:
         for turn, (event, row) in turns.items():
             if turn not in local:
                 row["local"]["complete"] = False
+            if takeover := event.get("takeover"):
+                _add(row["hosted"], takeover)
+                _add(row["takeovers"], takeover)
+                row["finished"] += takeover["finished"]
+                entries[turn].update(finished=takeover["finished"], by=f"{takeover['model']} {takeover['effort']}")
+                continue
             # A failed takeover has its cost saved too. Only one that's still going, or was cut off, has an unknown cost.
             # Turns from before the calls were counted are known only once they got their reply.
             calls = event.get("hosted_calls")

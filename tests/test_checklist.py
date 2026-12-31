@@ -151,6 +151,29 @@ class Parts(ListTest):
 
 @unittest.skipUnless(CHROME, "needs Google Chrome")
 class OnThePage(PageTest, ListTest):
+    def test_mark_part_done_from_the_checklist_and_dismissed_job(self):
+        self.scenario(chat=[block("Work", "a", "b") + job("two", ["b.txt"], "p2")], claude=[BAD])
+        self.says("go")
+        self.until("open", "failed")
+        failed = self.shown()["parts"]["parts"][1]["job"]
+        self.look("chat/" + self.chat)
+        self.click("Mark part done", "#parts .part:nth-child(2)")
+        self.page.wait("document.querySelector('#parts').innerText.includes('ticked by you')")
+        self.page.js("document.querySelector('[data-k=\"tick-1/p2\"]').click()")
+        self.page.wait("document.querySelector('#parts').innerText.includes('unticked by you')")
+        self.page.js(f"document.querySelector('[data-k=\"need-{failed}\"]').click()")
+        self.page.wait(f"document.querySelector('[data-k=\"b-retry-{failed}\"]')?.nextElementSibling?.textContent === 'Mark part done'")
+        self.click("Dismiss", "#job")
+        self.page.wait(f"!document.querySelector('[data-k=\"need-{failed}\"]')")
+        self.page.js(f"document.querySelector('[data-k=\"c-{self.chat}\"]').click()")
+        self.page.wait("document.querySelector('#parts .part') !== null")
+        self.page.js(f"if (!document.querySelector('[data-k=\"j-{failed}\"]')) document.querySelector('[data-k=\"jobs-{self.chat}\"]').click()")
+        self.page.js(f"document.querySelector('[data-k=\"j-{failed}\"]').click()")
+        self.click("Mark part done", "#job")
+        self.page.wait("document.querySelector('#job .jc-links').innerText.includes('You marked this part done')")
+        self.assertIn("Failed tests", self.text("#job"))
+        self.assertEqual(self.parts()[1][2:], ("done", "ticked by you"))
+
     def test_the_list_on_top_of_its_chat(self):
         evil = "<img src=x onerror=alert(1)>"
         self.scenario(chat=[block("Refactor", "a", evil, "c") + job("one", ["old.txt"], "p1") + job("two", ["b.txt"], "p2")], claude=[{"by": {"job one": OK, "job two": BAD}}])

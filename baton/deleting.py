@@ -32,10 +32,12 @@ import shutil
 import threading
 import time
 import traceback
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import changes, chats, cleared, footprint, jobs, onward, planning, reader, runs, undo, watch
+from . import changes, chats, chatsize, checklist, cleared, footprint, jobs, onward, planning, reader, runs, undo, watch
 
+IDLE = 72 * 3600
 KEPT = 14 * 86400   # seconds a deleted chat can be restored
 EVERY = 3600        # seconds between looks at what is due
 AT_ONCE = 500       # chats in one request
@@ -51,6 +53,27 @@ HOW = {"stopped": "was stopped", "stopped for now": "was stopped", "failed": "fa
        "waiting for your answer": "waits for your answer", "out_of_plans": "ran out of plans", "limit_stopped": "stopped at a limit"}
 JOB_ID = re.compile(r"\w[\w-]*")
 GROK_NOTES = re.compile(r"/tmp/baton-note-[0-9a-f]{16}")
+
+
+def midnight(at, *, after=False):
+    """First host-local midnight at or after an instant. Advance the calendar date, even on a 23- or 25-hour day."""
+    start = datetime.fromtimestamp(at).replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
+    if after or start.timestamp() < at:
+        start += timedelta(days=1)
+    return start.timestamp()
+
+
+def rollout(path, now):
+    """One warning day for already overdue chats, even across a restart. Leave them safe if the marker is lost."""
+    try:
+        started = json.loads(path.read_text())["started"]
+        if type(started) in (float, int) and 0 <= started <= now:
+            return started
+    except (OSError, KeyError, ValueError, TypeError):
+        pass
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    runs.save_private(path, {"started": now})
+    return now
 
 
 # What belongs to a chat
@@ -270,11 +293,100 @@ class Deleting:
         self.cleared = set()  # chats turned into numbers since the app started. Nothing may save one of them again
         self.going, self.later = set(), {}  # chats whose job is done and that are being deleted right now, and until when one that couldn't be is left alone
         self.journal = runs.home() / "app" / "clearing.json"
+        self.rollout = rollout(self.journal.with_name("expiry.json"), clock())
+        self.preview = {}  # project -> (checked at, candidate jobs, safe ids), never used for deletion
         try:
             noted = json.loads(self.journal.read_text())
             self.clearing = {k: [j for j in v if isinstance(j, str)] for k, v in noted.items()}
         except (OSError, ValueError, AttributeError, TypeError):
             self.clearing = {}
+
+    def deadline(self, chat, found):
+        """When inactivity makes this chat due, or None while protected. File checks follow outside the chats' lock."""
+        i = chat["id"]
+        if (chat.get("deleted") or chat.get("leaving") or in_undo(chat) or i in self.going or i in self.clearing or i in self.cleared
+                or chat.get("busy") or i in self.chats.talking or i in self.chats.whole
+                or any(chat.get(k) for k in ("again", "nudges", "holding", "paused")) or planning.unused(chat)):
+            return None
+        last = max(chat["created"], chat["updated"])
+        for m in chat["messages"]:
+            if (m.get("starting") or (m["kind"] == "job" and m["job"] not in found)
+                    or (m["kind"] in ("held", "refused", "migration") and not m.get("done"))
+                    or (m["kind"] == "decisions" and any(item.get("answer") is None for item in m["items"]))):
+                return None
+            last = max(last, m.get("at", 0))
+        talk = next((m for m in reversed(chat["messages"]) if m["kind"] in ("you", "chat")), None)
+        if talk and talk["kind"] == "chat" and chatsize.asks(talk["text"]):
+            return None
+        for reply in chat.get("replies", ()):
+            last = max(last, reply["at"])
+        for step in onward.steps(chat):
+            if step["state"] != "done":
+                return None
+            last = max(last, step.get("ended") or 0)
+        for j in owned(chat):
+            if j in self.chats.moving or (j not in found and j not in chat.get("spent", ())):
+                return None
+            if j in found:
+                state = found[j].state
+                # Even a stopped, failed or dismissed job can still be picked up.
+                updated = watch.seconds(state["updated"])
+                if state["status"] != "done" or not updated or state["project"] != chat["project"]:
+                    return None
+                if any(t["is"] != "done" for t in (state.get("tasks") or {}).get("list", ())):
+                    return None
+                # Older runs could end as done with failing tests that still count as unfinished.
+                if any(a.get("tests") for a in state["attempts"]):
+                    pattern = self.watch.config_or_example(chat["project"])["test_command_pattern"]
+                    if self.watch.doubt(found[j], pattern) == "unfinished":
+                        return None
+                last = max(last, updated)
+        for part in (chat.get("parts") or {}).get("parts", ()):
+            if checklist.row(part, chat, found, self.watch, self.chats.moving)["state"] != "done":
+                return None
+        due_at = midnight(last + IDLE)
+        if due_at <= self.rollout:
+            return midnight(midnight(self.rollout), after=True)
+        return due_at
+
+    def candidates(self, every, by, project=None):
+        """Chats due by this midnight, grouped for one Git check per project."""
+        found, projects = {r.id: r for r in every}, {}
+        with self.chats.lock:
+            for i, chat in self.chats.all.items():
+                if project is not None and chat["project"] != project:
+                    continue
+                try:
+                    if chat["updated"] + IDLE > by:
+                        continue  # no need to inspect jobs or checklists on each poll for recent chats
+                    when = self.deadline(chat, found)
+                    if when is not None and when <= by:
+                        projects.setdefault(chat["project"], {})[i] = owned(chat)
+                except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                    continue  # incomplete records are not safe to expire
+        return projects
+
+    def tonight(self, project, every):
+        """A missed deadline with a safeguard since lifted gets another chance tonight."""
+        if not project:
+            return {}
+        now = self.clock()
+        tonight = midnight(now, after=True)
+        due = self.candidates(every, tonight, project).get(project, {})
+        jobs = {i: ids for i, ids in due.items() if ids}
+        if jobs:
+            # Avoid reading Git and comparing whole project records every time the page polls.
+            at, previous, safe = self.preview.get(project, (0, None, set()))
+            if jobs != previous or not 0 <= now - at < AGAIN:
+                try:
+                    _, findings = self.look_into(project, jobs)
+                except (chats.No, OSError, ValueError, KeyError, TypeError):
+                    return {i: tonight for i in due if i not in jobs}
+                safe = {i for i, f in findings.items() if f["clear"]}
+                self.preview[project] = (now, jobs, safe)
+            for i in jobs.keys() - safe:
+                del due[i]
+        return {i: tonight for i in due}
 
     # What the page shows
     def has(self, job):
@@ -494,6 +606,7 @@ class Deleting:
             if on is not False or not chat.get("leaving"):
                 raise chats.No("This chat isn't waiting to be deleted.")
             del chat["leaving"]
+            chat["updated"] = self.clock()
             self.chats.save(chat)
 
     def look(self, chat, found):
@@ -830,6 +943,8 @@ class Deleting:
             with self.chats.lock:
                 for chat in [self.away(project, i) for i in ids_in(ids)]:
                     back = {k: v for k, v in chat.items() if k != "deleted"}
+                    if back["updated"] + IDLE <= self.clock():
+                        back["updated"] = self.clock()  # bringing an idle chat back mustn't immediately put it away again
                     self.chats.onward.restored(back)
                     self.chats.save(back)
                     del chat["deleted"]
@@ -856,8 +971,39 @@ class Deleting:
             raise chats.No("Not everything could be removed yet, because something still uses it. Baton tries again within the hour.")
         return {"forgotten": ids}
 
-    def sweep(self):
-        """Clear away what was deleted 14 days ago, and finish what was cut off. Baton calls this when the app starts, and every hour."""
+    def expire(self):
+        """Only delete what would need no confirmation. Never stop, undo, or answer for the person."""
+        for project, due in self.candidates(self.watch.runs(), self.clock()).items():
+            try:
+                before, findings = self.look_into(project, due)  # Git outside the chats' lock, never the preview cache
+            except chats.No:
+                continue  # a chat moved or a job was picked up
+            except Exception:
+                traceback.print_exc()
+                continue
+            with self.work, self.chats.lock:
+                self.preview.pop(project, None)
+                found = {r.id: r for r in self.watch.runs()}
+                for i, finding in findings.items():
+                    chat = self.chats.all.get(i)
+                    if not finding["clear"] or not chat or chat["project"] != project:
+                        continue
+                    try:
+                        when = self.deadline(chat, found)
+                        if when is None or when > self.clock():
+                            continue
+                        mine = [found[j] for j in owned(chat) if j in found]
+                        if self.stand(project, [i], mine)[i] == before[i]:
+                            self.put_away(chat, finding)
+                    except chats.No:
+                        continue
+                    except Exception:
+                        traceback.print_exc()
+
+    def sweep(self, expire=True):
+        """Move inactive chats on startup and at midnight. Keep the hourly retention and crash recovery sweep."""
+        if expire:
+            self.expire()
         with self.work:
             with self.chats.lock:
                 due = [i for i, c in self.chats.bin.items() if self.at(c) + KEPT <= self.clock()]
@@ -956,9 +1102,14 @@ class Deleting:
             self.go_on()
         except Exception:
             traceback.print_exc()
+        last_day = None
         while True:
+            now = self.clock()
+            today = datetime.fromtimestamp(now).date()
+            tonight = midnight(now, after=True)
             try:
-                self.sweep()
+                self.sweep(expire=today != last_day)
+                last_day = today
             except Exception:
                 traceback.print_exc()
-            time.sleep(EVERY)
+            time.sleep(max(0, min(EVERY, tonight - self.clock())))

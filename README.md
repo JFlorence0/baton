@@ -443,6 +443,14 @@ commands and their output. Keep passwords and tokens out of both. See [how the p
 
 ### Deleting chats
 
+**Set to delete** in the sidebar lists this project's chats due tonight. Open a row to read it. A new message, reply or job
+activity restarts the 72 hours. Opening a chat leaves the timer alone. At the first midnight after those 72 hours (or exactly
+at 72 hours if that's midnight), Baton moves the chat to **Recently deleted**. It uses the clock on the computer running
+Baton and catches up when it starts. Chats already overdue when this feature first runs get a full day of warning.
+
+Baton skips chats with unfinished or resumable work, pending decisions or replies, and chats already being deleted or
+undone. It also skips chats if it would need to ask about uncommitted changes. Automatic deletion leaves project files alone.
+
 The "⋯" on a chat has Rename and Delete. In "All chats", "Select" deletes several at once.
 
 - A chat goes at once when nothing in it is running and Baton is sure its jobs left nothing uncommitted. Otherwise it asks
@@ -880,25 +888,47 @@ in the chat pair and in each worker route. Handoffs use configured hosted choice
 respect provider switches and usage limits.
 
 - Routine repository questions can go to Qwen with read-only project tools. Accepted
-  answers cite files and lines from successful reads and pass Codex verification.
-  Standalone questions still follow `simple_chat`. Planning, change requests,
-  picture-dependent questions, orchestration follow-ups and answers that cannot be
-  verified go to hosted chat. Chat shows the handoff reason.
-- Writing, blog and documentation edits need explicitly bounded file targets. Small
-  frontend jobs must describe a scoped visual, layout, wording or styling change and
-  identify at most five files. Each edit must satisfy both the job's approved targets
-  and the appropriate configured path list. The edit tool enforces that boundary.
-  Backend, mixed frontend/backend, API, authentication, permissions, payments, stored
-  data, migrations, server configuration, sensitive and uncertain work go hosted, even
-  on routes with existing Ollama slots. Failed local attempts can hand their progress
-  to the configured hosted worker. Baton's refusal checks still apply.
+  answers need full evidence from successful file reads and a Codex grade of at least
+  8 out of 10. Standalone questions start with the configured `simple_chat` choice.
+  When Qwen gives a weak, failed or ungraded answer, the chat pair's Codex choice
+  takes over with the question, Qwen's answer, any grade and the handoff reason shown
+  in chat. The Claude choice takes over if Codex is unavailable or out of usage.
+- Worker jobs use their declared file targets, or the files named in the request
+  when there are no declarations. The edit tool enforces both the exact targets and
+  the configured paths. Folder-only scopes and unsafe paths are excluded. Planning
+  jobs, jobs with pictures, and sensitive work identified by the sorter or route stay
+  hosted. A short block list also keeps work involving authentication, payments,
+  privacy, stored data or migrations hosted. Baton checks the request, follow-up
+  answers and any plan for the job itself. Baton's refusal checks still apply.
 - Qwen can make a separate tool-free shadow recommendation for accepted worker jobs.
-  Baton settles dispatch first and records agreement with the actual decision.
+  Baton records agreement with the actual route. It grades only the work itself.
 
-Each trial answer, worker attempt and shadow recommendation receives a Codex judgment,
-including failed attempts and decisions to hand off. An applicable ordinary Codex worker
-review supplies the trial score in the same call. Baton validates half-point scores and
-calculates the total.
+Baton picks the first worker type whose task, files and paths qualify.
+
+| Type | Eligible files | Setting |
+| --- | --- | --- |
+| `bulk` | Up to 10 for the bulk route, a rename or a text swap | `bulk_paths` |
+| `blog`, `docs`, `writing` | Text files | `writing_paths` |
+| `frontend_small` | Up to 5 frontend files | `frontend_paths` |
+| `small_code` | Up to 3 files | `code_paths` |
+
+Qwen uses a 32,768-token context with up to 4,096 output tokens. Local file reads
+return up to 200 lines or 8,000 characters at a time. Baton shortens tool results
+to fit the remaining budget and stops when even a short result would exceed it.
+
+Baton requests a Codex judgment for every trial chat or worker attempt, including
+failures. An applicable ordinary Codex worker review supplies the grade in the same
+call. Baton validates half-point scores and calculates the total. New grades name
+the kind of problem, and Baton records its own stop reason separately when it ends
+an attempt.
+
+Qwen gets one worker attempt. Baton accepts finished work only when Codex marks
+it usable as is, the grade is **at least 8.0 out of 10**, and any applicable review
+finds nothing to fix. Otherwise the route's Codex worker takes over, even for a
+7.5 marked usable. It gets any grade, the handoff reason, Qwen's diff and its note.
+The takeover receives the usual independent review. Baton tries the configured
+Claude choice if Codex is disabled, missing or out of usage. If only Opus is
+available, the job pauses with its work saved.
 
 | Criterion | Maximum |
 | --- | ---: |
@@ -941,23 +971,18 @@ history for the same project and task type, with sample sizes and measured trial
 overhead. The estimate can be negative. When coverage is insufficient, use the
 measured usage figures.
 
-### SoCal opt-in
+### SoKal opt-in
 
-Merge this property into SoCal's existing `.baton.json`, preserving its other settings.
+Merge this property into SoKal's existing `.baton.json`, preserving its other settings.
 
 ```json
 {
   "qwen_trial": {
     "starts_at": "2026-12-31T00:00:00Z",
-    "writing_paths": [
-      "README.md",
-      "docs/",
-      "blog/"
-    ],
-    "frontend_paths": [
-      "frontend/src/components/",
-      "frontend/src/styles/"
-    ]
+    "writing_paths": ["backend/content/blog/", "docs/"],
+    "frontend_paths": ["web/src/webcal/"],
+    "bulk_paths": ["backend/content/blog/", "docs/", "web/src/webcal/"],
+    "code_paths": ["web/src/webcal/"]
   }
 }
 ```
@@ -969,11 +994,29 @@ run the following immediately before enabling it and use the output for `starts_
 date -u '+%Y-%m-%dT%H:%M:%SZ'
 ```
 
-Match the proposed paths to SoCal's actual layout before enabling worker access. Use
+Match the proposed paths to SoKal's actual layout before enabling worker access. Use
 literal project-relative names with a trailing slash for directories. Empty arrays
-permit no worker writes of that type, and project chat and shadow routing remain
-available. SoCal's layout, SSH destination and deployment directory need to be
-verified from its own repository.
+permit no worker writes of that type. Omitted `bulk_paths` and `code_paths` default
+to empty arrays. Check SoKal's SSH destination and deployment directory against its
+own documentation.
+
+### Replay eligibility
+
+`baton trial-replay` is read-only and counts which saved jobs would qualify under
+the current rules, even while the trial is off. It reports eligible jobs by type
+and route and counts exclusions by reason. Jobs from deleted chats contribute only
+to a separate count.
+
+```sh
+baton trial-replay
+baton trial-replay --list
+baton trial-replay --settings FILE --list
+```
+
+Replay uses each project's trial settings when available and the SoKal example above
+otherwise. `--settings FILE` overrides both for every project and accepts either the
+trial settings object or a JSON file containing `qwen_trial`. `--list` shows the
+qualifying tasks and their target files.
 
 ### Activation verification
 
@@ -982,19 +1025,19 @@ already authorized jobs.
 
 1. Confirm `ollama list` includes `qwen3.8:27b`, the local Ollama service is reachable
    and Codex is enabled.
-2. Select SoCal in Baton and open the usage panel. Confirm the trial is on, and check the
+2. Select SoKal in Baton and open the usage panel. Confirm the trial is on, and check the
    UTC start and expiry under **Dates and token details** against the configured timestamp.
-3. Ask “Can I combine SSH, cd into the SoCal project directory, and running deploy.sh
-   into one command?” Compare the cited lines with SoCal's documentation. Expect the
+3. Ask “Can I combine SSH, cd into the SoKal project directory, and running deploy.sh
+   into one command?” Compare the cited lines with SoKal's documentation. Expect the
    documented user, host, directory and script invocation, an explanation of remote
    quoting, and why `&&` prevents deployment if `cd` fails. Leave the command unexecuted.
 4. Check that the answer has a Codex judgment and review usage appears in the report.
 5. Ask for a repository fact you know is undocumented. Confirm hosted chat takes over
    with a visible explanation.
 6. Observe the next suitable documentation or frontend job. Check the local attempt's
-   changed files against both its approved targets and configured paths. On the next
-   backend or mixed job, confirm the actual worker is hosted and the shadow
-   recommendation is recorded separately from dispatch.
+   changed files against both its approved targets and configured paths. For a job
+   outside the trial's allowed paths, confirm that the trial excludes it and compare
+   the shadow recommendation with the actual route.
 
 The trial expires automatically exactly 30 days after `starts_at`, including in a
 running Baton session. The expiry instant is excluded. New turns, attempts and

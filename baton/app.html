@@ -183,6 +183,8 @@ details[open] > :not(summary) { animation: appear .25s ease-out; }
 #list, #all-scroll { flex: 1; overflow-y: auto; overflow-anchor: none; }  /* the script keeps your place in them, see steady() */
 #list { padding: 4px 8px 16px; }
 .more { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; padding: 6px 8px 2px; font-size: 13px; }
+.more.chat-links { column-gap: 12px; }
+.chat-links [aria-expanded="true"] { text-decoration: underline; }
 mark { background: var(--accent-faint); color: inherit; border-radius: 3px; }
 .cut { font-size: 12px; color: var(--ink-2); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; } .cut mark { color: var(--ink); }
 .item.hit .title { white-space: normal; overflow-wrap: anywhere; font-size: 13px; }
@@ -258,13 +260,17 @@ mark { background: var(--accent-faint); color: inherit; border-radius: 3px; }
 #git-head h3 { margin: 0; }
 #shell-frame { position: relative; padding: 8px; margin-top: 8px; border-radius: 7px; background: #151a20; color: #e6ecf1; }
 #shell-frame:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
-#shell-screen { font: 12px/17px ui-monospace, Menlo, monospace; margin: 0; white-space: pre; overflow: auto; cursor: text;
+.shell-screen { font: 12px/17px ui-monospace, Menlo, monospace; margin: 0; white-space: pre; overflow: auto; cursor: text;
   resize: vertical; height: clamp(170px, 40vh, 510px); min-height: 102px; max-height: 75vh; scrollbar-gutter: stable; }
-#shell-screen span { outline: 1px solid #c3cfda; }
+.shell-screen span { outline: 1px solid #c3cfda; }
 #shell-frame:focus-within span { color: #151a20; background: #c3cfda; }
 #shell-input { position: absolute; bottom: 8px; left: 8px; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 #shell-actions { margin-top: 8px; }
 #shell-note { flex: 1; min-width: 80px; }
+#shell-stage { margin-top: 8px; }
+#shell-command { field-sizing: content; min-height: 52px; max-height: 35vh; padding: 8px; margin: 4px 0;
+  background: #151a20; color: #e6ecf1; border-radius: 7px; font: 12px/17px ui-monospace, Menlo, monospace; }
+#shell-command:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
 #git-summary { margin: 0; }
 #git-summary > div { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 4px 0; }
 #git-summary dt { color: var(--ink-2); }
@@ -364,9 +370,11 @@ mark { background: var(--accent-faint); color: inherit; border-radius: 3px; }
 .said pre { margin: 0 0 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; overflow-x: auto; }
 .said pre code { background: none; padding: 0; }
 .code-block { margin: 0 0 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
-.code-tools { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 6px 8px 0; }
+.code-tools { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 6px 8px 0; }
 .code-tools .btn { padding: 2px 8px; font-size: 12px; }
 .said .code-block pre { margin: 0; border: 0; background: none; }
+.test-command { white-space: normal; }
+.test-command pre { margin: 0; padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .by { color: var(--ink-2); font-size: 12px; margin-bottom: 3px; }
 /* Copies a whole reply, job or plan. Quiet until you're at it. */
 .copier { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); } .copier .bad { color: var(--critical-text); }
@@ -756,20 +764,36 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
           <div class="seg" role="group" aria-label="Git view">
             <button type="button" id="git-show" aria-pressed="true" aria-controls="git-view">Status</button>
             <button type="button" id="shell-show" aria-pressed="false" aria-controls="shell-view" disabled><span class="dot live" id="shell-live" role="img" aria-label="Shell open" hidden></span>Terminal</button>
+            <button type="button" id="shell-test-show" aria-pressed="false" aria-controls="shell-view" hidden>Test terminal</button>
           </div>
         </div>
         <div id="git-view">
-          <div class="sub" id="git-status">Reading Git…</div>
-          <dl id="git-summary" hidden></dl>
-          <details id="git-details" hidden>
+          <div class="sub" id="git-status" hidden></div>
+          <dl id="git-summary" aria-busy="true">
+            <div><dt>Branch</dt><dd class="dim">Loading…</dd></div>
+            <div><dt>Commits</dt><dd class="dim">Loading…</dd></div>
+            <div><dt>Uncommitted</dt><dd class="dim">Loading…</dd></div>
+            <div><dt>Commits not pushed</dt><dd class="dim">Loading…</dd></div>
+            <div><dt>Last pushed from this Mac</dt><dd class="dim">Loading…</dd></div>
+          </dl>
+          <details id="git-details">
             <summary>Details</summary>
-            <div id="git-detail-rows"></div>
+            <div id="git-detail-rows" aria-busy="true">
+              <div><h4>Uncommitted files</h4><div class="sub">Loading…</div></div>
+              <div><h4>Other branches</h4><div class="sub">Loading…</div></div>
+            </div>
           </details>
         </div>
         <div id="shell-view" hidden>
           <div id="shell-folder" class="sub mono"></div>
+          <div id="shell-stage" hidden>
+            <label for="shell-command">Test command</label>
+            <textarea id="shell-command" rows="4" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-describedby="shell-stage-note"></textarea>
+            <div class="sub" id="shell-stage-note" role="status"></div>
+          </div>
           <div id="shell-frame">
-            <pre id="shell-screen" aria-label="Terminal output"></pre>
+            <pre id="shell-screen" class="shell-screen" aria-label="Terminal output"></pre>
+            <pre id="shell-test-screen" class="shell-screen" aria-label="Test output" hidden></pre>
             <textarea id="shell-input" aria-label="Terminal input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" disabled></textarea>
           </div>
           <div class="actions" id="shell-actions">
@@ -1033,7 +1057,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       return part[0] === "`" ? h("code", { text: part.slice(1, -1) }) : h("b", { text: part.slice(2, -2) });
     });
   }
-  function codeBlock(text, copyable) {
+  function codeBlock(text, copyable, test) {
     var pre = h("pre", {}, h("code", { text: text }));
     if (!copyable) return pre;
     var status = h("span", { class: "sub", role: "status" }), reset;
@@ -1049,19 +1073,23 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       status.textContent = feedback;
       reset = setTimeout(function () { status.textContent = ""; }, 2000);
     } });
-    return h("div", { class: "code-block" }, h("div", { class: "code-tools" }, status, copy), pre);
+    var actions = test && stageable(text) ? [
+      h("button", { type: "button", class: "btn", text: "Open in terminal", click: function () { stageTest(test.project, text); } }),
+      h("button", { type: "button", class: "link", text: "Ask Baton to run", click: function (ev) { askBatonForTest(test, text, ev.currentTarget); } })
+    ] : [];
+    return h("div", { class: "code-block" + (test ? " test-command" : "") }, h("div", { class: "code-tools" }, actions[0], copy, actions[1], status), pre);
   }
-  function markdown(text, copyable) {
+  function markdown(text, copyable, test) {
     var out = [], lines = (text || "").split("\n"), i = 0, m, list;
     function starts(l) { return /^\s*(```|[-*] |\d+[.)] |#{1,6} )/.test(l); }
     while (i < lines.length) {
       var l = lines[i];
       if (!l.trim()) { i++; continue; }
       if (/^\s*```/.test(l)) {
-        var code = [];
-        for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
+        var code = [], marked = test && l === "```baton-test", closing = marked ? /^```[ \t]*$/ : /^\s*```/;
+        for (i++; i < lines.length && !closing.test(lines[i]); i++) code.push(lines[i]);
+        out.push(codeBlock(code.join("\n"), copyable, marked && i < lines.length ? test : null));
         i++;
-        out.push(codeBlock(code.join("\n"), copyable));
       } else if ((m = l.match(/^#{1,6} (.*)/))) { out.push(h("p", {}, h("b", {}, inline(m[1])))); i++; }
       else if ((m = l.match(/^\s*([-*]|\d+[.)]) /))) {
         var numbered = /\d/.test(m[1]), same = numbered ? /^\s*\d+[.)] (.*)/ : /^\s*[-*] (.*)/;
@@ -1115,6 +1143,26 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   function told(r) { return r.json().then(function (d) { if (!r.ok) throw Object.assign(new Error(d.error || "baton said no, without a reason."), { out: d.signed_out }); return d; }); }
   function call(path, body) {
     return fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ project: S && S.project }, body)) } : {}).then(told);
+  }
+  function currentProject(project) { return !!project && !moving && at === project && S && S.project === project; }
+  function stageable(command) {
+    return !!command.trim() && !/[\x00-\x1f\x7f-\x9f\ud800-\udfff\u2028\u2029]/u.test(command) && new TextEncoder().encode(command).length <= 16000;
+  }
+  function askBatonForTest(test, command, button) {
+    if (!currentProject(test.project) || sending) return;
+    var from = view, fence = "```";
+    while (command.includes(fence)) fence += "`";
+    var text = "Run this exact test command in this project and report the result.\n\n" + fence + "\n" + command + "\n" + fence;
+    button.disabled = true;
+    sending = true; render();
+    alsoPosting(call("api/chat/send", { project: test.project, chat: test.chat, text: text, direct: true, keep: false })).then(function (d) {
+      sending = false; button.disabled = false; trouble("");
+      if (view === from && currentProject(test.project)) {
+        if (view.chat !== d.chat) return go("chat", d.chat);
+        follow = true;
+      }
+      return refresh();
+    }, function (e) { sending = false; button.disabled = false; trouble(e.message); render(); });
   }
 
   function commandCategory(command) { return command.category || "uncategorized"; }
@@ -1505,10 +1553,19 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       })) : h("div", { class: "sub", text: others.why ? "Other branch counts are not known." : "No other branches with commits outside main." }),
       others.more > 0 && h("div", { class: "sub", text: others.more + " more" }));
   }
-  function drawGit(data, status) {
-    var repo = !!(data && data.repo);
-    $("git-summary").hidden = $("git-details").hidden = !repo;
-    say($("git-status"), status || (data && data.why) || "");
+  // Reuse the initial placeholders on each project switch. Clear them before sync adds keyed rows.
+  var gitPlaceholders = ["git-summary", "git-detail-rows"].map(function (id) { return $(id).cloneNode(true); });
+  function drawGit(data, status, loading = false) {
+    var repo = !!(data && data.repo), message = status || (data && data.why) || "";
+    $("git-summary").hidden = $("git-details").hidden = !repo && !loading;
+    $("git-status").hidden = !message;
+    say($("git-status"), message);
+    gitPlaceholders.forEach(function (placeholder) {
+      var box = $(placeholder.id), wasLoading = box.getAttribute("aria-busy") === "true";
+      if (loading && !wasLoading) box.replaceChildren(...placeholder.cloneNode(true).children);
+      else if (!loading && (wasLoading || !repo)) box.replaceChildren();
+      if (wasLoading !== loading) box.setAttribute("aria-busy", String(loading));
+    });
     if (!repo) return;
     var branch = data.branch, work = data.uncommitted, up = data.unpushed, pushed = data.pushed;
     sync($("git-summary"), [
@@ -1631,86 +1688,129 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     return screen;
   }
 
-  // Exactly one exchange at a time per opening. Neither input nor late replies can follow a
-  // project change, even if we come back to the same folder before the request finishes.
-  var shell = null, keys = $("shell-input"), display = $("shell-screen");
+  // The test terminal has its own PTY. Draft commands stay in the page until Enter puts them
+  // into the new process's argv, so they can never become input to a running terminal program.
+  var shellMode = "main", shellSessions = {}, shellNotes = {}, keys = $("shell-input"), draftCommand = $("shell-command"), hasTestDraft = false;
+  var shellDisplays = { main: $("shell-screen"), test: $("shell-test-screen") };
   function shellView(on) {
     $("git-view").hidden = on;
     $("shell-view").hidden = !on;
     $("git-show").setAttribute("aria-pressed", String(!on));
-    $("shell-show").setAttribute("aria-pressed", String(on));
+    $("shell-show").setAttribute("aria-pressed", String(on && shellMode === "main"));
+    $("shell-test-show").setAttribute("aria-pressed", String(on && shellMode === "test"));
+    var display = shellDisplays[shellMode];
     if (on) display.scrollTop = display.scrollHeight;
     else if (gitLook) gitLook.due = 0;
+  }
+  function shellControls() {
+    var test = shellMode === "test", s = shellSessions[shellMode];
+    shellDisplays.main.hidden = test;
+    shellDisplays.test.hidden = !test;
+    $("shell-stage").hidden = !test || !hasTestDraft;
+    $("shell-live").hidden = !(shellSessions.main && shellSessions.main.id);
+    keys.disabled = !s;
+    $("shell-interrupt").hidden = !s;
+    $("shell-reopen").hidden = test || !!s;
+    $("shell-note").textContent = shellNotes[shellMode] || "";
   }
   function hangUp(s) {
     if (!s.id) return;  // if still opening, its reply will close it
     fetch("api/shell/close", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ project: s.project, id: s.id }) }).catch(function () {});  // also expires without polls
   }
-  function endShell(message) {
-    if (shell) clearTimeout(shell.timer);
-    shell = null;
-    $("shell-live").hidden = true;
-    keys.value = ""; keys.disabled = true;
-    $("shell-interrupt").hidden = true;
-    $("shell-reopen").hidden = false;
-    $("shell-note").textContent = message;
+  function endShell(mode, message) {
+    var s = shellSessions[mode];
+    if (s) clearTimeout(s.timer);
+    delete shellSessions[mode];
+    shellNotes[mode] = message;
+    if (mode === "test" && hasTestDraft) draftHint();
+    shellControls();
   }
   function leaveShell() {
-    if (shell) hangUp(shell);
-    endShell("");
-    display.replaceChildren();
+    Object.values(shellSessions).forEach(function (s) { clearTimeout(s.timer); hangUp(s); });
+    shellSessions = {}; shellNotes = {}; shellMode = "main"; keys.value = ""; draftCommand.value = ""; hasTestDraft = false;
+    Object.values(shellDisplays).forEach(function (display) { display.replaceChildren(); });
+    $("shell-test-show").hidden = true;
     $("shell-folder").textContent = "";
+    shellControls();
     shellView(false);
   }
   function shellFailed(s, error) {
-    if (shell !== s) return;
+    if (shellSessions[s.mode] !== s) return;
     hangUp(s);
-    endShell(error.message || "Lost contact with the shell.");
+    endShell(s.mode, error.message || "Lost contact with the shell.");
+    if (s.mode === "test" && !s.id && !hasTestDraft) {
+      draftCommand.value = s.command;
+      hasTestDraft = true;
+      shellControls();
+      if (shellMode === "test" && !$("shell-view").hidden) draftCommand.focus();
+    }
   }
-  function openShell() {
-    if (!at || moving || !S || S.project !== at) return;
+  function draftHint() {
+    $("shell-stage-note").textContent = shellSessions.test ? "Wait for the current test command to exit." : "Press Enter to run in a separate terminal.";
+  }
+  function stageTest(project, command) {
+    if (!currentProject(project) || !stageable(command)) return;
+    draftCommand.value = command;
+    hasTestDraft = true;
+    draftHint();
+    $("shell-test-show").hidden = false;
+    if (!wideTerminals.matches) showTerminals(true);
+    selectShell("test");
+    draftCommand.setSelectionRange(command.length, command.length);
+  }
+  function selectShell(mode) {
+    shellMode = mode;
+    $("shell-folder").textContent = (mode === "test" ? "Project: " : "Started in ") + at;
+    shellControls();
     shellView(true);
-    if (shell) { keys.focus(); fitShell(); return; }
+    if (!$("shell-stage").hidden) draftCommand.focus();
+    else if (!keys.disabled) keys.focus();
+    fitShell();
+  }
+  function openShell(command) {
+    if (!currentProject(at)) return;
+    var mode = command === undefined ? "main" : "test", display = shellDisplays[mode];
+    if (shellSessions[mode]) return selectShell(mode);
     display.replaceChildren();
-    var s = shell = { project: at, screen: shellScreen(display), id: null, input: "", busy: false };
-    $("shell-folder").textContent = "Started in " + at;
-    $("shell-note").textContent = "Opening…";
-    $("shell-reopen").hidden = true;
-    $("shell-interrupt").hidden = false;
-    keys.disabled = false;
-    keys.focus();
-    call("api/shell/open", Object.assign({ project: s.project }, s.screen.fit())).then(function (reply) {
+    var s = shellSessions[mode] = { mode: mode, project: at, screen: shellScreen(display), id: null, input: "", busy: false, command: command };
+    shellNotes[mode] = "Opening…";
+    selectShell(mode);
+    var body = Object.assign({ project: s.project, command: command }, s.size);
+    s.size = null;
+    call(mode === "test" ? "api/shell/test" : "api/shell/open", body).then(function (reply) {
       s.id = reply.id;
-      if (shell !== s) return hangUp(s);
-      $("shell-live").hidden = false;
-      $("shell-note").textContent = "Shift-Tab to leave input";
+      if (shellSessions[mode] !== s) return hangUp(s);
+      shellNotes[mode] = "Shift-Tab to leave input";
+      shellControls();
       exchange(s);
     }, function (error) { shellFailed(s, error); });
   }
   function exchange(s) {
-    if (shell !== s || s.busy || !s.id || moving || s.project !== at || S.project !== at) return;
+    if (shellSessions[s.mode] !== s || s.busy || !s.id || !currentProject(s.project)) return;
     clearTimeout(s.timer);
     s.busy = true;
     var body = Object.assign({ project: s.project, id: s.id, input: s.input }, s.size);
     s.size = null; s.input = "";
     call("api/shell/exchange", body).then(function (reply) {
-      if (shell !== s) return;
+      if (shellSessions[s.mode] !== s) return;
       s.busy = false;
       if (reply.output) s.screen.write(reply.output);
-      if (reply.ended) return endShell("Shell exited.");
+      if (reply.ended) return endShell(s.mode, s.mode === "test" ? "Test command exited." : "Shell exited.");
       if (s.input || s.size || reply.more) return exchange(s);
-      var delay = document.hidden || !display.clientWidth ? 1000 : reply.output || body.input ? 35 : 150;
+      var delay = document.hidden || !shellDisplays[s.mode].clientWidth ? 1000 : reply.output || body.input ? 35 : 150;
       s.timer = setTimeout(function () { exchange(s); }, delay);
     }).catch(function (error) { shellFailed(s, error); });
   }
   function fitShell() {
+    var shell = shellSessions[shellMode];
     if (!shell) return;
     var size = shell.screen.fit();
     if (size) { shell.size = size; exchange(shell); }
   }
   function typeShell(data) {
-    if (!shell || moving || shell.project !== at || !display.clientWidth) return;
+    var shell = shellSessions[shellMode], display = shellDisplays[shellMode];
+    if (!shell || !currentProject(shell.project) || !display.clientWidth) return;
     if (shell.input.length + data.length > 16000) {
       $("shell-note").textContent = "Paste less at a time.";
       return;
@@ -1719,16 +1819,42 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     shell.input += data;
     exchange(shell);
   }
-  $("shell-show").onclick = $("shell-reopen").onclick = openShell;
+  $("shell-show").onclick = $("shell-reopen").onclick = function () { openShell(); };
+  $("shell-test-show").onclick = function () { if (currentProject(at)) selectShell("test"); };
   $("git-show").onclick = function () { shellView(false); pollGit(); };
-  $("shell-close").onclick = function () { leaveShell(); pollGit(); $("git-show").focus(); };
+  $("shell-close").onclick = function () {
+    var s = shellSessions[shellMode];
+    if (s) hangUp(s);
+    endShell(shellMode, "");
+    shellDisplays[shellMode].replaceChildren();
+    if (shellMode === "test") { $("shell-test-show").hidden = true; draftCommand.value = ""; hasTestDraft = false; }
+    shellView(false); pollGit(); $("git-show").focus();
+  };
   $("shell-interrupt").onclick = function () { typeShell("\x03"); keys.focus(); };
-  display.onclick = function () { if (window.getSelection().isCollapsed) keys.focus(); };
-  new ResizeObserver(fitShell).observe(display);
+  var shellSize = new ResizeObserver(fitShell);
+  Object.values(shellDisplays).forEach(function (display) {
+    display.onclick = function () { if (window.getSelection().isCollapsed) keys.focus(); };
+    shellSize.observe(display);
+  });
   window.addEventListener("pagehide", leaveShell);
+  draftCommand.addEventListener("input", draftHint);
+  draftCommand.addEventListener("keydown", function (ev) {
+    ev.stopPropagation();
+    if (ev.key !== "Enter" || ev.isComposing) return;
+    ev.preventDefault();
+    if (!ev.isTrusted || ev.repeat || !currentProject(at) || shellMode !== "test" || !hasTestDraft || !draftCommand.clientWidth) return;
+    var command = draftCommand.value;
+    if (!stageable(command)) { $("shell-stage-note").textContent = "Enter one line without control characters, up to 16,000 bytes."; return; }
+    if (shellSessions.test) return draftHint();
+    draftCommand.value = "";
+    hasTestDraft = false;
+    openShell(command);
+  });
   keys.addEventListener("keydown", function (ev) {
     ev.stopPropagation();
+    var shell = shellSessions[shellMode];
     if (!shell || ev.isComposing || ev.metaKey || (ev.key === "Tab" && ev.shiftKey)) return;
+    if (shellMode === "test" && ev.key === "Enter" && ev.repeat) return;
     var special = { Enter: "\r", Backspace: "\x7f", Tab: "\t", Escape: "\x1b", Delete: "\x1b[3~",
       Home: "\x1b[H", End: "\x1b[F", PageUp: "\x1b[5~", PageDown: "\x1b[6~" };
     var arrow = { ArrowUp: "A", ArrowDown: "B", ArrowRight: "C", ArrowLeft: "D" }[ev.key];
@@ -1746,6 +1872,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   keys.addEventListener("paste", function (ev) {
     ev.preventDefault(); ev.stopPropagation();
     var data = ev.clipboardData.getData("text/plain").replace(/\r?\n/g, "\r");
+    var shell = shellSessions[shellMode];
     if (data && shell) typeShell(shell.screen.bracketed ? "\x1b[200~" + data.replace(/\x1b/g, "") + "\x1b[201~" : data);
   });
 
@@ -1755,7 +1882,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     gitLook = null;
     $("git-details").open = false;
     $("terminals-scroll").scrollTop = 0;
-    drawGit(null, at ? "Reading Git…" : "Open a project to see its Git status.");
+    drawGit(null, at ? "" : "Open a project to see its Git status.", !!at);
   }
   function pollGit() {
     if (!$("shell-view").hidden) return;
@@ -2106,7 +2233,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   }
   function settleIn(project) {  // the first answer says which project this is, so what was kept for its new chat gets that name
     at = project;
-    if (!at) return;
+    if (!at) { drawGit(null, "Open a project to see its Git status."); return; }
     [[drafts, ""], [pics, "chat/"], [says, "chat/"]].forEach(function (k) { if (k[1] in k[0]) { k[0][k[1] + draftOf(null)] = k[0][k[1]]; delete k[0][k[1]]; } });
   }
   function park() {
@@ -2119,6 +2246,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     if (id) v[where] = id;
     at = path;
     resetGit();
+    showExpiry = false;
     view = { tab: id ? "work" : view.tab, chat: v.chat || null, job: v.job || null, all: !!v.all };
     chat = job = diffs = target = null; filter = "all"; unfolded = {};
     few = b.few || NEWEST; done = b.done || { open: false, n: 40, jobs: [] }; allAt = b.allAt || 0; picked = b.picked || null; carried = b.carried || null; blank = !id && b.blank;
@@ -2530,6 +2658,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
 
   // What you've unfolded and are looking for. Only you change it: the news that comes in is drawn into it as it stands.
   var NEWEST = 5, few = NEWEST, done = { open: false, n: 40, jobs: [] };  // done: the jobs behind "Show done", as many as you've asked for
+  var showExpiry = false;
   var hunts = { side: { box: "search", q: "", got: null, turn: 0 }, all: { box: "all-search", q: "", got: null, turn: 0 } };  // the two search boxes
   var allAt = 0, picked = null, target = null;  // where All chats was left, at which chat; the message a result is about
   function newest() { return JSON.stringify([S.project, S.chats.map(function (c) { return [c.id, c.title, c.updated]; })]); }
@@ -3084,12 +3213,31 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       } });
       if (open) c.jobs.forEach(function (j) { items.push(jobRow(j, "j-", "job")); });
     });
-    if (S.chats.length || (S.deleted || []).length) items.push({ key: "more", sig: !!hidden.length, mark: function (node) {  // also the way to Recently deleted
-      var all = node.lastChild, here = view.tab === "work" && view.all;
+    var tonight = S.chats.filter(function (c) { return c.expires; });  // the server's midnight, wherever this browser is
+    if (S.chats.length || (S.deleted || []).length) items.push({ key: "more", sig: [!!hidden.length, tonight.length], mark: function (node) {
+      var all = node.querySelector('[data-k="all-chats"]'), here = view.tab === "work" && view.all;
       if (here) all.setAttribute("aria-current", "page"); else all.removeAttribute("aria-current");
+      node.querySelector('[data-k="set-to-delete"]').setAttribute("aria-expanded", String(showExpiry));
     }, make: function () {
-      return h("div", { class: "more" }, hidden.length ? h("button", { type: "button", class: "link", "data-k": "more", text: "Show more", click: showMore }) : null, h("button", { type: "button", class: "link", "data-k": "all-chats", text: "All chats", click: allChats }));
+      return h("div", { class: "more chat-links" },
+        hidden.length ? h("button", { type: "button", class: "link", "data-k": "more", text: "Show more", click: showMore }) : null,
+        h("button", { type: "button", class: "link", "data-k": "all-chats", text: "All chats", click: allChats }),
+        h("button", { type: "button", class: "link", "data-k": "set-to-delete", text: "Set to delete" + (tonight.length ? " (" + tonight.length + ")" : ""),
+          click: unfold(function () { showExpiry = !showExpiry; }) }));
     } });
+    if (showExpiry && (S.chats.length || (S.deleted || []).length)) {
+      group("expiry", "Tonight at midnight");
+      items.push({ key: "expiry-info", sig: !!tonight.length, make: function () {
+        return h("div", { class: "sub", style: { padding: "0 8px 4px" }, text: tonight.length ?
+          "After 72 hours of inactivity, chats move to Recently deleted for 14 days. Send a message to keep a chat." : "No chats are set to delete tonight." });
+      } });
+      tonight.forEach(function (c) {
+        items.push({ key: "expiry-" + c.id, sig: c.title, mark: function (node) { current(node, view.tab === "work" && view.chat === c.id); }, make: function () {
+          return h("div", { class: "item flat" }, h("button", { type: "button", class: "open", "data-k": "expiry-" + c.id, title: c.title,
+            click: function () { go("chat", c.id); } }, h("div", { class: "title", text: c.title })));
+        } });
+      });
+    }
     var gone = S.done || { count: 0, failed: 0 };
     if (S.other.length || gone.count) {
       group("other", "Other jobs");
@@ -3178,7 +3326,8 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   function lines(add, gone) { return [h("span", { class: "ok", text: "+" + add }), h("span", { class: "bad", text: "\u2212" + gone })]; }
   function starting(j) { return { id: j.id, state: "working", status: "starting", title: "", task: j.task, tasks: [], files: [], totals: {}, tests: {}, for_you: [], can: ["stop"], since: j.since, model: "" }; }
   function cardItem(c, chatty) {  // chatty: in its chat, so with a way to its page
-    return { key: "card-" + c.id, sig: [Object.assign({}, c, { last: 0, since: 0, worked: c.state === "working" ? 0 : c.worked }), !!wide[c.id]], make: function () { return h("div", { class: "jc-box", "aria-live": "off" }, jobCard(c, chatty)); }, mark: function (node) {
+    var test = { project: at, chat: chatty ? view.chat : job && job.chat && job.chat.id };
+    return { key: "card-" + c.id, sig: [Object.assign({}, c, { last: 0, since: 0, worked: c.state === "working" ? 0 : c.worked }), !!wide[c.id], test], make: function () { return h("div", { class: "jc-box", "aria-live": "off" }, jobCard(c, chatty, test)); }, mark: function (node) {
       node.querySelectorAll("[data-live]").forEach(function (el) { el.setAttribute("data-t", el.getAttribute("data-live") === "active" ? c.last : c.since); });
       var slot = node.querySelector(".jc-ask"), box = slot && askOf(c);
       if (slot && slot.firstChild !== box) slot.replaceChildren(box);
@@ -3189,7 +3338,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   function bar(label, steps) {  // one piece for each step: done, failed, now, asks or open
     return h("div", { class: "jc-bar", role: "img", "aria-label": label }, steps.map(function (is) { return h("span", { class: is, style: is === "now" ? inStep() : null }); }));
   }
-  function jobCard(c, chatty) {
+  function jobCard(c, chatty, test) {
     var on = c.state === "working", soon = c.status === "starting", state = STATES[c.state], done = c.tasks.filter(function (t) { return t.is === "done"; }).length;
     var side = soon ? ["choosing a route · ", live("took", c.since)] : [c.model ? capital(c.model) : "starting its model", " · "].concat(on ? [live("took", c.since), " so far · ", live("active", c.last)] :
       [took(c.worked), " · ", new Date(c.ended * 1000).toDateString() === new Date().toDateString() ? clock(c.ended) : when(c.ended), c.dismissed ? " · dismissed" : ""]);
@@ -3200,9 +3349,19 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
         c.summary ? h("p", { text: c.summary }) : null, on && !c.tasks.length && c.doing ? h("p", { class: "sub", text: c.doing }) : null),
       on ? null : totals(c, done), columns(c, on, done),
       c.state === "check" ? toCheck(c.tests.claimed) : !on && c.tests.state === "failed" ? h("div", { class: "jc-tests" }, h("b", { text: "Failed tests" }), h("span", { text: failedTests(c.tests) })) : null,
-      reviewOf(c.review), chosenFor(c.decided), c.for_you.length ?h("div", { class: "jc-you" }, h("b", { text: "For you:" }), c.for_you.length === 1 ? " " + c.for_you[0] : h("ul", {}, c.for_you.map(function (t) { return h("li", { text: t }); }))) : null,
+      reviewOf(c.review), chosenFor(c.decided), forYou(c, test),
       c.reason ? h("div", { class: "words", text: c.reason }) : null,
       c.state === "waiting" ? h("div", { class: "jc-ask" }) : null, links(c, chatty, soon));
+  }
+  function forYou(c, test) {
+    var commands = c.for_you_tests || [];
+    // The final plain-text item is the combined test suggestion used by reports and copy.
+    var notes = commands.length ? c.for_you.slice(0, -1) : c.for_you;
+    if (!notes.length && !commands.length) return null;
+    return h("div", { class: "jc-you" }, h("b", { text: "For you:" }),
+      notes.length === 1 ? " " + notes[0] : notes.length ? h("ul", {}, notes.map(function (t) { return h("li", { text: t }); })) : null,
+      commands.length ? h("div", { text: commands.length === 1 ? "Run this test yourself:" : "Run these tests yourself:" }) : null,
+      commands.map(function (command) { return codeBlock(command, true, test); }));
   }
   function reviewOf(r) {  // the review's one line, and what is still open. All of it as plain text
     if (!r) return null;
@@ -3259,15 +3418,25 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     return c.can.indexOf(name) < 0 ? null : h("button", { type: "button", class: "btn" + (main ? " main" : ""), "data-k": "b-" + name + "-" + c.id, title: title, text: text, click: function (ev) { ev.target.disabled = true; act("api/job/" + name, { job: c.id }).then(function () { ev.target.disabled = false; }); } });
   }
   function onward(c) { return button(c, "handover", "Hand to " + capital(c.next || ""), (c.status === "running" ? "Stops this worker, then gives" : "Gives") + " the work so far to the route's next model"); }
+  function markPartDone(job, key, style) {
+    return h("button", { type: "button", class: style, "data-k": key, text: "Mark part done", click: function (ev) {
+      var pressed = ev.currentTarget;
+      pressed.disabled = true;
+      act("api/job/mark-part-done", { job: job }).then(function () { pressed.disabled = false; });
+    } });
+  }
   function links(c, chatty, soon) {
     function to(what, text) { return h("button", { type: "button", class: "link", "data-k": "to-" + (what || "job") + "-" + c.id, text: text, click: function () { reach(c.id, what); } }); }
     var over = c.state === "unfinished" || c.state === "stopped", pressed = [];
     if (c.state === "working") pressed = [button(c, "stop", "Stop", soon ? null : "Stops the worker. You can pick it up again later.")];
-    else if (over) pressed = [button(c, "retry", "Try again", "Picks up where it left off, with the same model", true), c.stronger ? button(c, "stronger", "Hand to a stronger model", "Gives the work so far to " + capital(c.stronger)) : onward(c)];
+    else if (over) pressed = [button(c, "retry", "Try again", "Picks up where it left off, with the same model", true),
+      c.job_part && !c.job_part.done ? markPartDone(c.id, "b-mark-part-done-" + c.id, "btn") : null,
+      c.stronger ? button(c, "stronger", "Hand to a stronger model", "Gives the work so far to " + capital(c.stronger)) : onward(c)];
     pressed = pressed.filter(Boolean);
     var more = [c.state !== "working" && c.changes ? to("changes", "See the changes") : null, c.state !== "working" ? to("full", "Full report") : null,
       chatty && !soon && !(over && pressed.length) ? to("", "Open job") : null].filter(Boolean);
-    return h("div", { class: "jc-links" + (over && pressed.length ? " pressed" : "") }, copier("job-" + c.id, textOf("job=" + encodeURIComponent(c.id))), pressed, more);
+    return h("div", { class: "jc-links" + (over && pressed.length ? " pressed" : "") }, copier("job-" + c.id, textOf("job=" + encodeURIComponent(c.id))), pressed, more,
+      c.job_part && c.job_part.done ? h("span", { class: "sub", role: "status", text: "You marked this part done" }) : null);
   }
   // To a job's page, or a part of it. It's opened and scrolled to once the page is there.
   var aim = null;
@@ -3303,7 +3472,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       var seen = shots(m.pictures, "chat=" + encodeURIComponent(view.chat));
       if (m.kind === "you") return h("div", { class: "you" }, m.direct ? h("div", { class: "by", text: "Straight to baton" }) : null, seen ? [m.text ? h("div", { class: "words", text: m.text }) : null, seen] : m.text);
       if (m.kind === "note" && seen) return h("div", {}, h("div", { class: "note-line words", text: m.text }), seen);
-      if (m.kind === "chat") return h("div", { class: "reply" }, h("div", { class: "said" }, h("div", { class: "by", text: m.model }), markdown(m.text, true)), messageCopier(m));
+      if (m.kind === "chat") return h("div", { class: "reply" }, h("div", { class: "said" }, h("div", { class: "by", text: m.model }), markdown(m.text, true, { project: at, chat: view.chat })), messageCopier(m));
       if (m.kind === "note") return h("div", { class: "note-line", text: m.text });
       if (m.kind === "plan") return h("section", { class: "card plan-shown" }, h("div", { class: "by", text: m.job ? "The plan. Nothing has been changed yet." : "The plan from the earlier chat" }), markdown(m.text, true),
         h("div", { class: "sub", text: m.on ? "Its parts start by themselves. Say in the chat what should be different." : "No part starts until you've answered. Say in the chat to go ahead, or what should be different." }), messageCopier(m));
@@ -3504,6 +3673,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       h("button", { type: "button", class: "tick " + PARTS[p.state][1], role: "checkbox", "aria-checked": p.state === "done" ? "true" : "false", "aria-label": name + (p.state === "working" ? ", in progress" : ""), title: tick === "tick" ? "Tick it" : "Untick it", "data-k": "tick-" + p.key, click: press(tick) }, p.state === "working" ? dot("live") : PARTS[p.state][0]),
       h("span", { class: "name" }, going ? h("b", { text: name }) : name, p.note && p.note !== "not started" ? h("span", { class: p.state === "failed" ? "bad" : p.state === "waiting" || p.note === "check a test" ? "wait" : "dim", text: " · " + p.note }) : null),
       h("span", { class: "sub" }, counts), p.job ? h("button", { type: "button", class: "link", "data-k": "part-" + p.key, text: "Open job", click: function () { go("job", p.job); } }) : null,
+      p.state === "failed" && p.mark_done_jobs && p.mark_done_jobs.length ? markPartDone(p.mark_done_jobs[0], "mark-done-" + p.key, "link") : null,
       h("button", { type: "button", class: "drop", "data-k": "drop-" + p.key, "aria-label": "Remove " + name, title: "Remove this part from the list. Its jobs stay.", text: "\u00d7", click: press("remove") }));
   }
 

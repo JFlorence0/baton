@@ -314,6 +314,21 @@ class Run:
         if still:
             lines += ["", "## Findings of the independent review still open (check them; they can be wrong)"]
             lines += [f"- {f['file']}:{f['line']}: {f['problem']} How it fails: {f['fails']}" for f in still]
+        for event in (a["trial"] for a in s["attempts"] if a.get("trial")):
+            grade, status = event.get("judgment"), (event.get("reviewer") or {}).get("status")
+            if not grade and status in (None, "pending"):
+                continue
+            lines += ["", "## Codex's grade of Qwen's attempt"]
+            if grade:
+                lines.append(f"- {grade['total']:g}/10, {'usable as is' if grade['usable_as_is'] else 'not usable as is'}, "
+                             f"problem: {grade.get('problem', 'not named')}")
+                lines.append(f"- Reason: {grade['reason']}")
+                if grade.get("correction"):
+                    lines.append(f"- Needed correction: {grade['correction']}")
+            else:
+                lines.append("- Codex could not grade it")
+            if event.get("stopped"):
+                lines.append(f"- Baton ended the attempt: {event['stopped']}")
         answers = self.state.get("answers", [])
         if answers:
             lines += ["", "## What the user decided (follow this)"]

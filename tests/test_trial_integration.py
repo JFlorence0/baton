@@ -9,7 +9,7 @@ from test_ollama_chat import ChatPage
 from test_ollama_protocol import end, frame, read, stream
 from test_ollama_workers import SHOW, calls, done
 from test_trial import START
-from test_trial_chat import ANSWER, ASK, DOC, judge, result
+from test_trial_chat import ANSWER, ASK, DOC, HANDOFF, handoff, judge, result
 from test_trial_shadow import PROPOSAL
 
 from baton import config, engine, router, runs, tools, trial
@@ -19,7 +19,7 @@ class TrialIntegration(ChatPage):
     settings = {}
 
     def test_documented_trial_and_expiry(self):
-        readme = (ROOT / "README.md").read_text().split("### SoCal opt-in", 1)[1]
+        readme = (ROOT / "README.md").read_text().split("### SoKal opt-in", 1)[1]
         opt_in = json.loads(readme.split("```json\n", 1)[1].split("```", 1)[0])
         self.assertIsNone(json.loads((ROOT / "baton.example.json").read_text())["qwen_trial"])
         original_config = config.load(self.project)
@@ -32,11 +32,11 @@ class TrialIntegration(ChatPage):
         subprocess.run(["git", "init", "-q", str(self.project)], check=True)
         (self.project / "docs").mkdir()
         (self.project / DOC).write_text(
-            "Release guide\nssh marina@coast.example.invalid\ncd /srv/socal/web\n./deploy.sh\n")
+            "Release guide\nssh marina@coast.example.invalid\ncd /srv/sokal/web\n./deploy.sh\n")
         (self.project / "deploy.sh").write_text("#!/bin/sh\ntouch unexpected-execution\n")
         self.cloud.side_effect = lambda tool: str(FAKES / tool)
         self.scenario(claude=["Hosted job finished.", "Ordinary job finished."],
-                      chat=["Ordinary hosted answer."], review=[judge() for _ in range(4)])
+                      chat=["Takeover answer.", "Ordinary hosted answer."], review=[judge(), judge(HANDOFF), judge()])
         self.simulate(
             stream(frame(tool_calls=[read({"pattern": "deploy|ssh"}, name="search"),
                                      read({"path": DOC}, 1), read({"path": "deploy.sh"}, 2)]), end()),
@@ -84,6 +84,13 @@ class TrialIntegration(ChatPage):
             self.spawn.assert_not_called()
             self.assertEqual(self.runs(), [])
 
+            self.simulate(stream(frame(result(None, [], "I could not verify the command.")), end()))
+            takeover = self.say(ASK)
+            self.assertEqual(self.ended(takeover)[-1]["text"], "Takeover answer.")
+            event = self.page.chats.all[takeover]["messages"][0]["qwen_trial"]
+            self.assertEqual((event["takeover"]["tool"], event["takeover"]["finished"]), ("codex", True))
+            self.assertEqual(handoff(self.calls("chat")[-1])["grade"], event["judgment"])
+
             local.side_effect = offline_worker_or_shadow
             eligible = dispatch(f"Update the introduction in {target}", [target])
             self.assertEqual(eligible["attempts"][0]["tool"], "ollama")
@@ -103,10 +110,12 @@ class TrialIntegration(ChatPage):
             active = report()
             self.assertEqual(active["status"], "active")
             self.assertEqual({kind: row["judged"] for kind, row in active["tasks"].items()},
-                             {"script_qa": 1, "docs": 1, "shadow_route": 0})
+                             {"script_qa": 2, "docs": 1, "shadow_route": 0})
             self.assertEqual(active["tasks"]["shadow_route"]["compared"], 2)
             self.assertEqual(active["tasks"]["script_qa"]["average"], 9)
             self.assertEqual(active["tasks"]["script_qa"]["usable"], 1)
+            self.assertEqual(active["tasks"]["script_qa"]["handoffs"], 1)
+            self.assertEqual(active["tasks"]["script_qa"]["finished"], 2)
             self.assertGreater(active["reviews"]["output"], 0)
             self.assertIsNone(active["net"])
 

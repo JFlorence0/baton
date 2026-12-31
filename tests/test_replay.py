@@ -100,6 +100,11 @@ class Replay(Made, BatonTest):
         self.assertEqual({job["id"] for job in found["allowed"]}, {"doc", "page", "moved", "broken"})
         self.assertEqual((found["total"], found["projects"], found["own"]), (7, 3, 0))
 
+    def test_example_matches_readme(self):
+        readme = (ROOT / "README.md").read_text().split("### SoKal opt-in", 1)[1]
+        opt_in = json.loads(readme.split("```json\n", 1)[1].split("```", 1)[0])
+        self.assertEqual(opt_in["qwen_trial"], replay.EXAMPLE)
+
     def test_example_is_valid_and_workers_cannot_run_it(self):
         config.validate_trial(dict(replay.shipped(), qwen_trial=replay.EXAMPLE))
         with mock.patch.dict(os.environ, dict(self.env(), BATON_WORKER="1"), clear=True), mock.patch.object(replay, "count") as count, \

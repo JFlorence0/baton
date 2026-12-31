@@ -12,6 +12,7 @@ import unittest
 from html.parser import HTMLParser
 from pathlib import Path
 
+from browser import CHROME_FLAGS
 from helpers import ROOT, BatonTest
 
 sys.path.insert(0, str(ROOT))
@@ -226,7 +227,7 @@ class Text(HTMLParser):
 class InABrowser(DashboardTest):
     def rendered(self):
         _, page, _ = self.dashboard()
-        dom = subprocess.run([CHROME, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={self.tmp / 'chrome'}",
+        dom = subprocess.run([CHROME, *CHROME_FLAGS, f"--user-data-dir={self.tmp / 'chrome'}",
                               "--dump-dom", page.as_uri()], capture_output=True, text=True, timeout=60).stdout
         self.assertIn("baton dashboard", dom)
         p = Text()
@@ -277,7 +278,7 @@ class InABrowser(DashboardTest):
         data["plans"].append({"tool": "grok", "name": "F", "why": "Grok said: no", "report": None})
         page = self.tmp / "bars.html"
         page.write_text(dashboard.render(data))
-        dom = subprocess.run([CHROME, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={self.tmp / 'chrome'}",
+        dom = subprocess.run([CHROME, *CHROME_FLAGS, f"--user-data-dir={self.tmp / 'chrome'}",
                               "--dump-dom", page.as_uri()], capture_output=True, text=True, timeout=60).stdout
         bars = re.findall(r'<div class="meter ([a-z]+)" role="img" aria-label="([^"]+)">(?:<div class="fill" style="width: ([\d.]+)%;"></div>)?'
                           r'(?:<div class="pace" title="even pace" style="left: calc\(([\d.]+)% - 1px\);"></div>)?', dom)

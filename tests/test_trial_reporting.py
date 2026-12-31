@@ -40,6 +40,13 @@ class TrialChatUsage(ChatPage):
             self.assertEqual(self.ended(self.say("Where is the project manual?", chat=chat))[-1]["text"], "Another answer")
             self.ended(self.say("Where are the project files?", chat=chat))
             report = self.page.state({})["plans"][-1]["trials"][0]
+            saved = json.loads((self.home / "chats" / f"{chat}.json").read_text())
+            first, second, failed = [m["qwen_trial"]["takeover"] for m in saved["messages"] if "qwen_trial" in m]
+        self.assertEqual(second, dict(slot="first", tool="codex", model="gpt-6.2-sol", effort="medium",
+                                      tokens=tokens(50, 30, 40), counted=True, finished=True))
+        self.assertTrue(first["finished"])
+        self.assertFalse(failed["finished"])
+        self.assertFalse(failed["counted"])
         self.assertEqual(report["takeovers"], dict(tokens(170, 60, 120), complete=False))
         self.assertEqual(report["reviews"], dict(tokens(30, 60, 120), complete=True))
         self.assertEqual(report["tasks"]["project_qa"]["finished"], 2)

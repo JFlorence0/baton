@@ -619,7 +619,7 @@ class Onward:
         m = next((m for m in chat["messages"] if m["id"] == message_id and m["kind"] == "migration"), None)
         if not m or m.get("done"):
             raise chats.No("You already said so." if m else "There's no such migration.")
-        m["done"] = self.clock()
+        chat["updated"] = m["done"] = self.clock()
         s = next((s for s in chat.get("steps", []) if s["id"] == m["step"]), None)
         if s and m["asks"] and s["state"] == "asking":
             s["answer"] = {"text": "I've run the migration: " + "; ".join(i["command"] or i["file"] for i in m["items"])}
@@ -634,6 +634,7 @@ class Onward:
             raise chats.No("There's no open decision there, or no answer to it.")
         for i in items:
             i["answer"] = given[i["id"]]
+        chat["updated"] = self.clock()
         self.chats.save(chat)
 
     def hold_answer(self, chat, run, text, names):

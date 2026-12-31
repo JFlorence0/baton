@@ -267,7 +267,8 @@ class Local(BatonTest):
 
     def test_local_backup_can_take_a_busy_cloud_plan_without_a_local_usage_check(self):
         cfg = self.route("sonnet medium", LOCAL, balance="yes")
-        with mock.patch("baton.balance.reading", return_value={"windows": {"five_hour": (100, 9000)}, "reset": {}}) as reading:
+        with mock.patch.dict(os.environ, self.env()), \
+                mock.patch("baton.balance.reading", return_value={"windows": {"five_hour": (100, 9000)}, "reset": {}}) as reading:
             picked = balance.decide(cfg, "local", self.project, now=1000)
         self.assertEqual(picked["start"], "backup")
         self.assertEqual([c.args[0] for c in reading.call_args_list], ["claude"])
@@ -313,7 +314,7 @@ class Local(BatonTest):
         self.assertIn("ollama " + MODEL, self.baton("show", s["id"])[1])
         self.assertIn("ollama", self.baton("stats")[1])
 
-    def test_endpoint_and_model_errors_dont_try_any_other_plan(self):
+    def test_endpoint_and_model_errors_never_fall_back_to_grok_or_escalate(self):
         self.route(LOCAL, GROK, escalate="sonnet high")
         offline(self, ["disconnect"], [(404, "application/json", "{}")], [SHOW, stream(frame("partial"))])
         for reason in ("connection failed", "ollama list", "incomplete stream"):
@@ -378,42 +379,42 @@ class Local(BatonTest):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.state()["current"], "escalate")
 
-    def test_decision_retry_and_changed_provider_rebuild_from_handoff(self):
+    def test_decision_and_changed_provider_rebuild_from_handoff(self):
         self.route(GROK)
-        self.scenario(grok=["needs_decision", "ok"])
-        offline(self, [SHOW, done("CHECKS: fail")], [SHOW, done("NEEDS_DECISION: Keep it?")])
+        self.scenario(grok=["needs_decision"], codex=["ok"])
+        offline(self, [SHOW, done("NEEDS_DECISION: Keep it?")])
         self.assertEqual(self.job()[0], 10)
         self.route()
         code, out = self.baton("continue", "Use mint")
         self.assertEqual(code, 10, out)
         self.assertEqual(self.state()["sessions"], {})
-        for n in (2, 3):
-            prompt = (self.runs()[0] / f"attempt-{n}.prompt.txt").read_text()
-            self.assertIn("Use mint", prompt)
-            self.assertIn("Read the recipe", prompt)
-        self.route(GROK)
+        prompt = (self.runs()[0] / "attempt-2.prompt.txt").read_text()
+        self.assertIn("Use mint", prompt)
+        self.assertIn("Read the recipe", prompt)
+        self.route("gpt-6-luna medium")
         code, out = self.baton("continue", "Yes")
         self.assertEqual(code, 0, out)
-        last = self.calls("grok")[-1]
-        self.assertNotIn("-r", last["argv"])
+        [last] = self.calls("codex")
+        self.assertNotIn("resume", last["argv"])
         self.assertIn("The user answered: Use mint", last["prompt"])
         self.assertIn("Keep it?", last["prompt"])
 
-    def test_changed_tag_starts_fresh_with_the_answer(self):
-        other = "library/model:Q8_0"
-        reply = stream(dict(frame("Done"), model=other), dict(end(), model=other))
-        offline(self, [SHOW, done("NEEDS_DECISION: Which fruit?")], [SHOW, reply])
+    def test_changed_tag_does_not_give_qwen_another_attempt_after_an_answer(self):
+        offline(self, [SHOW, done("NEEDS_DECISION: Which fruit?")])
+        self.scenario(codex=["ok"])
         self.assertEqual(self.job()[0], 10)
-        self.route(f"ollama:{other} default")
+        self.route("ollama:qwen3.8:Q8_0 default", "gpt-6-luna medium")
         code, out = self.baton("continue", "Pears")
         self.assertEqual(code, 0, out)
-        self.assertEqual(self.state()["attempts"][-1]["model_id"], other)
+        self.assertEqual([a["tool"] for a in self.state()["attempts"]], ["ollama", "codex"])
         prompt = (self.runs()[0] / "attempt-2.prompt.txt").read_text()
         self.assertIn("Which fruit?", prompt)
         self.assertIn("Pears", prompt)
 
     def test_stop_then_continue_keeps_completed_edit(self):
-        offline(self, [SHOW, calls(("edit_file", {"path": "one", "old": "", "new": "saved"})), "hang"], [SHOW, done()])
+        self.route(LOCAL, "gpt-6-luna medium")
+        self.scenario(codex=[dict(do="ok", script=[])])
+        offline(self, [SHOW, calls(("edit_file", {"path": "one", "old": "", "new": "saved"})), "hang"])
         with self.job(wait=False) as proc:
             wait_for(lambda: self.runs() and self.state()["attempts"] and self.state()["attempts"][0]["files"], what="edit")
             pid = self.state()["attempts"][0]["pid"]
@@ -424,6 +425,7 @@ class Local(BatonTest):
         self.assertEqual(self.state()["status"], "stopped")
         self.assertEqual(self.state()["attempts"][0]["tokens"]["output"], 8)
         self.assertEqual(self.baton("continue")[0], 0)
+        self.assertEqual([a["tool"] for a in self.state()["attempts"]], ["ollama", "codex"])
         self.assertEqual((self.project / "one").read_text(), "saved")
         self.assertIn("edited one", (self.runs()[0] / "attempt-2.prompt.txt").read_text())
         self.assertFalse(self.state()["attempts"][-1]["files"])
@@ -507,7 +509,7 @@ class Test(unittest.TestCase):
         self.assertFalse((self.project / "forbidden").exists())
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS sandbox")
-    def test_real_confined_failing_test_then_retry(self):
+    def test_real_confined_failing_test_is_not_retried_by_qwen(self):
         (self.project / ".ENV.private.py").write_text("secret")
         (self.project / "test_one.py").write_text("""import os, unittest
 class Test(unittest.TestCase):
@@ -526,14 +528,12 @@ class Test(unittest.TestCase):
         self.fail('intentional failure')
 """)
         check = ("run_command", {"command": TEST})
-        fix = ("edit_file", {"path": "test_one.py", "old": "self.fail('intentional failure')", "new": "pass"})
         create = ("edit_file", {"path": "file", "old": "", "new": "text"})
-        offline(self, [SHOW, calls(create, check), done()], [SHOW, calls(fix, check), done()])
+        offline(self, [SHOW, calls(create, check), done()])
         code, out = self.job()
-        self.assertEqual(code, 0, (out, self.state()["attempts"][-1]["tests"]))
-        self.assertEqual(len(self.state()["attempts"]), 2, self.state()["attempts"][0]["tests"])
-        first, last = self.state()["attempts"]
-        self.assertEqual(first["outcome"], "checks_failed")
-        self.assertIn("intentional failure", first["tests"][0]["output_tail"])
-        self.assertEqual(last["tests"][0]["found"]["passed"], 1)
-        self.assertFalse(last["tests"][0]["before_edits"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("No Codex or Claude choice", out)
+        [att] = self.state()["attempts"]
+        self.assertEqual(att["outcome"], "checks_failed")
+        self.assertIn("intentional failure", att["tests"][0]["output_tail"])
+        self.assertEqual((self.project / "file").read_text(), "text")

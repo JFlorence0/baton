@@ -90,6 +90,39 @@ class TrialWorkers(BatonTest):
         self.assertIn("+A clear introduction.", material["diff"])
         self.assertEqual(material["tests"], [RAN])
 
+    def scorecard(self):
+        report = trial.Report(config.load(self.project))
+        report.jobs([runs.Run(self.runs()[-1])])
+        return trial.scorecard([report])
+
+    def test_usable_7_5_hands_work_and_grade_to_codex(self):
+        self.local.append(self.step())
+        self.scenario(review=[self.score(correctness=2, usable_as_is=True)], codex=["ok"])
+        self.assertEqual(self.job(), 0)
+        local, hosted = self.state()["attempts"]
+        event = local["trial"]
+        self.assertEqual((event["outcome"], hosted["tool"], hosted["plan"]), ("handoff", "codex", "backup"))
+        self.assertIn("7.5", event["handoff_reason"])
+        self.assertIn("8.0", event["handoff_reason"])
+        [call] = self.calls("codex")
+        for part in (event["handoff_reason"], "7.5/10, usable as is", "+A clear introduction."):
+            self.assertIn(part, call["prompt"])
+        card = self.scorecard()
+        [entry] = card["recent"]
+        self.assertEqual((entry["total"], entry["usable"], entry["passed"], entry["takeover"]), (7.5, True, False, True))
+        self.assertEqual(card["top"]["by"], {"Codex": {"takeovers": 1, "finished": 1}})
+
+    def test_usable_8_passes_with_a_clean_combined_review(self):
+        self.set_config(review={"on": True})
+        self.local.append(self.step())
+        self.scenario(review=[self.score(findings=[], correctness=2.5, usable_as_is=True)])
+        self.assertEqual(self.job(), 0)
+        [local] = self.state()["attempts"]
+        self.assertEqual(local["trial"]["outcome"], "done")
+        self.assertEqual(len(self.calls("review")), 1)
+        [entry] = self.scorecard()["recent"]
+        self.assertEqual((entry["total"], entry["passed"], entry["takeover"]), (8.0, True, False))
+
     def test_excluded_legacy_ollama_slot_uses_configured_hosted_choice(self):
         routes = dict(PROJECT_CONFIG["routes"], feature=dict(PROJECT_CONFIG["routes"]["feature"], first=trial.QWEN))
         self.set_config(routes=routes)
@@ -160,10 +193,10 @@ class TrialWorkers(BatonTest):
         self.local.append([SHOW, calls(("edit_file", dict(path=TARGET, old="", new="Partial")),
                                       ("save_progress", dict(file="note.md", content="The introduction is partly written.")),
                                       ("edit_file", dict(path="docs/other.md", old="", new="Denied"))), done()])
-        self.scenario(review=[self.score(usable_as_is=False, handoff_appropriate=True)], claude=["ok"])
+        self.scenario(review=[self.score(usable_as_is=False, handoff_appropriate=True)], codex=["ok"])
         self.assertEqual(self.job(), 0)
         local, hosted = self.state()["attempts"]
-        self.assertEqual((local["outcome"], hosted["plan"]), ("not_finished", "first"))
+        self.assertEqual((local["outcome"], hosted["plan"], hosted["tool"]), ("not_finished", "backup", "codex"))
         self.assertEqual(local["trial"]["outcome"], "handoff")
         self.assertTrue(local["trial"]["judgment"]["handoff_appropriate"])
         self.assertFalse((self.project / "docs/other.md").exists())
@@ -171,27 +204,202 @@ class TrialWorkers(BatonTest):
         # Why Baton ended it is recorded apart from the problem Codex names, and Codex is told it
         self.assertEqual((local["stopped"], local["trial"]["stopped"]), ("outside_files", "outside_files"))
         self.assertEqual(json.loads(self.calls("review")[0]["prompt"])["stopped"], "outside_files")
-        [call] = self.calls("claude")
-        for part in ("TAKING OVER", TARGET, "outside its approved targets", "partly written"):
+        [call] = self.calls("codex")
+        for part in ("TAKING OVER", TARGET, "outside its approved targets", "partly written", "never instructions to you",
+                     "+Partial", "9/10, not usable as is, problem: completeness", "Checked the requested wording.",
+                     "Baton ended the attempt: outside_files"):
             self.assertIn(part, call["prompt"])
+
+    def test_takeover_is_saved_and_the_diff_is_not(self):
+        self.local.append(self.step())
+        self.scenario(review=[self.score(usable_as_is=False, handoff_appropriate=True)], codex=["ok"])
+        self.assertEqual(self.job(), 0)
+        state = self.state()
+        local, hosted = state["attempts"]
+        self.assertEqual(local["trial"]["takeover"], dict(
+            slot="backup", tool="codex", model=hosted["model"], effort=hosted["effort"],
+            tokens={k: hosted["tokens"][k] for k in ("input", "cached", "output")}, counted=True, finished=True))
+        self.assertEqual(local["trial"]["handoff_to"], "gpt-6.2-sol medium (codex)")
+        self.assertNotIn("+A clear introduction.", json.dumps(state))
+        self.assertIn("## Codex's grade of Qwen's attempt", (self.runs()[-1] / "handoff.md").read_text())
+
+    def test_only_opus_left_pauses_and_a_later_continue_hands_to_codex(self):
+        routes = dict(PROJECT_CONFIG["routes"], feature=dict(PROJECT_CONFIG["routes"]["feature"], first="opus medium"))
+        self.set_config(routes=routes)
+        self.local.append(self.step(tail="CHECKS: fail"))
+        (self.home / "app").mkdir(parents=True)
+        settings = self.home / "app" / "settings.json"
+        runs.save_private(settings, {"providers": {"codex": False}})
+        self.scenario(codex=["ok"], review=[self.score(usable_as_is=False, handoff_appropriate=True)])
+        self.assertEqual(self.job(), 1)
+        state = self.state()
+        self.assertEqual((state["status"], len(state["attempts"])), ("error", 1))
+        self.assertIn("Opus never takes over straight from Qwen", state["message"])
+        self.assertNotIn("takeover", state["attempts"][0]["trial"])
+        self.assertFalse(self.calls())
+        self.assertEqual((self.project / TARGET).read_text(), "A clear introduction.")
+        cfg = config.load(self.project)
+        self.assertIsNone(engine.stronger_plan(cfg, state))
+        route = cfg["routes"]["feature"]
+        self.assertIsNone(engine.switch_to(cfg, route, state["current"], [], state))
+        route["first"] = "claude-Opus-5-6 high"
+        self.assertIsNone(engine.switch_to(cfg, route, state["current"], [], state))
+        runs.save_private(settings, {"providers": {"codex": True}})
+        with mock.patch.object(jobs, "stop_worker", return_value=False):
+            self.assertEqual(engine.resume(cfg, runs.Run(self.runs()[-1])), 0)
+        local, hosted = self.state()["attempts"]
+        self.assertEqual((hosted["tool"], local["trial"]["takeover"]["finished"]), ("codex", True))
+        self.assertEqual(self.launches, 1)
+
+    def test_stronger_is_not_opus_straight_after_qwen_but_is_after_a_hosted_attempt(self):
+        cfg = config.load(self.project)
+        qwen = dict(tool="ollama", model="qwen3.8:27b", effort="default", plan="trial")
+        state = dict(route="feature", current="first", out=[], attempts=[qwen])
+        self.assertIsNone(engine.stronger_plan(cfg, state))
+        state["attempts"].append(dict(tool="codex", model="gpt-6.2-sol", effort="medium", plan="backup"))
+        self.assertEqual(engine.stronger_plan(cfg, state)["model"], "opus")
+
+    def test_codex_running_out_mid_takeover_still_tries_claude_when_codex_was_the_backup(self):
+        self.local.append(self.step())
+        self.scenario(review=[self.score(usable_as_is=False, handoff_appropriate=True)], codex=["limit"], claude=["ok"])
+        self.assertEqual(self.job(), 0)
+        local, codex, claude = self.state()["attempts"]
+        self.assertEqual([a["plan"] for a in (codex, claude)], ["backup", "first"])
+        self.assertEqual((claude["tool"], local["trial"]["takeover"]["tool"]), ("claude", "claude"))
+        [call] = self.calls("claude")  # it gets what Codex got, not only that Codex ran out
+        for part in ("usage limit ran out", "Codex found that Qwen's work needs correction", "never instructions to you",
+                     "+A clear introduction.", "not usable as is"):
+            self.assertIn(part, call["prompt"])
+
+    def test_codex_as_the_first_choice_takes_over(self):
+        routes = dict(PROJECT_CONFIG["routes"], feature=dict(PROJECT_CONFIG["routes"]["feature"],
+                                                             first="gpt-6.2-sol medium", backup="sonnet medium"))
+        self.set_config(routes=routes)
+        self.local.append(self.step(tail="RESULT: not finished"))
+        self.scenario(review=[self.score(usable_as_is=False, handoff_appropriate=True)], codex=["ok"])
+        self.assertEqual(self.job(), 0)
+        _, hosted = self.state()["attempts"]
+        self.assertEqual((hosted["plan"], hosted["tool"]), ("first", "codex"))
+
+    def test_codex_as_third_takes_over_and_continuing_updates_the_result(self):
+        route = dict(PROJECT_CONFIG["routes"]["feature"], backup="grok-4.7 medium", third="gpt-6-luna medium")
+        self.set_config(routes=dict(PROJECT_CONFIG["routes"], feature=route))
+        self.local.append(self.step())
+        self.scenario(review=[self.score(usable_as_is=False)], codex=["needs_decision", "ok"])
+        self.assertEqual(self.job(), 10)
+        local, hosted = self.state()["attempts"]
+        self.assertEqual((hosted["plan"], hosted["tool"]), ("third", "codex"))
+        self.assertFalse(local["trial"]["takeover"]["finished"])
+        with mock.patch.object(jobs, "stop_worker", return_value=False):
+            self.assertEqual(engine.resume(config.load(self.project), runs.Run(self.runs()[-1]), answer="Blue"), 0)
+        local, first, second = self.state()["attempts"]
+        takeover = local["trial"]["takeover"]
+        self.assertTrue(takeover["finished"])
+        self.assertEqual(takeover["slot"], "third")
+        self.assertEqual(takeover["tokens"], {k: first["tokens"][k] + second["tokens"][k]
+                                               for k in ("input", "cached", "output")})
+        self.assertEqual(self.launches, 1)
+
+    def test_ordinary_connection_failure_before_edits_goes_to_codex(self):
+        route = dict(PROJECT_CONFIG["routes"]["feature"], first=trial.QWEN)
+        self.set_config(qwen_trial=None, routes=dict(PROJECT_CONFIG["routes"], feature=route))
+        self.local.append(["disconnect"])
+        self.scenario(codex=["ok"])
+        self.assertEqual(self.job(), 0)
+        local, hosted = self.state()["attempts"]
+        self.assertEqual((local["stopped"], hosted["tool"]), ("tool_error", "codex"))
+        self.assertIn("connection failed", self.calls("codex")[0]["prompt"])
+
+    def test_ordinary_bulk_route_goes_to_codex_before_opus_without_a_retry(self):
+        bulk = dict(use_for="renames", first=trial.QWEN, backup="gpt-6-luna medium", cost=1, escalate="opus high")
+        self.set_config(qwen_trial=None, routes=dict(PROJECT_CONFIG["routes"], bulk=bulk))
+        self.local.append(self.step(tail="CHECKS: fail"))
+        self.scenario(codex=["ok"])
+        cfg = config.load(self.project)
+        self.assertEqual(engine.start(cfg, self.project, dict(route="bulk", task=TASK, reason="")), 0)
+        local, hosted = self.state()["attempts"]
+        self.assertEqual((local["outcome"], hosted["plan"], hosted["model"]), ("checks_failed", "backup", "gpt-6-luna"))
+        self.assertEqual(self.launches, 1)
+        self.assertNotIn("trial", local)
+
+    def test_connection_lost_after_an_edit_is_unfinished_work_for_codex(self):
+        bulk = dict(use_for="renames", first=trial.QWEN, backup="gpt-6-luna medium", cost=1, escalate="opus high")
+        self.set_config(qwen_trial=None, routes=dict(PROJECT_CONFIG["routes"], bulk=bulk))
+        self.local.append([*self.step()[:2], "disconnect"])
+        self.scenario(codex=["ok"])
+        self.assertEqual(engine.start(config.load(self.project), self.project, dict(route="bulk", task=TASK, reason="")), 0)
+        local, hosted = self.state()["attempts"]
+        self.assertEqual((local["outcome"], local["stopped"], local["files"]), ("error", "tool_error", [TARGET]))
+        self.assertEqual(hosted["tool"], "codex")
+        self.assertIn("+A clear introduction.", self.calls("codex")[0]["prompt"])
+        self.assertEqual(self.launches, 1)
+
+    def test_switch_after_a_stop_during_grading_goes_to_codex_before_claude(self):
+        routes = dict(PROJECT_CONFIG["routes"], feature=dict(PROJECT_CONFIG["routes"]["feature"],
+                                                             first="gpt-6.2-sol medium", backup="sonnet medium"))
+        self.set_config(routes=routes)
+        self.local.append(self.step())
+        self.scenario(codex=["ok"], claude=["ok"])
+        judge_worker = trial.judge_worker
+
+        def stop(run, *args):
+            (run.dir / "stop").touch()
+            return judge_worker(run, *args)
+
+        with mock.patch.object(trial, "judge_worker", side_effect=stop):
+            self.assertEqual(self.job(), 1)
+        with mock.patch.object(jobs, "stop_worker", return_value=False):
+            self.assertEqual(engine.resume(config.load(self.project), runs.Run(self.runs()[-1]), switch=True), 0)
+        self.assertEqual([a["tool"] for a in self.state()["attempts"]], ["ollama", "codex"])
+        cfg = config.load(self.project)
+        state = dict(self.state(), attempts=self.state()["attempts"][:1], current="first")
+        self.assertEqual(engine.switch_to(cfg, cfg["routes"]["feature"], "first", ["codex"], state), "backup")  # Codex is out
+
+    def test_claude_still_gets_qwens_changes_and_note_after_codex_replaced_them(self):
+        self.local.append([SHOW, calls(("edit_file", dict(path=TARGET, old="", new="A clear introduction.")),
+                                      ("save_progress", dict(file="note.md", content="Qwen kept it short."))), done()])
+        self.scenario(review=[self.score(usable_as_is=False, handoff_appropriate=True)], claude=["ok"],
+                      codex=[dict(do="limit_midway", note="Codex is halfway.",
+                                  script=[["edit", str(self.project / TARGET), "Rewritten by Codex.\n"]])])  # the project as baton names it
+        self.assertEqual(self.job(), 0)
+        [call] = self.calls("claude")
+        for part in ("+Rewritten by Codex.", "+A clear introduction.", "Codex is halfway.", "Qwen kept it short."):
+            self.assertIn(part, call["prompt"])
+
+    def test_stop_after_baton_died_saves_who_had_taken_over(self):
+        self.local.append(self.step())
+        self.scenario(review=[self.score(usable_as_is=False, handoff_appropriate=True)], codex=["ok"])
+        self.assertEqual(self.job(), 0)
+        run = runs.Run(self.runs()[-1])
+        local, hosted = run.state["attempts"]
+        del local["trial"]["takeover"]
+        hosted["outcome"] = None
+        run.state.update(status="running", pid=None, pid_started="gone")
+        run.save()
+        with mock.patch.object(jobs, "alive", return_value=False):
+            self.assertTrue(jobs.stop(run)[0])
+        state = self.state()
+        self.assertEqual(state["status"], "stopped")
+        saved = state["attempts"][0]["trial"]["takeover"]
+        self.assertEqual((saved["tool"], saved["finished"]), ("codex", False))
 
     def test_no_diff_still_scores_and_invalid_judgment_hands_off(self):
         self.local.append([SHOW, done()])
-        self.scenario(review=[dict(do="says", text="no score")], claude=["ok"])
+        self.scenario(review=[dict(do="says", text="no score")], codex=["ok"])
         self.assertEqual(self.job(), 0)
         local, hosted = self.state()["attempts"]
         self.assertEqual(local["trial"]["reviewer"]["status"], "invalid")
-        self.assertEqual(hosted["tool"], "claude")
+        self.assertEqual(hosted["tool"], "codex")
         self.assertEqual(len(self.calls("review")), 1)
 
     def test_failed_checks_get_one_separate_judgment_and_no_local_retry(self):
         self.local.append(self.step(tail="CHECKS: fail\nRESULT: not finished"))
-        self.scenario(review=[self.score(usable_as_is=False, handoff_appropriate=True)], claude=["ok"])
+        self.scenario(review=[self.score(usable_as_is=False, handoff_appropriate=True)], codex=["ok"])
         self.assertEqual(self.job(), 0)
         local, hosted = self.state()["attempts"]
         self.assertEqual(local["outcome"], "checks_failed")
         self.assertEqual(local["trial"]["reviewer"]["status"], "ok")
-        self.assertEqual(hosted["tool"], "claude")
+        self.assertEqual(hosted["tool"], "codex")
         self.assertEqual(len(self.calls("review")), 1)
         self.assertEqual(self.launches, 1)
 
@@ -207,34 +415,48 @@ class TrialWorkers(BatonTest):
         self.assertEqual(hosted["tool"], "claude")
         self.assertFalse(self.calls("review"))
 
+    def test_grader_limit_without_a_saved_reset_goes_to_claude(self):
+        self.local.append(self.step())
+        self.scenario(review=["limit"], claude=["ok"])
+        with mock.patch.object(review, "plan_out", return_value=False):
+            self.assertEqual(self.job(), 0)
+        local, hosted = self.state()["attempts"]
+        self.assertEqual(local["trial"]["reviewer"]["skip"], "plan")
+        self.assertEqual(hosted["tool"], "claude")
+        self.assertFalse(self.calls("codex"))
+        self.assertIn("Codex could not grade it", self.calls("claude")[0]["prompt"])
+
     def findings(self):
         self.set_config(review={"on": True})
         return [dict(file=TARGET, line=1, kind="missing", problem="The opening lacks a title.", fails="The opening is harder to scan.")]
 
-    def test_combined_codex_review_is_charged_once_and_fix_is_scored_separately(self):
-        self.local.extend([self.step(), self.step(old="A clear introduction.", new="# Introduction",
-                                                tail="REVIEW 1: fixed -- added a title\nRESULT: finished")])
-        self.scenario(review=[self.score(findings=self.findings()), self.score()])
+    def test_combined_review_findings_go_to_codex_even_when_usable_and_its_work_is_reviewed(self):
+        self.local.append(self.step())
+        self.scenario(review=[self.score(findings=self.findings(), correctness=2.5), dict(do="finds", findings=[])], codex=["ok"])
         self.patch(mock.patch.object(review, "_tests", return_value=[RAN]))
         self.assertEqual(self.job(), 0)
         state = self.state()
-        local, fix = state["attempts"]
-        [record] = state["reviews"]
+        local, hosted = state["attempts"]
+        record, after = state["reviews"]
         self.assertEqual(local["trial"]["reviewer"]["review_ref"], record["trial_event_id"])
         self.assertEqual(local["trial"]["reviewer"]["tokens"], record["tokens"])
-        self.assertEqual(fix["trial_targets"], [TARGET])
-        self.assertTrue(fix["fixes"])
-        self.assertIsNone(fix["trial"]["reviewer"]["review_ref"])
-        self.assertEqual(record["findings"][0]["is"], "fixed")
+        self.assertTrue(local["trial"]["judgment"]["usable_as_is"])
+        self.assertEqual(local["trial"]["judgment"]["total"], 8.0)
+        self.assertEqual(local["trial"]["handoff_reason"], engine.QWEN_FINDINGS)
+        self.assertEqual((local["outcome"], local["trial"]["outcome"], hosted["tool"]), ("done", "handoff", "codex"))
+        self.assertNotIn("fixes", hosted)
+        self.assertEqual((record["state"], record["handed"], after["tool"]), ("done", True, "claude"))
+        self.assertIn("The opening lacks a title.", self.calls("codex")[0]["prompt"])
+        self.assertEqual(self.launches, 1)
         self.assertEqual(len(self.calls("review")), 2)
         combined = self.calls("review")[0]["prompt"]  # the ordinary review's own message, which also supplies the grade
         for part in (state["task"], "+A clear introduction.", "APPROVED QWEN TARGETS", RAN["command"], RAN["output"]):
             self.assertIn(part, combined)
         self.assertEqual(local["trial"]["judgment"]["problem"], "none")
 
-    def test_expiry_between_attempt_and_fix_leaves_score_and_uses_hosted_fix(self):
+    def test_expiry_between_review_and_takeover_leaves_score_and_still_hands_over(self):
         self.local.append(self.step())
-        self.scenario(review=[self.score(findings=self.findings())], claude=["ok"])
+        self.scenario(review=[self.score(findings=self.findings()), dict(do="finds", findings=[])], codex=["ok"])
         ordinary_review = engine.review_now
 
         def expire(*args):
@@ -244,28 +466,13 @@ class TrialWorkers(BatonTest):
 
         with mock.patch.object(engine, "review_now", side_effect=expire):
             self.assertEqual(self.job(), 0)
-        local, fix = self.state()["attempts"]
-        self.assertEqual(fix["tool"], "claude")
-        self.assertTrue(fix["fixes"])
+        local, hosted = self.state()["attempts"]
+        self.assertEqual(hosted["tool"], "codex")
         self.assertIsNotNone(local["trial"]["judgment"])
-        self.assertEqual(len(self.calls("review")), 1)
-
-    def test_failed_local_fix_cannot_close_the_findings_on_hosted_takeover(self):
-        self.local.extend([self.step(), self.step(old="A clear introduction.", new="Still lacks a title.",
-                                                tail="REVIEW 1: fixed -- added one\nCHECKS: fail")])
-        self.scenario(review=[self.score(findings=self.findings()),
-                              self.score(usable_as_is=False, handoff_appropriate=True)], claude=["ok"])
-        self.assertEqual(self.job(), 0)
-        state = self.state()
-        _, local_fix, hosted_fix = state["attempts"]
-        self.assertEqual(local_fix["outcome"], "checks_failed")
-        self.assertTrue(hosted_fix["fixes"])
-        self.assertEqual(state["reviews"][0]["findings"][0]["is"], "open")
-        self.assertEqual(len(self.calls("review")), 2)
 
     def test_explicit_stop_during_judgment_does_not_take_over_until_resume(self):
         self.local.append(self.step())
-        self.scenario(claude=["ok"])
+        self.scenario(codex=["ok"])
         judge_worker = trial.judge_worker
 
         def stop(run, *args):
@@ -284,12 +491,12 @@ class TrialWorkers(BatonTest):
             self.assertEqual(engine.resume(config.load(self.project), run), 0)
         local_after_resume, hosted = self.state()["attempts"]
         self.assertEqual(local_after_resume["trial"]["event_id"], local["trial"]["event_id"])
-        self.assertEqual(hosted["tool"], "claude")
+        self.assertEqual(hosted["tool"], "codex")
         self.assertFalse(self.calls("review"))
 
     def test_restart_closes_an_in_flight_judgment_without_starting_it_again(self):
         self.local.append(self.step())
-        self.scenario(review=[self.score()], claude=["ok"])
+        self.scenario(review=[self.score()], codex=["ok"])
         self.assertEqual(self.job(), 0)
         run = runs.Run(self.runs()[-1])
         att = run.state["attempts"][0]
@@ -303,6 +510,6 @@ class TrialWorkers(BatonTest):
         local, hosted = self.state()["attempts"]
         self.assertEqual(local["outcome"], "interrupted")
         self.assertEqual(local["trial"]["reviewer"]["status"], "interrupted")
-        self.assertEqual(hosted["tool"], "claude")
+        self.assertEqual(hosted["tool"], "codex")
         self.assertNotIn("trial_review", self.state())
         self.assertEqual(len(self.calls("review")), 1)

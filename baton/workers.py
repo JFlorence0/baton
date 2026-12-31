@@ -26,11 +26,14 @@ BLOCKED = re.compile(r"operation not permitted|sandbox|read-only file system|per
                      r"could not resolve host|network is unreachable", re.I)
 
 
-def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None, fixes=False):
+def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None, fixes=False, *,
+            worker_scope=tools.PROJECT_EDITS, trial_event=None):
     """shown is the names of the run's pictures to give it now. live counts what changed meanwhile (changes.Live). fixes is for
     a turn on what the review found."""
     project = Path(run.state["project"])
     s = run.state
+    files = [run.picture(name) for name in shown]
+    cmd = tools.worker_command(plan, project, run.dir, cfg, session, files, bool(s.get("plan_only")), worker_scope=worker_scope)
     att = {"n": len(s["attempts"]) + 1, "plan": key, "tool": plan["tool"], "model": plan["model"],
            "effort": plan["effort"], "model_id": None, "started": runs.now(), "session": session,
            "tokens": {"input": 0, "output": 0, "cached": 0}, "files": [], "tests": [], "messages": [], "said_at": [],
@@ -40,6 +43,10 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
     att["savings"] = dict(cfg["savings"])  # which were on, so jobs with and without one can be compared
     if fixes:
         att["fixes"] = True
+    if trial_event is not None:
+        att.update(trial=trial_event, trial_targets=list(worker_scope["targets"]))
+    if plan["tool"] == "ollama":
+        att["stopped"] = None  # a stop code, when the runner couldn't go on
     run.state["attempts"].append(att)
     run.save()
     grok = plan["tool"] == "grok"
@@ -55,11 +62,26 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
         events.unseen = {os.path.realpath(run.picture(name)): name for name in shown}
     (run.dir / f"attempt-{att['n']}.prompt.txt").write_text(prompt)
     stderr_path = run.dir / f"attempt-{att['n']}.stderr"
-    files = [run.picture(name) for name in shown]
-    cmd, given = tools.worker_command(plan, project, run.dir, cfg, session, files, bool(s.get("plan_only"))), tools.stdin_for(plan, prompt, files)
+    given = tools.stdin_for(plan, prompt, files)
     with open(stderr_path, "w") as stderr:
-        proc = subprocess.Popen(cmd, cwd=project, env=tools.clean_env(plan["tool"]), stdin=subprocess.PIPE, umask=tools.USER_UMASK,
-                                stdout=subprocess.PIPE, stderr=stderr, text=True)
+        try:
+            proc = tools.launch(plan["tool"], cmd, cwd=project, env=tools.clean_env(plan["tool"]), stdin=subprocess.PIPE,
+                                umask=tools.USER_UMASK, stdout=subprocess.PIPE, stderr=stderr, text=True)
+        except tools.ProviderOff:
+            s["attempts"].pop()
+            run.save()
+            raise
+        except OSError as e:
+            if trial_event is None:
+                if plan["tool"] == "ollama":
+                    att["stopped"] = "tool_error"
+                    run.save()
+                raise
+            att.update(outcome="error", detail=f"the local worker could not start ({e.strerror or type(e).__name__})",
+                       ended=runs.now(), counted=True, stopped="tool_error")
+            trial_event["stopped"] = att["stopped"]
+            run.save()
+            return att
         att["pid"], att["pid_started"] = proc.pid, runs.started_at(proc.pid)  # so `baton stop` only ever stops this one
         if plan["tool"] == "ollama":
             run.save()  # a model may be loading for some time before the first event
@@ -104,14 +126,22 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
             if grok:
                 run.collect_note(done=True)
             att["outcome"], att["detail"], att["ended"] = "interrupted", "stopped before it finished", runs.now()
+            if trial_event is not None:
+                att["counted"] = events.totals
             run.save()
             raise
+        finally:
+            proc.stdout.close()
     footprint.cut_off(run, att)
     if plan["tool"] == "ollama" and not events.complete:
         if not att["errors"]:
             from . import ollama
             att["errors"].append(f"Ollama {plan['model']} at http://{ollama.HOST}:{ollama.PORT}{ollama.CHAT}: {ollama.PROTOCOL}")
-        att["messages"], att["said_at"], code = [], [], 1
+        if trial_event is None:
+            att["messages"], att["said_at"] = [], []
+        if code >= 0:  # below zero it was ended from outside, which isn't the runner's error
+            att["stopped"] = att["stopped"] or "tool_error"
+        code = 1
     if plan["tool"] == "codex" and events.session:
         att["model_id"], att["confirmed_effort"] = codex_session_model(events.session)
         if not events.totals:  # it was cut off before it gave its totals, but its session file has them
@@ -120,6 +150,10 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
     if grok:
         run.collect_note(done=True)
     judge(att, code, stderr_path.read_text(), cfg)
+    if att.get("scope_refused"):
+        att["stopped"] = att["stopped"] or "outside_files"
+    if trial_event is not None:
+        trial_event["stopped"] = att["stopped"]
     if run.state.get("pictures"):
         look_at_sight(att, events.unseen)
     att["ended"] = runs.now()
@@ -170,6 +204,8 @@ def judge(att, exit_code, stderr, cfg):
     att["already_failing"] = closing_lines(final, "ALREADY_FAILING")
     att["run_yourself"] = closing_lines(final, "RUN_YOURSELF")
     att["outcome"], att["detail"] = checks(att, final)
+    if att["outcome"] == "done" and att.get("scope_refused"):
+        att["outcome"], att["detail"] = "not_finished", "attempted an edit outside the approved files"
     gave_up = re.findall(r"^[\s*_`]*RESULT:[\s*_`]*(finished|not[ _]finished)\b[\s*_`]*[:.,-]?[ \t]*(.*)$", final, re.M | re.I)
     if att["outcome"] == "done" and gave_up and gave_up[-1][0].lower() != "finished":
         att["outcome"], att["detail"] = "not_finished", gave_up[-1][1].strip()[:300] or "it didn't say why"
@@ -600,11 +636,15 @@ class OllamaEvents(CodexEvents):
 
     def feed(self, e):
         kind, item = e.get("type"), e.get("item") or {}
+        if kind == "error":
+            self.att["stopped"] = e.get("code") or "tool_error"
         if kind == "ollama.response":
             self.att["model_id"] = e["model"]
             self.att.setdefault("responses", []).append(e)
         elif kind == "ollama.usage":
             self.use(e["usage"])
+        elif kind == "ollama.scope_refused":
+            self.att["scope_refused"] = True
         elif kind == "ollama.command":
             command = e["command"]
             if e["blocked"] and (not command.strip() or not re.fullmatch(r"[\w./:= -]+", command)):

@@ -118,20 +118,52 @@ details[open] > :not(summary) { animation: appear .25s ease-out; }
 #usage { display: flex; gap: 18px; background: none; border: 0; border-radius: 8px; padding: 4px 8px; text-align: left; }
 #usage:hover { background: var(--track); }
 .plan { display: flex; gap: 8px; align-items: center; font-size: 12px; }
-.plan > b { font-weight: 600; }
+.plan > b { display: grid; justify-items: center; gap: 2px; font-weight: 600; }
 .mini { display: grid; grid-template-columns: auto 52px auto; gap: 1px 6px; align-items: center; line-height: 1.3; }
 .mini .n { font-variant-numeric: tabular-nums; min-width: 34px; white-space: nowrap; }
 .meter { position: relative; height: 10px; border-radius: 5px; background: var(--track); overflow: hidden; }
 .mini .meter { height: 6px; }
-.plan.qwen { display: grid; grid-template-columns: auto auto; gap: 4px 8px; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.plan.qwen .meter { grid-column: 1 / -1; height: 6px; }
+.plan.qwen .stats { display: grid; grid-template-columns: auto auto; gap: 1px 6px; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.plan.qwen .percent { text-align: right; }
+.plan.qwen :is(.meter, .grades) { grid-column: 1 / -1; } .plan.qwen .meter { height: 6px; }
 .meter.local { display: block; }
 .meter.local .fill { background: var(--accent); }
 .meter .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; }
 .meter.green .fill { background: var(--used-green); } .meter.orange .fill { background: var(--used-orange); } .meter.red .fill { background: var(--used-red); }
 .meter .pace { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink); opacity: .55; }
 .meter.unknown { background: repeating-linear-gradient(135deg, var(--hatch) 0 2px, transparent 2px 7px); border: 1px dashed var(--axis); }
-#usage-more { right: 0; left: auto; width: min(780px, calc(100vw - 32px)); padding: 16px; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 20px; }
+#usage-more { right: 0; left: auto; width: min(780px, calc(100vw - 32px)); padding: 16px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; max-height: 70vh; overflow-y: auto; }
+#usage-more h3 { display: flex; align-items: center; gap: 8px; }
+.qwen-details { display: contents; }
+.trial-panel { grid-column: 1 / -1; font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; border-top: 1px solid var(--border); padding-top: 12px; }
+.trial-panel .window-head { flex-wrap: wrap; align-items: center; }
+.trial-panel h4 { font-size: 13px; font-weight: 600; margin: 18px 0 6px; }
+.trial-top, .trial-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 10px; margin: 12px 0; }
+.trial-top > div { padding: 10px; border-radius: 8px; background: var(--page); }
+.trial-top b { display: block; font-size: 17px; line-height: 1.3; margin: 2px 0; }
+.trial-totals { grid-template-columns: repeat(auto-fit, minmax(min(100%, 208px), 1fr)); }
+.trial-rows { width: 100%; border-collapse: collapse; }
+.trial-rows th, .trial-rows td { text-align: left; vertical-align: top; font-weight: 400; padding: 7px 10px 7px 0; border-top: 1px solid var(--border); }
+.trial-rows thead th { border-top: 0; padding-top: 0; color: var(--ink-2); font-size: 12.5px; }
+.trial-rows :is(th, td):last-child { padding-right: 0; }
+.trial-rows tbody th, .trial-verdict { font-weight: 600; }
+.trial-rows .sub { font-weight: 400; }
+@media (min-width: 761px) { .trial-rows { overflow-wrap: normal; } .trial-rows :is(th:nth-child(5), td:nth-child(4)) { white-space: nowrap; } .trial-rows :is(th, td):nth-child(1) { width: 20%; } .trial-rows :is(th, td):last-child { width: 24%; } }
+.trial-recent { list-style: none; margin: 0; padding: 0; }
+.trial-recent li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 12px; padding: 7px 0; border-top: 1px solid var(--border); }
+.trial-recent li:first-child { border-top: 0; padding-top: 0; }
+.trial-recent li > div { grid-column: 1 / -1; }
+.trial-panel details { margin-top: 16px; }
+.trial-window { margin-top: 10px; } .trial-window .sub, .trial-panel .foot { margin-top: 6px; }
+.provider-switch, .provider-indicator { --knob-inset: 3px; --knob-size: 18px; position: relative; border-radius: 14px; background: var(--used-red); }
+.provider-switch { width: 38px; height: 24px; padding: 0; border: 0; touch-action: manipulation; }
+.provider-indicator { --knob-inset: 2px; --knob-size: 6px; width: 18px; height: 10px; }
+.provider-switch::before { content: ""; position: absolute; inset: -8px -3px; }
+.provider-switch::after, .provider-indicator::after { content: ""; position: absolute; top: var(--knob-inset); left: var(--knob-inset); width: var(--knob-size); height: var(--knob-size); border-radius: 50%; background: white; box-shadow: 0 1px 3px #0003; }
+:is(.provider-switch[aria-checked="true"], .provider-indicator.on) { background: var(--used-green); }
+:is(.provider-switch[aria-checked="true"], .provider-indicator.on)::after { left: auto; right: var(--knob-inset); }
+.provider-switch:disabled, .qwen .provider-indicator { opacity: .7; }
+.provider-switch:disabled { cursor: default; }
 .window + .window { margin-top: 12px; }
 .window .meter { margin: 5px 0 4px; }
 .window-head { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
@@ -511,7 +543,13 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   #top { padding: 8px 12px; }
   #top .gap { display: none; }
   #usage { flex-wrap: wrap; gap: 4px 14px; padding: 4px 0; }
-  #usage-more { grid-auto-flow: row; max-height: 70vh; overflow-y: auto; }
+  #usage-more { grid-template-columns: minmax(0, 1fr); }
+  .trial-top { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trial-rows, .trial-rows tbody { display: block; } .trial-rows thead { display: none; }  /* each type of work is a small block, with the headings beside its figures */
+  .trial-rows tr { display: grid; grid-template-columns: minmax(0, 1fr); padding: 8px 0; border-top: 1px solid var(--border); }
+  .trial-rows tr :is(th, td) { padding: 1px 0; border: 0; }
+  .trial-rows td { display: grid; grid-template-columns: 118px minmax(0, 1fr); } .trial-rows td::before { content: attr(data-label); color: var(--ink-2); }
+  .trial-rows td > * { grid-column: 2; }
   #show-list { display: inline-block; }
   #body { grid-template-columns: minmax(0, 1fr); }
   #side { display: none; }
@@ -545,6 +583,12 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   .mini .n { min-width: 0; }
   #top:not(.many) .menu-box:has(#pick) { flex-basis: 84px; }
   #tabs button { padding-inline: 8px; }
+  @media (max-width: 980px) {
+    #top:not(.many) .menu-box:has(#pick) { flex-basis: 72px; }
+    #usage { gap: 4px 6px; }
+    #usage .plan { gap: 4px; font-size: 11px; min-height: 32px; }
+    .mini { column-gap: 3px; }
+  }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
@@ -571,7 +615,8 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   <button type="button" class="btn" id="show-list" aria-expanded="false">List</button>
   <span class="gap"></span>
   <div class="menu-box">
-    <button type="button" class="fades away" id="usage" aria-expanded="false" aria-controls="usage-more" title="Plan usage and Qwen activity in this project"></button>
+    <button type="button" class="fades away" id="usage" aria-expanded="false" aria-controls="usage-more" aria-describedby="provider-status" title="Plan usage and Qwen activity in this project"></button>
+    <span id="provider-status" hidden></span>
     <div class="panel" id="usage-more" inert></div>
   </div>
 </header>
@@ -1881,6 +1926,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       ["side", "all"].forEach(function (where) { if (hunts[where].q && hunts[where].seen !== newest()) seek(where); });
       tell();
       render();
+      seekEverywhere();
     }, function (e) {
       var gone = e instanceof TypeError;  // no answer at all, rather than a no
       if (mine !== era || moving) return;
@@ -2083,7 +2129,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     sidebar(false);
     history.replaceState(!id && b.listed ? { list: true } : null, "", "#" + (view.all ? "chats" : view.job ? "job/" + view.job : view.chat ? "chat/" + view.chat : ""));
   }
-  function moveTo(path, where, id, there) {  // there: the server is at that project already
+  function moveTo(path, where, id, there, visit) {  // there: the server is at that project already
     var mine = ++moves;
     return posting.then(function () {
       if (mine !== moves || path === at) return;  // you've clicked on since
@@ -2093,7 +2139,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       return turn(["list", "all", "scroll", "composer"], function () {
         moving++;
         bring(path, where, id);
-        return (there ? Promise.resolve() : alsoPosting(call("api/project", { path: path }))).catch(function (e) {
+        return (there ? Promise.resolve() : alsoPosting(call("api/project", visit ? { path: path, visit: true } : { path: path }))).catch(function (e) {
           bad = e instanceof TypeError ? "" : e.message;
           if (at === path) bring(left);
         }).then(function () {
@@ -2113,9 +2159,9 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     }
     return refresh();
   }
-  function choose(path, where, id) {
+  function choose(path, where, id, visit) {  // visit: also when every tab is taken, and then it opens without one
     menu(null);
-    if (path !== at) return moveTo(path, where, id);
+    if (path !== at) return moveTo(path, where, id, false, visit);
     moves++;  // one that still waits is off: you're staying
     closeBook();
     return id ? go(where, id) : Promise.resolve();
@@ -2236,16 +2282,154 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     var label = p.total ? p.local + " of " + p.total + " handled locally" : "No activity yet";
     var bar = h("span", { class: "meter local", role: "img", "aria-label": label },
       h("span", { class: "fill", style: { width: percent + "%" } }));
-    if (!detail) return h("span", { class: "plan qwen" }, h("b", { text: p.name }),
-      h("span", { text: p.total ? round(percent) + "% local" : label }), bar);
+    var top = p.scorecard && p.scorecard.top;
+    if (!detail) return h("span", { class: "plan qwen" }, compactProviderName(p),
+      h("span", { class: "stats" }, h("span", { text: p.total ? p.local + " of " + p.total + (top && top.graded ? " local" : "") : label }),
+        p.total ? h("span", { class: "percent", text: round(percent) + "%" }) : null, bar,
+        top && top.graded ? h("span", { class: "grades", title: "Graded by Codex: passed without help, and the average grade out of 10",
+          text: share(top.passed, top.graded) + " passed · " + tenth(top.average) + "/10" }) : null));
     var replies = p.chat_replies + (p.chat_replies === 1 ? " chat reply" : " chat replies");
-    return h("div", {}, h("h3", { text: p.name }),
+    var meterDetail = h("div", {}, providerHeading(p),
       h("div", { class: "window" }, h("div", { class: "window-head" }, h("span", { text: label }),
         p.total ? h("b", { text: round(percent) + "%" }) : null), bar),
       h("div", { class: "window-head" }, h("span", { text: replies }), h("span", { text: p.chat_rerouted + " rerouted" })),
       h("div", { class: "window-head" }, h("span", { text: plural(p.jobs_finished, "job") + " finished" }), h("span", { text: p.jobs_rerouted + " rerouted" })),
       h("div", { class: "foot sub", text: "Each chat turn or job in this project counts once when Qwen (qwen3.8:27b) handles it or another model takes over. Planning, sorting and independent reviews are excluded." }),
       h("div", { class: "sub", text: "Chat fallbacks are tracked from this update. Earlier Qwen replies still count." }));
+    return p.scorecard ? h("div", { class: "qwen-details" }, meterDetail, scorecard(p)) : meterDetail;
+  }
+
+  // The Qwen scorecard. This project's comes with every answer. The one of all projects together is asked for only while it's on screen.
+  var WORK = { simple_chat: "Standalone chat", project_qa: "Project questions", script_qa: "Script questions",
+    bulk: "Bulk changes", writing: "Writing", blog: "Blog", docs: "Documentation", frontend_small: "Small frontend edits",
+    small_code: "Small code changes", shadow_route: "Shadow routing" };
+  var PROBLEMS = { correctness: "Got something wrong", evidence: "Didn't back up its work", completeness: "Left something out",
+    scope: "Didn't stick to the task", handoff: "Needed another model to finish" };
+  var VERDICTS = { learning: ["Still learning", "dim"], trust: ["Trust it", "ok"], mixed: ["Mixed", "wait"], codex: ["Keep on Codex", "bad"] };
+  var everywhere = { on: false, card: null, why: "", at: 0, asking: null }, tokensOpen = false;
+  function share(n, total) { return Math.round(100 * n / total) + "%"; }
+  function tenth(x) { return Math.round(x * 10) / 10; }
+  function num(n) { return n.toLocaleString(); }
+  function sub(text) { return h("div", { class: "sub", text: text }); }
+  function dayOf(iso) { var d = new Date(iso); return d.getDate() + " " + MONTHS[d.getMonth()] + " " + d.getFullYear(); }
+  function seekEverywhere() {
+    var all = everywhere;
+    if (!all.on || all.asking || !$("usage-more").classList.contains("open") || now() - all.at < 15) return;
+    var mine = all.asking = {};
+    function answered(card, why) {
+      if (all.asking !== mine) return;  // asked before something may have been deleted, see freshEverywhere()
+      if (card) all.card = card;
+      all.asking = null; all.why = why; all.at = now(); render();
+    }
+    call("api/scorecard").then(function (d) { answered(d, ""); }, function (e) { answered(null, e instanceof TypeError ? "Can't reach baton." : e.message); });
+  }
+  function freshEverywhere() {  // what was deleted or cleared since the last look must not show again
+    everywhere.card = everywhere.asking = null; everywhere.at = 0; everywhere.why = "";
+    if (S) render();
+    seekEverywhere();
+  }
+  function scorecard(p) {
+    var all = everywhere.on, card = all ? everywhere.card : p.scorecard;
+    function pickScope(on, text) {
+      return h("button", { type: "button", "data-k": "scorecard-" + (on ? "all" : "here"), "aria-pressed": on === all ? "true" : "false", text: text, click: function (ev) {
+        ev.stopPropagation();  // this button is drawn anew, and a click on what's gone would close the panel
+        everywhere.on = on;
+        freshEverywhere();
+      } });
+    }
+    return h("section", { class: "trial-panel", "aria-label": "Qwen scorecard" },
+      h("div", { class: "window-head" }, h("b", { text: "Qwen scorecard" }),
+        h("div", { class: "seg", role: "group", "aria-label": "Which projects the scorecard covers" }, pickScope(false, "This project"), pickScope(true, "All projects"))),
+      all && everywhere.why ? h("div", { class: "bad", text: "Couldn't update all projects: " + everywhere.why }) : null,
+      card ? scores(card, all) : everywhere.why ? null : sub("Adding up all projects…"),
+      !all && p.trials ? h("details", { open: tokensOpen ? "" : null }, h("summary", { "data-k": "scorecard-tokens", text: "Dates and token details", click: function (ev) {
+        ev.preventDefault(); ev.stopPropagation(); tokensOpen = !tokensOpen; render();
+      } }), p.trials.map(trialDetail)) : null);
+  }
+  function scores(c, all) {
+    var t = c.top, spent = c.spent.input + c.spent.cached + c.spent.output, partial = c.spent.complete ? "" : "At least ";
+    var status = all ? (c.on ? "A trial is on in " + c.on + " of " + plural(c.projects, "project") + "." : "No Qwen trial is on in any project.")
+      : c.on ? "The trial is on until " + dayOf(c.until) + "." : "No Qwen trial is on in this project." + (c.starts ? " One starts on " + dayOf(c.starts) + "." : "");
+    if (!c.rows.length) return h("div", {}, h("div", { text: status }), c.on ? sub("No attempts yet. Grades show up here once Qwen has done some work.") : null);
+    function tile(name, value, says, tone) { return h("div", {}, sub(name), h("b", { class: tone || null, text: value }), sub(says)); }
+    var net = c.net === null ? tile("Net hosted tokens", "Not enough data", partial + num(spent) + " spent on grading and takeovers. " + (c.spent.complete ?
+        "Savings need earlier hosted work of the same type to compare with." : "Some token counts are missing."))
+      : c.net < 0 ? tile("Net hosted tokens", num(-c.net) + " lost", "An estimate: grading and takeovers cost more than Qwen saved.", "bad")
+      : tile("Net hosted tokens", num(c.net) + " saved", "An estimate, after grading and takeovers.", c.net ? "ok" : null);
+    return h("div", {}, h("div", { text: status + (c.on ? "" : " These are the results so far.") }),
+      h("div", { class: "trial-top" },
+        t.graded ? tile("Passed without help", t.passed + " (" + share(t.passed, t.graded) + ")", "of " + plural(t.graded, "graded attempt")) : tile("Passed without help", "No grades yet", plural(t.attempts, "attempt")),
+        t.graded ? tile("Average grade", tenth(t.average) + " out of 10", "Graded by Codex") : tile("Average grade", "No grades yet", "Graded by Codex"),
+        tile("Codex took over", String(t.by.Codex ? t.by.Codex.takeovers : 0), [t.by.Codex ? "Finished " + t.by.Codex.finished + " of " + t.by.Codex.takeovers + "." : "",
+          ["Claude", "Grok"].filter(function (n) { return t.by[n]; }).map(function (n) { return n + " took over " + t.by[n].takeovers + " and finished " + t.by[n].finished + "."; }).join(" "), t.waiting ? t.waiting + " more handed over, but nobody picked " + (t.waiting === 1 ? "it" : "them") + " up." : ""].filter(Boolean).join(" ") || "Nothing was handed over."), net),
+      t.missing ? sub(plural(t.missing, "attempt") + (t.missing === 1 ? " has" : " have") + " no grade, because grading failed or isn't done. " + (t.missing === 1 ? "It isn't" : "They aren't") + " in the passed and average figures.") : null,
+      sub("“Handled locally” only means Qwen finished without another model. “Passed” means Codex found the work good enough to use as it was."),
+      h("h4", { text: "By type of work" }),
+      h("table", { class: "trial-rows" }, h("thead", {}, h("tr", {}, ["Type of work", "Verdict", "Attempts", "Passed", "Average", "Taken over", "Most common problem"].map(function (n) { return h("th", { scope: "col", text: n }); }))),
+        h("tbody", {}, c.rows.map(workRow))),
+      sub("Verdicts look at the last 20 graded attempts. They're advice only and never change which model gets the work."),
+      c.recent.length ? [h("h4", { text: "Recent grades" }), h("ul", { class: "trial-recent" }, c.recent.map(function (r) { return grade(r, all); }))] : null);
+  }
+  function workRow(r) {
+    var shadow = r.type === "shadow_route", v = VERDICTS[r.verdict];
+    function cell(label, value, says) { return h("td", { "data-label": label }, h("div", {}, value, says ? sub(says) : null)); }
+    var says = r.verdict === "learning" ? r.graded + " of 10 graded" : r.latest_passed + (r.graded > r.latest ? " of last " : " of ") + r.latest + " passed";
+    if (shadow) {  // only earlier ones were graded, and their verdict stays
+      if (!r.graded) v = ["Not graded", "dim"];
+      says = (r.graded ? says + ". No longer graded. " : "") + (r.compared ? "Matched the real route " + r.agreed + " of " + r.compared : r.graded ? "" : "Nothing to compare yet");
+    }
+    return h("tr", {}, h("th", { scope: "row" }, WORK[r.type], shadow ? sub("Practice only. Not in the figures above.") : null),
+      cell("Verdict", h("span", { class: "trial-verdict " + v[1], text: v[0] }), says),
+      cell("Attempts", r.attempts, r.missing ? r.missing + (shadow ? " failed to get a grade" : " not graded") : ""),
+      cell("Passed", r.graded ? r.passed + " (" + share(r.passed, r.graded) + ")" : "–"),
+      cell("Average", r.graded ? tenth(r.average) : "–"),
+      cell("Taken over", shadow ? "–" : r.takeovers, r.waiting ? r.waiting + " not picked up" : ""),
+      cell("Common problem", r.problem ? PROBLEMS[r.problem] : r.graded && !shadow ? "None so far" : "–", r.problem ? r.problem_n + " of " + r.problems + " that didn't pass" : ""));
+  }
+  function grade(r, all) {
+    var project = S.projects.filter(function (p) { return p.path === r.project; })[0];
+    return h("li", {}, h("button", { type: "button", class: "link", "data-k": "grade-" + r.kind + "-" + r.id + "-" + r.at, title: "Open this " + r.kind, click: function () {
+        choose(r.project, r.kind, r.id, true).then(function () {
+          if (r.kind === "chat" && at === r.project && view.chat === r.id) { target = { chat: r.id, message: r.message }; landed(); }  // at the question that was graded
+        });
+      } }, inline(r.task), r.n > 1 ? (r.kind === "chat" ? " · question " : " · attempt ") + r.n : ""),
+      h("span", {}, h("b", { text: tenth(r.total) + "/10" }), " ", h("span", { class: r.passed ? "ok" : "wait", text: r.passed ? "passed" : r.usable ? "needed help" : "didn't pass" })),
+      h("div", { text: r.reason }),
+      sub([all && project ? project.name : "", WORK[r.type], brief(new Date(r.at) / 1000),
+        !r.takeover ? "nobody took over" : r.by ? capital(r.by) + " took over" : "handed over, but nobody picked it up"].filter(Boolean).join(" · ")));
+  }
+  function trialDetail(t) {
+    function when(iso) { return iso.replace("T", " ").replace("Z", " UTC"); }
+    function usage(name, u) {
+      return h("div", {}, h("b", { text: name + " · " + num(u.input + u.cached + u.output) + (u.complete ? "" : " (partial)") }),
+        sub(num(u.input) + " new input · " + num(u.cached) + " cached · " + num(u.output) + " output"));
+    }
+    function rate(n, total) {
+      return total ? n + "/" + total + " (" + Math.round(100 * n / total) + "%)" : "unrated";
+    }
+    function task(key) {
+      var r = t.tasks[key], shadow = key === "shadow_route";
+      var baseline = r.baseline_n ? "Hosted average " + num(Math.round(r.baseline_tokens / r.baseline_n)) +
+        " tokens (" + plural(r.baseline_n, "sample") + ") × " + r.finished + " completed" : "No comparable hosted history";
+      return h("div", {}, h("b", { text: WORK[key] }),
+        sub(shadow ? plural(r.handoffs, "proposed handoff") : plural(r.corrections, "correction") + " needed · " + plural(r.handoffs, "handoff")),
+        r.handoffs && (!shadow || r.assessed) ? sub("Right to hand over · " + rate(r.appropriate, r.assessed) + " · " + (r.handoffs - r.assessed) + " unrated") : null,
+        shadow ? sub("Routing agreement · " + rate(r.agreed, r.compared)) : null,
+        sub(num(r.hosted.input + r.hosted.cached + r.hosted.output) + " hosted tokens" + (r.hosted.complete ? "" : " (partial)")),
+        shadow ? sub("Compared with the real route, not graded") : sub(baseline + (r.net === null ? " · no estimate" : " · estimated net " + num(r.net))));
+    }
+    var reasons = Object.keys(t.exclusions), tasks = Object.keys(t.tasks);
+    return h("div", { class: "trial-window" },
+      h("div", { class: "window-head" }, h("b", { text: "Qwen trial · " + t.status }),
+        sub(when(t.starts_at) + " to " + when(t.expires_at))),
+      h("div", { class: "trial-totals" }, usage("Local tokens", t.local), usage("Hosted tokens", t.hosted),
+        usage("Included in hosted · Codex reviews", t.reviews), usage("Included in hosted · Takeovers and fixes", t.takeovers)),
+      h("b", { text: t.net === null ? "Net savings cannot yet be estimated." : "Estimated net hosted tokens saved · " + num(t.net) }),
+      sub("Each completed turn or job uses the average of earlier fully measured hosted work of the same type in this project. " +
+        "We subtract hosted tokens for reviews, takeovers and fixes. Grades of earlier routing guesses reduce the overall estimate. Cached reads count once. Incomplete hosted totals prevent an estimate."),
+      tasks.length ? h("div", { class: "trial-totals" }, tasks.map(task)) : sub("No Qwen trial attempts yet."),
+      reasons.length ? h("div", { class: "foot" }, h("b", { text: "Sent directly to hosted models" }),
+        reasons.map(function (why) { return sub(t.exclusions[why] + " × " + why); })) : null);
   }
   function needing(n) { return n + (n === 1 ? " needs you" : " need you"); }
   function projectWords(p) {  // what its dot says: all there is, while the dot shows the most urgent
@@ -2253,10 +2437,10 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   }
   function renderTop() {
     var tabs = S.picked.map(function (path) { return S.projects.filter(function (p) { return p.path === path; })[0]; }).filter(Boolean), many = tabs.length > 1;
-    var here = !many && S.projects.filter(function (p) { return p.path === at; })[0];  // the only one, so its name is on the button
-    var asking = S.projects.filter(function (p) { return tabs.indexOf(p) < 0 && p.dot && p.dot.kind === "asks"; }).map(function (p) { return p.name; });
+    var here = !(many && (S.project !== at || tabs.some(function (p) { return p.path === at; }))) && S.projects.filter(function (p) { return p.path === at; })[0];  // the only one, or open without a tab, so its name is on the button
+    var asking = S.projects.filter(function (p) { return tabs.indexOf(p) < 0 && p !== here && p.dot && p.dot.kind === "asks"; }).map(function (p) { return p.name; });
     var other = asking.length ? asking.join(", ") + (asking.length === 1 ? " needs you" : " need you") : "";
-    say($("pick-name"), many ? "Projects" : here ? here.name : "Pick a project");
+    say($("pick-name"), here ? here.name : many ? "Projects" : "Pick a project");
     sync($("pick-dots"), [here && here.running && { key: "live", make: function () { return dot("live"); } }, here && here.needs && { key: "asks", make: function () { return dot("asks"); } }]);
     sync($("pick-other"), [other && { key: "other", sig: other, make: function () { return statusDot({ kind: "asks" }, other); } }]);
     $("pick").title = [here && here.running ? here.running + " active" : "", here && here.needs ? needing(here.needs) : "", other].filter(Boolean).join(", ");
@@ -2278,17 +2462,26 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
           full ? h("span", { class: "why sub", text: S.picks + " is the most. Untick one first." }) : null);
       } };
     }));
+    var status = S.plans.map(function (p) {
+      return p.name + (p.tool === "qwen" ? " always on" : providerOn(p) ? " on" : " off");
+    }).join(", ");
+    if ($("provider-status").textContent !== status) $("provider-status").textContent = status;
     sync($("usage"), S.plans.map(function (p) {
-      if (p.tool === "qwen") return { key: p.tool, sig: p, make: function () { return qwenActivity(p, false); } };
-      var ws = windowsOf(p);
-      return { key: p.tool, sig: ws, make: function () {
-        return h("span", { class: "plan" }, h("b", { text: p.name }), h("span", { class: "mini" }, ws.map(function (w) {
+      var local = p.tool === "qwen", ws = local ? null : windowsOf(p);
+      return { key: p.tool, sig: local ? [p.local, p.total, p.scorecard && [p.scorecard.top.passed, p.scorecard.top.graded, p.scorecard.top.average]] : [p.name, ws], mark: function (node) {
+        node.querySelector(".provider-indicator").classList.toggle("on", providerOn(p));
+      }, make: function () {
+        if (local) return qwenActivity(p, false);
+        return h("span", { class: "plan" }, compactProviderName(p), h("span", { class: "mini" }, ws.map(function (w) {
           return [h("span", { class: "dim", text: w.label }), meter(w), h("span", { class: "n" + (w.out ? " bad" : w.high ? " wait" : w.word ? " dim" : ""), text: w.word || round(w.used) + "%" + (w.out ? " ✕" : w.high ? " ▲" : "") })];
         })));
       } };
     }));
     sync($("usage-more"), S.plans.map(function (p) {
-      return { key: p.tool, sig: [p, Math.floor(now() / 60)], make: function () { return planDetail(p); } };
+      return { key: p.tool, sig: [p, Math.floor(now() / 60), p.tool === "qwen" && [tokensOpen, everywhere.on, everywhere.on && [everywhere.card, everywhere.why]]], make: function () { return planDetail(p); },
+        mark: function (node) {
+          node.querySelector(".provider-switch").setAttribute("aria-checked", String(providerOn(p)));
+        } };
     }));
     Array.prototype.forEach.call($("tabs").children, function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-tab") === view.tab ? "true" : "false"); });
     keepIn();
@@ -2297,9 +2490,29 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     var menu = $("projects");
     menu.style.left = Math.min(0, window.innerWidth - 12 - menu.offsetWidth - menu.parentNode.getBoundingClientRect().left) + "px";
   }
+  function providerOn(p) {
+    return p.tool === "qwen" || !S.providers || S.providers[p.tool] !== false;
+  }
+  function compactProviderName(p) {
+    return h("b", {}, p.name, h("span", { class: "provider-indicator", "aria-hidden": "true" }));
+  }
+  function providerHeading(p) {
+    var fixed = p.tool === "qwen";
+    return h("h3", {}, p.name, h("button", { type: "button", role: "switch", class: "provider-switch",
+      "data-k": "provider-" + p.tool, "aria-label": "Use " + p.name + " across all projects", disabled: fixed,
+      title: fixed ? "Qwen is always on where configured" : "Applies to new calls across all projects",
+      click: function () {
+        if (fixed || this.hasAttribute("aria-busy")) return;
+        var button = this;
+        button.setAttribute("aria-busy", "true");
+        act("api/provider", { tool: p.tool, enabled: button.getAttribute("aria-checked") !== "true" })
+          .finally(function () { button.removeAttribute("aria-busy"); });
+      }
+    }));
+  }
   function planDetail(p) {
     if (p.tool === "qwen") return qwenActivity(p, true);
-    return h("div", {}, h("h3", { text: p.name }), windowsOf(p).map(function (w) {
+    return h("div", {}, providerHeading(p), windowsOf(p).map(function (w) {
       var m = meter(w), text;
       if (w.word) text = w.was ? "Reset " + when(w.was[1]) + ", so it has room again. No new number yet." : "No number yet: " + p.why + ".";
       else {
@@ -3800,7 +4013,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     if (!ev.repeat) toggle(m);
   });
   $("pick").addEventListener("click", function () { menu("projects"); });
-  $("usage").addEventListener("click", function () { menu("usage-more"); });
+  $("usage").addEventListener("click", function () { menu("usage-more"); if (everywhere.on) freshEverywhere(); });
   document.addEventListener("click", function (ev) { if (!ev.target.closest(".menu-box")) menu(null); });
   document.addEventListener("keydown", function (ev) {  // Escape closes one thing
     if (ev.key !== "Escape" || ev.defaultPrevented || ev.isComposing || $("full").open || $("rename-chat").open || $("ask-delete").open) return;

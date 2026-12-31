@@ -183,6 +183,37 @@ class WhatItGets(ReviewTest):
 
 
 class TheCall(ReviewTest):
+    def test_standalone_codex_uses_the_same_reader_and_plan(self):
+        self.cfg["review"].update(on=False, codex="gpt-6-luna low")
+        self.says({"do": "says", "text": "answer", "reads": [["read_file", {"path": "old.txt"}]]})
+        record = {}
+        self.assertEqual(review.codex(self.cfg, record, "judge only", "question"), "answer")
+        [call] = self.calls()
+        self.assertEqual(call["prompt"], "question")
+        self.assertNotEqual(Path(call["cwd"]).resolve(), self.project)
+        self.assertEqual(call["api_keys_seen"], [])
+        args = call["argv"]
+        self.assertEqual(args[args.index("--model") + 1], "gpt-6-luna")
+        self.assertEqual(args[args.index("--effort") + 1], "low")
+        self.assertEqual(args[args.index("--sandbox") + 1], "read-only")
+        for name in ("--files-only", "judge only", "shell_tool", 'approval_policy="never"', "--ignore-user-config"):
+            self.assertIn(name, " ".join(args))
+        self.assertNotIn("resume", args)
+        self.assertEqual(record["tokens"], {"input": 1500, "cached": 4000, "output": 400})
+        self.assertTrue(record["counted"])
+
+    def test_standalone_rejects_non_file_tools_and_incomplete_turns(self):
+        self.says({"do": "says", "text": "unsafe", "reads": [["git_diff", {}]]},
+                  {"do": "cut_off", "text": "partial", "requests": [[50, 100]]})
+        record = {}
+        self.assertIsNone(review.codex(self.cfg, record, "judge only", "question"))
+        self.assertIn("beyond reading", record["why"])
+        record = {}
+        self.assertIsNone(review.codex(self.cfg, record, "judge only", "question"))
+        self.assertEqual(record["skip"], "interrupted")
+        self.assertEqual(record["tokens"], {"input": 50, "cached": 100, "output": 40})
+        self.assertFalse(record["counted"])
+
     def test_who_reviews_whom(self):
         for tool, by in (("claude", "codex"), ("grok", "codex"), ("codex", "claude")):
             job = self.done(tool)

@@ -29,7 +29,7 @@ import os
 import re
 import time
 
-from . import changes, config, footprint, jobs, prompts, review, reviewed, runs, testruns, tools, workers
+from . import changes, config, footprint, jobs, prompts, review, reviewed, runs, testruns, tools, trial, workers
 from .config import describe
 
 WAITS = 3  # how many times one run waits when Grok says it's asked too often
@@ -41,13 +41,18 @@ def start(cfg, project, choice, plan_text="", balanced=None, loaded=(), plan_onl
     plan_from is the run whose plan this is one part of: its id, or "a file". keep_going is a job of a chat that keeps going:
     it decides what is small itself. repairs is the failed run this one has another try at."""
     want = {"pictures": [name for name, _ in loaded], "plan_only": plan_only}
-    key = startable(cfg, choice["route"], want)
+    blocked = None
+    try:
+        key = startable(cfg, choice["route"], want)
+    except tools.ProviderOff as e:
+        # Save the routed task, plan and pictures with a Retry button, without a fake attempt.
+        key, blocked = "first", str(e)
     # Record only choices that couldn't run. Balancing may deliberately pick a usable backup below.
     route = cfg["routes"][choice["route"]]
     slots = ("first", "backup", "third")
     skipped = [config.plan(route[slot], cfg) for slot in slots[:slots.index(key)]]
-    if balanced and balanced["start"] == "backup" and key == "first":
-        why = unfit(config.plan(route["backup"], cfg), want)
+    if not blocked and balanced and balanced["start"] == "backup" and key == "first":
+        why = unfit(config.plan(route["backup"], cfg), want, cfg)
         if why:
             print(f"baton: staying on the first choice after all: {why}.")
             balanced = dict(balanced, start="first", shifted=False, line=f"{balanced['line']}. Stayed on the first choice after all: {why}")
@@ -58,10 +63,16 @@ def start(cfg, project, choice, plan_text="", balanced=None, loaded=(), plan_onl
         print(f"baton: note: run {other.id} ({other.state['route']}) is also active in this project; carrying on.")
     run = runs.Run.create(project, choice["task"], choice["route"], choice["reason"], plan_text)
     run.state["current"] = key
+    if not blocked and trial.active(cfg) and config.plan(route[key], cfg)["tool"] != "ollama":
+        run.state["trial_hosted_start"] = key
+    run.state["touches"] = choice.get("touches", [])  # None means an unusable declaration, never infer from text
     run.state["areas"] = choice.get("areas", [])  # kept with the run, so a backup gets the same map
     run.state["savings"] = dict(cfg["savings"])  # which were on when it started
     if "sensitive" in choice:
         run.state["sensitive"] = choice["sensitive"]  # which is reviewed, whatever its route
+        # The sorter's own answer, for the trial: `sensitive` is also true for a task that only names a word like "sync".
+        # None when the route was named and no sorter was asked.
+        run.state["sorter_sensitive"] = choice.get("sorter_sensitive")
     if choice.get("unsure"):
         run.state["unsure"] = choice["unsure"]  # what the sorter hesitated between, and what kept it on the stronger one
     if plan_only:
@@ -82,6 +93,8 @@ def start(cfg, project, choice, plan_text="", balanced=None, loaded=(), plan_onl
         run.add_pictures(loaded)
         for plan in skipped:
             left_out(run, blind(plan, run.state))
+    if blocked:
+        return paused(run, blocked)
     return drive(run, cfg, prompts.worker(run, config.plan(route[key], cfg), cfg), resume=False)
 
 
@@ -97,9 +110,19 @@ def blind(plan, s):
     return None if tools.sees(plan) else f"{plan['model']} can't see pictures"
 
 
-def unfit(plan, s):
+def unfit(plan, s, cfg=None):
     """None if this plan can take the run, else why not."""
-    return tools.missing(plan["tool"]) or blind(plan, s)
+    if cfg is not None and plan["tool"] == "ollama" and trial.active(cfg):
+        return "the trial uses a bounded local attempt and a hosted route choice"
+    return tools.missing(plan["tool"]) or restricted(plan, s)
+
+
+def restricted(plan, s):
+    """Constraints that also apply to a handoff the user asks for."""
+    fixing = review.fixing(s)
+    if fixing and fixing["tool"] == plan["tool"]:
+        return "the independent reviewer can't take over its own fixes"
+    return blind(plan, s)
 
 
 def left_out(run, why):
@@ -120,30 +143,52 @@ def already_shown(s, session):
     return out
 
 
-def sighted(cfg, s, key):
-    """The route's next choice that can take a run whose model couldn't see its pictures, or None."""
+def alternative(cfg, s, key):
+    """An eligible handoff on this route, respecting limits, pictures and planning."""
     route = cfg["routes"][s["route"]]
+    if route["backup"] == "stop":
+        return None
     for other in ("first", "backup", "third"):
         plan = config.plan(route.get(other), cfg)
-        if plan and other != key and plan["tool"] not in s["out"] + s.get("too_busy", []) and not unfit(plan, s):
+        if plan and other != key and plan["tool"] not in s["out"] + s.get("too_busy", []) and not unfit(plan, s, cfg):
             return other
     return None
+
+
+def paused(run, why):
+    run.state["provider_blocked"] = True
+    # An answer saved during the pause isn't in the old session. Retry it from the handoff.
+    attempts = run.state["attempts"]
+    if attempts and attempts[-1].get("outcome") == "needs_decision" and run.state.get("answers"):
+        run.state["sessions"].pop(run.state["current"], None)
+    return finish(run, "error", f"{why.rstrip('.')}. Work saved. Check the usage switches and retry.")
 
 
 def startable(cfg, name, s=None):
     """Which of the route's choices can run here: 'first', else 'backup', else 'third', if its tool is
     installed. Raises ToolMissing, before any run exists, when none can. s holds the task's pictures, if any."""
     route, s = cfg["routes"][name], s or {}
+    if trial.active(cfg):
+        return hosted_slot(cfg, name, s)
     first, backup, third = (config.plan(route.get(key), cfg) for key in ("first", "backup", "third"))
     why = unfit(first, s)
     if not why:
         return "first"
-    if any(blind(p, s) for p in (first, backup, third)):
+    off = any(p and tools.disabled(p["tool"]) for p in (first, backup, third))
+    if off or any(blind(p, s) for p in (first, backup, third)):
+        reasons = [why]
         for key, p in (("backup", backup), ("third", third)):
-            if p and not unfit(p, s):
+            if not p:
+                continue
+            problem = unfit(p, s)
+            if not problem:
                 print(f"baton: {why}, so using {describe(p)} instead.")
                 return key
-        reasons = "; ".join(dict.fromkeys(unfit(p, s) for p in (first, backup, third) if p))
+            reasons.append(problem)
+        reasons = "; ".join(dict.fromkeys(reasons))
+        if off:
+            stop = "" if backup else "; its backup is 'stop'"
+            raise tools.ProviderOff(f"No model on the {name} route can take this job: {reasons}{stop}")
         raise tools.ToolMissing(f"no model on the {name} route can take this job{'' if s.get('plan_only') else ' with its pictures'}: {reasons}. {'Change' if s.get('plan_only') else 'Send it without them, or change'} the route.")
     if backup and not tools.missing(backup["tool"]):
         print(f"baton: {first['tool']} isn't available, so using {describe(backup)} instead" + ("." if third else " (no backup for this run)."))
@@ -156,6 +201,20 @@ def startable(cfg, name, s=None):
     raise tools.ToolMissing(f"can't run the {name} route: {describe(first)} needs {first['tool']} ({why}), and {other}.")
 
 
+def hosted_slot(cfg, name, state):
+    """Use a configured starting slot, including when a trial replaces a legacy Ollama slot."""
+    reasons = []
+    for key in config.hosted_slots(cfg, cfg["routes"][name]):
+        plan = plan_for(cfg, name, key)
+        problem = unfit(plan, state)
+        if plan["tool"] in state.get("out", []) + state.get("too_busy", []):
+            problem = problem or "this plan is out of usage or busy"
+        if not problem:
+            return key
+        reasons.append(f"{describe(plan)}: {problem}")
+    raise tools.ProviderOff(f"No hosted worker on the {name} route can take this job now ({'; '.join(reasons)})")
+
+
 def resume(cfg, run, answer=None, switch=False, loaded=(), stronger=False, on=None):
     """Pick a stopped run back up: same session, the user's answer, or (switch) another of the route's choices,
     or (stronger) the route's own 'escalate' plan, or (on) the choice that is named, because its plan is back.
@@ -166,7 +225,9 @@ def resume(cfg, run, answer=None, switch=False, loaded=(), stronger=False, on=No
     route = cfg["routes"][s["route"]]
     stopped = s["status"]
     if stronger and not stronger_plan(cfg, s):
-        print(f"baton: the {s['route']} route has no stronger model that can take this run now.")
+        up = plan_for(cfg, s["route"], "escalate", s.get("balance"))
+        why = up and tools.disabled(up["tool"])
+        print(f"baton: the {s['route']} route has no stronger model that can take this run now." + (f" {why}." if why else ""))
         return 2
     if s["attempts"] and jobs.stop_worker(s["attempts"][-1]):
         print("baton: its last worker was still running without baton, so it was stopped first.")
@@ -174,6 +235,15 @@ def resume(cfg, run, answer=None, switch=False, loaded=(), stronger=False, on=No
         footprint.end(run)
     if jobs.stop_reviewer(s):
         print("baton: its reviewer was still running without baton, so it was stopped first.")
+    trial.interrupt_shadow(run)
+    trial.interrupt_worker(run)
+    if not s["attempts"] and s.get("provider_blocked") and not (switch or stronger or on):
+        # No worker started. Recheck all slots, including picture support, from scratch.
+        try:
+            s["current"] = startable(cfg, s["route"], s)
+        except tools.ProviderOff as e:
+            return paused(run, str(e))
+        return drive(run, cfg, prompts.worker(run, current_plan(cfg, s), cfg), resume=False)
     fixing = review.fixing(s)  # whoever carries the run on is told again what there is to fix
     again = "\n\n" + prompts.review_fix(fixing["findings"]) if fixing else ""
     were_out = s["out"]
@@ -182,25 +252,33 @@ def resume(cfg, run, answer=None, switch=False, loaded=(), stronger=False, on=No
     for spent in ("waits", "refused", "too_busy"):
         s.pop(spent, None)
     lacked = s.pop("missing", None)
-    on = on if on in route and on != s["current"] and config.plan(route[on], cfg) and not unfit(config.plan(route[on], cfg), s) else None
+    on = on if on in route and on != s["current"] and config.plan(route[on], cfg) and not unfit(config.plan(route[on], cfg), s, cfg) else None
     if switch or stronger or on:
         other = "escalate" if stronger else on or switch_to(cfg, route, s["current"], were_out, s)
+        if other is None:
+            print(f"baton: the {s['route']} route has no other hosted choice that can take this run now.")
+            return 2
         before = current_plan(cfg, s) if s["current"] in ("escalate", *route) else s["attempts"][-1]
         target = plan_for(cfg, s["route"], other, s.get("balance"))
         if target is None:
             print(f"baton: the {s['route']} route never switches models (its backup is 'stop').")
             return 2
-        if blind(target, s):
-            print(f"baton: {blind(target, s)}, so run {run.id} can't be handed to it.")
+        why = tools.disabled(target["tool"])
+        if why:
+            print(f"baton: {why}. Run {run.id} is saved. Switch it on to hand over.")
+            return 2
+        why = restricted(target, s)
+        if why:
+            print(f"baton: {why}, so run {run.id} can't be handed to it.")
             return 2
         named = {"first": ", the route's first choice", "backup": ", the route's backup", "third": ", the route's third choice", "escalate": ", the route's stronger model"}
         print(f"baton: handing run {run.id} from {describe(before)} to {describe(target)}{named[other] if 'third' in route or stronger else ''}.")
         s["current"] = other
         why = "every plan it could use ran out, and this one is back" if on else f"it stopped before finishing ({stopped}) and the user asked baton to switch"
-        return drive(run, cfg, prompts.takeover(run, target, cfg, describe(before), why) + again, resume=False)
+        return drive(run, cfg, prompts.takeover(run, target, cfg, describe(before), why) + again, resume=False, allow_trial=False)
     now = current_plan(cfg, s)
     if now and f"{now['tool']} {now['model']}" in s.get("blind", []):  # its session never saw the pictures, so don't carry on in it
-        to = sighted(cfg, s, s["current"]) if config.plan(route["backup"], cfg) else None
+        to = alternative(cfg, s, s["current"])
         if to:
             s["current"] = to
         else:
@@ -231,7 +309,7 @@ def stronger_plan(cfg, s):
         return None
     last = s["attempts"][-1] if s["attempts"] else {}
     same = (up["model"], up["effort"]) == (last.get("model"), last.get("effort"))
-    return None if same or up["tool"] in s["out"] or unfit(up, s) else up
+    return None if same or up["tool"] in s["out"] or unfit(up, s, cfg) else up
 
 
 def switch_to(cfg, route, current, were_out, s=None):
@@ -240,15 +318,20 @@ def switch_to(cfg, route, current, were_out, s=None):
     order = [key for key in ("first", "backup", "third") if key in route]
     if current == "escalate" and ((s or {}).get("balance") or {}).get("gap_tool"):
         current = s["balance"]["start"]
-    if len(order) == 2:  # two choices: always the other one
+    active = trial.active(cfg)
+    if len(order) == 2 and not active:  # two choices: always the other one
         return "first" if current == "backup" else "backup"
     at = order.index(current) if current in order else 0  # moved up: like the first choice, so the backup is next
     after = [key for key in order[at + 1:] + order[:at + 1] if key != current]
+    retry = None
     for key in after:
         p = config.plan(route[key], cfg)
-        if p["tool"] not in were_out and not unfit(p, s or {}):
+        if not p or unfit(p, s or {}, cfg):
+            continue
+        if p["tool"] not in were_out:
             return key
-    return after[0]
+        retry = retry or key
+    return retry or (None if active else after[0])
 
 
 def current_plan(cfg, s):
@@ -300,7 +383,7 @@ def next_choice(cfg, s, key, limit):
          "There was nothing else to hand the task to")
 
     def gone(p):
-        return p["tool"] in closed or bool(unfit(p, s))
+        return p["tool"] in closed or bool(unfit(p, s, cfg))
 
     def stop(status, message):
         if third and key != "third" and gone(first) and gone(backup) and not gone(third):
@@ -318,7 +401,7 @@ def next_choice(cfg, s, key, limit):
         everything = "Both plans are out. "
     if key == "third":
         return stop("out_of_plans", all_out(s, hit, limit, everything, True))
-    first_missing = unfit(first, s)
+    first_missing = unfit(first, s, cfg)
     if key == "backup" and first_missing:  # started on the backup because the first choice can't run here
         return stop("limit_stopped", f"{hit}, and the first choice can't run here ({first_missing}). "
                                      f"{reset_times(s)} `baton continue` resumes it.")
@@ -331,14 +414,15 @@ def next_choice(cfg, s, key, limit):
                                      f"so it stopped. {reset_times(s)} `baton continue` resumes it.")
     if key == "first" and blind(backup, s):
         return stop("limit_stopped", f"{hit}, and the backup can't take over: {blind(backup, s)}. {reset_times(s)} `baton continue` resumes it.")
-    if key == "first" and tools.missing(backup["tool"]):
+    if key == "first" and unfit(backup, s, cfg):
         return stop("limit_stopped", f"{hit}, and the backup can't run: {backup['tool']} isn't "
-                                     f"available ({tools.missing(backup['tool'])}). {reset_times(s)} `baton continue` resumes it.")
+                                     f"available ({unfit(backup, s, cfg)}). {reset_times(s)} `baton continue` resumes it.")
     return "backup", None
 
 
 def state_of(key, p, s):
     why = ("is out of usage" if p["tool"] in s["out"] else "kept saying too many requests" if p["tool"] in s.get("too_busy", [])
+           else "is switched off" if tools.disabled(p["tool"])
            else "can't run here" if tools.missing(p["tool"])
            else "can't do a job that only plans" if blind(p, s) and s.get("plan_only") and p["tool"] == "grok"
            else "can't see this job's pictures" if blind(p, s)
@@ -356,7 +440,7 @@ def all_out(s, hit, limit, everything, three):
     return everything + reset_times(s)
 
 
-def drive(run, cfg, prompt, resume):
+def drive(run, cfg, prompt, resume, *, allow_trial=True):
     """One Grok worker runs at a time, so a run keeps Grok's turn while it's on Grok, waits included."""
     s = run.state
     run.live = changes.Live(run)
@@ -370,27 +454,132 @@ def drive(run, cfg, prompt, resume):
             footprint.begin(run)
         footprint.resumed(run)
         with runs.GrokTurn() as turn:
-            return drive_on(run, cfg, prompt, resume, turn)
+            run.turn = turn
+            return drive_on(run, cfg, prompt, resume, turn, allow_trial=allow_trial)
     except KeyboardInterrupt:  # Ctrl-C or `baton stop`, wherever it was: save it so it can be picked up
+        trial.interrupt_worker(run)
         return finish(run, *jobs.stopped(run))
+    finally:
+        trial.finish_shadow(run, cancel=True)  # also release the local call on an unexpected worker exception
 
 
-def drive_on(run, cfg, prompt, resume, turn):
+def drive_on(run, cfg, prompt, resume, turn, *, allow_trial=True):
     route = cfg["routes"][run.state["route"]]
     s = run.state
+    s.pop("provider_blocked", None)
     while True:
         key = s["current"]
         plan = current_plan(cfg, s)
         fixing = review.fixing(s)  # the review whose findings this turn is for, if it is for that
-        why = tools.missing(plan["tool"])
-        if blind(plan, s):
-            said = f"{blind(plan, s)}, so it wasn't started. `baton continue --switch` hands it to the route's other model."
+        previous = s["attempts"][-1] if s["attempts"] else {}
+        previous_trial = previous.get("trial")
+        at = trial.now() if cfg.get("qwen_trial") else None
+        active = trial.active(cfg, at)
+        if plan["tool"] == "ollama" and (active or (previous_trial and allow_trial)):
+            if active and key != "escalate" and previous and not previous_trial:
+                _, exclusion = trial.worker_scope(cfg, s, extra=trial.fix_context(fixing))
+            else:
+                exclusion = None
+            try:
+                s["current"] = hosted_slot(cfg, s["route"], s)
+            except tools.ProviderOff as e:
+                return paused(run, str(e))
+            target = current_plan(cfg, s)
+            if exclusion:
+                trial.exclusion(run, cfg, target, exclusion, at, fixes=bool(fixing))
+            why = trial.EXCLUSION_REASONS[exclusion] if exclusion else "the trial requires a hosted route choice"
+            prompt = prompts.takeover(run, target, cfg, describe(plan), why) if previous else prompts.worker(run, target, cfg)
+            if fixing and not previous_trial:
+                prompt += "\n\n" + prompts.review_fix(fixing["findings"])
+            resume = False
+            continue
+        off = tools.disabled(plan["tool"])
+        if off:
+            # A review fix must stay with its worker. Never give it to the reviewer.
+            to = None if fixing and not previous_trial else alternative(cfg, s, key)
+            if not to:
+                reason = "Only the original worker can fix the review findings" if fixing else f"No eligible alternative on the {s['route']} route"
+                return paused(run, f"{off}. {reason}")
+            s["current"] = to
+            target = current_plan(cfg, s)
+            print(f"baton: {off}, so using {describe(target)} instead.")
+            prompt = prompts.takeover(run, target, cfg, describe(plan), off) if s["attempts"] else prompts.worker(run, target, cfg)
+            resume = False
+            continue
+        problem = restricted(plan, s)
+        if problem and not (previous_trial and fixing):
+            said = f"{problem}, so it wasn't started. `baton continue --switch` hands it to the route's other model."
             return cut_short(run, fixing, "error", said) if fixing else finish(run, "error", said)
+        why = tools.missing(plan["tool"])
+        if why and tools.disabled(plan["tool"]):
+            continue  # switched off during the availability check
         if why:
+            if previous_trial:
+                try:
+                    s["current"] = hosted_slot(cfg, s["route"], s)
+                except tools.ProviderOff as e:
+                    return paused(run, str(e))
+                continue
             said = (f"{describe(plan)} can't run: {why}. Install it and run `baton continue`, "
                     "or `baton continue --switch` to hand it to the other plan.")
             return cut_short(run, fixing, "error", said) if fixing else finish(run, "error", said)
-        previous = s["attempts"][-1] if s["attempts"] else {}
+        local_fix = bool(fixing and previous_trial and not previous.get("fixes") and previous_trial["outcome"] == "done"
+                         and (previous_trial["judgment"] or {}).get("usable_as_is"))
+        scope = exclusion = None
+        if active and allow_trial and (not previous or local_fix):
+            s.setdefault("trial_hosted_start", key)
+            scope, exclusion = trial.worker_scope(cfg, s, extra=trial.fix_context(fixing))
+            if local_fix and scope and not set(scope["targets"]).issubset(previous["trial_targets"]):
+                scope, exclusion = None, "outside_paths"
+            if scope and tools.missing("ollama"):
+                scope, exclusion = None, "ollama_unavailable"
+            if not scope:
+                trial.exclusion(run, cfg, plan, exclusion, at, fixes=local_fix)
+        if scope:
+            turn.release()
+            local = config.plan(trial.QWEN, cfg)
+            told = prompts.worker(run, local, cfg) if not previous else prompts.takeover(
+                run, local, cfg, describe(previous), "the independent review returned findings") + "\n" + prompt
+            told += prompts.worker_targets(scope["targets"])
+            event = trial.begin(cfg, "worker", scope["task_type"], run.id, attempt=len(s["attempts"]) + 1)
+            if event is None:
+                allow_trial = False
+                continue
+            trial.start_shadow(run, cfg)
+            try:
+                att = workers.attempt(run, "trial", local, told, None, cfg, turn, live=run.live, fixes=local_fix,
+                                      worker_scope=scope, trial_event=event)
+            except tools.ProviderOff:
+                trial.exclusion(run, cfg, plan, "ollama_unavailable", at, fixes=local_fix)
+                allow_trial = False
+                continue
+            result = trial_result(run, cfg, att, plan, fixing)
+            if result == "done":
+                return finish(run, "done", "")
+            if result == "fix":
+                prompt, resume = prompts.review_fix(review.fixing(s)["findings"]), False
+                continue
+            allow_trial = False
+            continue
+        if problem:
+            # The independent reviewer can't take over its own findings.
+            try:
+                s["current"] = hosted_slot(cfg, s["route"], s)
+            except tools.ProviderOff as e:
+                return paused(run, str(e))
+            continue
+        if previous_trial and plan["tool"] != "ollama":
+            reason = trial.EXCLUSION_REASONS.get(exclusion)
+            why = previous_trial["handoff_reason"] or reason or (
+                "the review findings need a hosted fix" if fixing else "the local work was interrupted")
+            trial.outcome(previous_trial, "handoff" if previous_trial["outcome"] == "done" else previous_trial["outcome"],
+                          handoff_to=describe(plan), handoff_reason=why)
+            run.save()
+            print(f"baton: {why}; handing over to {describe(plan)}.", flush=True)
+            prompt = prompts.takeover(run, plan, cfg, describe(previous), why)
+            if fixing:
+                prompt += "\n\n" + prompts.review_fix(fixing["findings"])
+            resume = False
         session = s["sessions"].get(key) if resume else None
         # A route slot can be reassigned while the run is stopped. Only the last
         # attempt's matching session can know what this prompt continues.
@@ -412,7 +601,13 @@ def drive_on(run, cfg, prompt, resume, turn):
         else:
             turn.release()
         told = prompt + "\n" + prompts.pictures(run, shown, plan["tool"]) if session and shown else prompt  # a new session's prompt lists them already
-        att = workers.attempt(run, key, plan, told, session, cfg, turn, shown, run.live, bool(fixing))
+        if plan["tool"] == "ollama" and trial.active(cfg):
+            continue  # the trial may have started since this slot was selected
+        trial.start_shadow(run, cfg)
+        try:
+            att = workers.attempt(run, key, plan, told, session, cfg, turn, shown, run.live, bool(fixing))
+        except tools.ProviderOff:
+            continue  # changed during preparation, before the worker started
         if att.get("warning") and att["warning"] not in s["warnings"]:
             s["warnings"].append(att["warning"])
         outcome = att["outcome"]
@@ -485,7 +680,7 @@ def drive_on(run, cfg, prompt, resume, turn):
         if outcome == "cant_see":
             s.setdefault("blind", []).append(f"{plan['tool']} {plan['model']}")
             left_out(run, blind(plan, s))
-            to = sighted(cfg, s, key) if config.plan(route["backup"], cfg) else None
+            to = alternative(cfg, s, key)
             if not to:
                 return finish(run, "error", f"{describe(plan)} couldn't see this job's pictures ({att['detail']}), and no other model on this route can take it now.")
             target = config.plan(route[to], cfg)
@@ -513,12 +708,14 @@ def drive_on(run, cfg, prompt, resume, turn):
 
         if outcome == "not_finished":
             up = plan_for(cfg, s["route"], "escalate", s.get("balance")) if key != "escalate" else None
-            if up and up["tool"] not in s["out"] + s.get("too_busy", []) and not unfit(up, s):
+            if up and up["tool"] not in s["out"] + s.get("too_busy", []) and not unfit(up, s, cfg):
                 print(f"baton: {plan['model']} didn't finish ({att['detail']}); moving up to {describe(up)}.")
                 s["current"] = "escalate"
                 prompt = prompts.takeover(run, up, cfg, describe(plan), f"it gave up before finishing ({att['detail']})")
                 resume = False
                 continue
+            if up and (off := tools.disabled(up["tool"])):
+                return paused(run, f"{describe(plan)} stopped before finishing: {att['detail']}. Can't move up because {off}")
             return finish(run, "not_finished", f"{describe(plan)} stopped before finishing: {att['detail']}. "
                                                "`baton continue` tries again; `baton continue --switch` hands it to the other plan.")
 
@@ -529,12 +726,14 @@ def drive_on(run, cfg, prompt, resume, turn):
             prompt, resume = prompts.retry(att), True
             continue
         up = plan_for(cfg, s["route"], "escalate", s.get("balance")) if "escalate" in route and key != "escalate" else None
-        if up and up["tool"] not in s["out"] + s.get("too_busy", []) and not unfit(up, s):
+        if up and up["tool"] not in s["out"] + s.get("too_busy", []) and not unfit(up, s, cfg):
             print(f"baton: checks failed {fails} times; moving up to {describe(up)}.")
             s["current"] = "escalate"
             prompt = prompts.takeover(run, up, cfg, describe(plan), f"its result failed the checks {fails} times ({att['detail']})")
             resume = False
             continue
+        if up and (off := tools.disabled(up["tool"])):
+            return paused(run, f"Checks failed {fails} times with {describe(plan)}. Can't move up because {off}")
         return finish(run, "checks_failed", f"Checks failed {fails} times with {describe(plan)}: {att['detail']}")
 
 
@@ -560,6 +759,45 @@ def to_check(run, tests):
     before it began and baton didn't see that itself. Empty when a task is left, or when any failure isn't accounted for."""
     tasks = (run.state.get("tasks") or {}).get("list", [])
     return tests["claimed"] if tests["state"] == "failed" and all(t["is"] == "done" for t in tasks) else []
+
+
+def trial_result(run, cfg, att, hosted, fixing):
+    """Judge one bounded attempt and decide whether to finish, fix, or hand over."""
+    event = att["trial"]
+    if att.get("scope_refused"):
+        why = "Qwen attempted an edit outside its approved targets"
+    elif att["outcome"] != "done":
+        why = f"Qwen {att['outcome'].replace('_', ' ')}: {short(att['detail'], 300)}"
+    else:
+        why = unfinished(run, cfg)
+    if why and att["outcome"] == "done":
+        att.update(outcome="not_finished", detail=why)
+    trial.worker_outcome(event, why, hosted)
+    run.save()
+    needs_fix = not why and not fixing and review.due(run, cfg) and review_now(run, cfg, att)
+    if event["reviewer"]["status"] == "pending":
+        trial.judge_worker(run, cfg, att, fixing)
+    if (run.dir / "stop").exists():
+        raise KeyboardInterrupt
+    if not why:
+        judgment = event["judgment"]
+        if judgment is None:
+            why = "Codex could not judge Qwen's work"
+        elif not judgment["usable_as_is"]:
+            correction = judgment["correction"] or judgment["reason"]
+            why = f"Codex found that Qwen's work needs correction: {short(correction, 350)}"
+        elif fixing:
+            review.settle(run, fixing)
+    trial.worker_outcome(event, why, hosted)
+    if why and att["outcome"] == "done":
+        att.update(outcome="not_finished", detail=why)
+    run.save()
+    if why:
+        return "handoff"
+    if needs_fix:
+        return "fix"
+    run.state["check"] = [t["name"] for t in to_check(run, testruns.result(run, cfg["test_command_pattern"]))]
+    return "done"
 
 
 def review_now(run, cfg, att):
@@ -595,6 +833,9 @@ def finish(run, status, message):
     footprint.end(run)
     if getattr(run, "live", None):
         run.live.close()
+    if getattr(run, "shadow", None):
+        run.turn.release()  # no more worker decisions, so another Grok job needn't wait for the routing guess
+        trial.finish_shadow(run, cancel=status in ("stopped", "interrupted"))
     run.state["status"], run.state["message"] = status, message
     if status == "done" and run.state.get("plan_only"):
         run.plan_path.write_text(plan_of(run) + "\n")

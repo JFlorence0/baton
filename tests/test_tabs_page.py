@@ -384,7 +384,7 @@ class TopBar(TabsTest):
             self.assertEqual(got[0], short, bar)  # the longest give way, a short one stays whole
             for now, before in zip(got[1:], whole):
                 self.assertTrue(40 <= now < before - 30, (bar, got, whole))
-            self.assertEqual(({i[3] for i in items}, page.js(self.BARS)), ({1}, 4), bar)  # still one line, with the bars of each plan
+            self.assertEqual(({i[3] for i in items}, page.js(self.BARS)), ({1}, 5), bar)  # still one line, with the bars of each plan: two each for Claude and Codex, one for Qwen
 
     def test_one_long_name_gets_shorter_too(self):
         self.folders(self.LONG[0])

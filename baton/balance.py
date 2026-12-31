@@ -20,6 +20,12 @@ def decide(cfg, route_name, project, no_balance=False, now=None, pictures=False)
     d = {"setting": route.get("balance", "no"), "start": "first", "hold": False, "shifted": False,
          "line": None, "numbers": {}, "checks": []}
     first, backup = config.plan(route["first"], cfg), config.plan(route["backup"], cfg)
+    why = tools.disabled(first["tool"])
+    if why:
+        d["off"] = why
+        if backup and not tools.missing(backup["tool"]) and (not pictures or tools.sees(backup)):
+            d["start"] = "backup"
+        return d
     gap = b.get("max_gap", config.DEFAULT_MAX_GAP)
     compare = gap > 0 and backup is not None and {first["tool"], backup["tool"]} == {"claude", "codex"}
     if no_balance:
@@ -145,6 +151,10 @@ def said(d, line):
 def reading(tool, cfg, project, now, d):
     """This tool's numbers that still apply now, refreshing Claude's first if they're old.
     Saves what was read in d['numbers'] and returns it, or None when baton has no number."""
+    why = tools.disabled(tool)
+    if why:
+        d["numbers"][tool] = {"why": why}
+        return None
     if tool in d["numbers"]:  # Reuse the comparison's result, including a failed usage check.
         report = d["numbers"][tool]
         return report if report.get("windows") else None
@@ -157,7 +167,11 @@ def reading(tool, cfg, project, now, d):
     b = cfg["balance"]
     report = usage.claude_report(runs.all_runs()) if tool == "claude" else usage.codex_report()
     if tool == "claude" and (report is None or now - report["at"] > b["claude_check_after_minutes"] * 60):
-        check = tools.usage_check(config.plan(b["claude_check"], cfg), cfg)
+        try:
+            check = tools.usage_check(config.plan(b["claude_check"], cfg), cfg)
+        except tools.ProviderOff as e:
+            d["numbers"][tool] = {"why": str(e)}
+            return None
         runs.log_check(dict(check, project=str(project)))
         d["checks"].append({k: check[k] for k in ("at", "model", "effort", "model_id", "tokens", "outcome")})
         fresh = usage.claude_report(runs.all_runs())

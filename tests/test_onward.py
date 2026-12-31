@@ -10,7 +10,7 @@ from unittest import mock
 from helpers import FAKES, ROOT, BatonTest
 
 sys.path.insert(0, str(ROOT))
-from baton import carry, checklist, chats, limits, onward, planning, prompts, resets, sounds, watch  # noqa: E402
+from baton import carry, checklist, chats, cli, limits, onward, planning, prompts, resets, sounds, watch  # noqa: E402
 
 MIN, HOUR = 60, 3600
 
@@ -163,6 +163,15 @@ class Pretend(BatonTest):
 
 
 class Queue(Pretend):
+    def test_keep_going_launch_carries_declared_targets(self):
+        paths = ["docs/First steps.md", "docs/--reviewed.md"]
+        self.says(parts("guide") + job("guide", paths))
+        [argv] = self.sent
+        args = cli.parser().parse_args(argv)
+        self.assertTrue(args.keep_going)
+        self.assertEqual(args.touches, paths)
+        self.assertFalse(args.reviewed)
+
     def test_all_jobs_are_asked_for_at_once_and_each_starts_when_it_can(self):
         self.says(parts("a", "b", "c", "d") + job("a") + job("b") + job("c", after=["a"]) + job("d", after=["p2", "c"]))
         self.assertEqual(self.started(), ["a", "b"])

@@ -1,12 +1,13 @@
 """baton: describe a task, baton picks the route, runs it, and hands off to the backup when a plan runs out."""
 import argparse
+import json
 import os
 import shlex
 import sys
 import time
 from pathlib import Path
 
-from . import app, areas, balance, config, dashboard, engine, jobs, launch, overview, pictures, proof, router, runs, tools, usage
+from . import app, areas, balance, config, dashboard, engine, jobs, launch, overview, pictures, proof, replay, router, runs, tools, trial, usage
 from .config import ConfigError, describe, plan
 
 
@@ -16,6 +17,12 @@ def main(argv=None):
         return 2
     argv = sys.argv[1:] if argv is None else argv
     args = parser().parse_args(argv)
+    if args.command == "trial-replay":  # it only reads, so it goes before anything here that changes a file or a permission
+        try:
+            return replay.show(args.settings, args.list)
+        except ConfigError as e:
+            print(f"baton: {e}")
+            return 2
     keep_files_private()
     try:
         project = config.find_project()
@@ -63,6 +70,18 @@ def stdin_text(what):
     return text
 
 
+def touches(value):
+    if value == "unknown":
+        return None
+    try:
+        paths = json.loads(value)
+    except (ValueError, RecursionError):
+        paths = None
+    if not trial.valid_touches(paths):
+        raise argparse.ArgumentTypeError("expected a list of literal project-relative paths")
+    return paths
+
+
 def parser():
     p = argparse.ArgumentParser(prog="baton", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -79,6 +98,7 @@ def parser():
     run.add_argument("--background", action="store_true", help="start and return at once; `baton wait` shows the result")
     run.add_argument("--keep-going", action="store_true", help=argparse.SUPPRESS)  # these two are for a chat in the app that keeps going
     run.add_argument("--repair", help=argparse.SUPPRESS)
+    run.add_argument("--touches", type=touches, default=[], help=argparse.SUPPRESS)
     run.add_argument("--reviewed", action="store_true",
                      help="you checked a refused task and it only mentions the action: run it anyway, this once")
     cont = sub.add_parser("continue", help="pick up the latest unfinished run here, or a given one")
@@ -105,6 +125,9 @@ def parser():
     hide = sub.add_parser("dismiss", help="take runs off the dashboard's \"Needs you\" box; they stay in the history")
     hide.add_argument("run_ids", nargs="+", metavar="run_id", help="run ids, or the first 6 or more characters of each")
     hide.add_argument("--undo", action="store_true", help="bring dismissed runs back")
+    again = sub.add_parser("trial-replay", help="how many past jobs the Qwen trial would have taken; it only reads, and starts nothing")
+    again.add_argument("--settings", metavar="FILE", help="a JSON file with trial settings to use for every project, instead of each project's own")
+    again.add_argument("--list", action="store_true", help="also print the jobs that would qualify")
     sub.add_parser("areas",help="the project's map: where each area lives, and entries that no longer exist")
     page = sub.add_parser("app", help="a page on this computer to chat, start jobs and watch them live")
     one = page.add_mutually_exclusive_group()
@@ -171,6 +194,7 @@ def cmd_run(args, project, cfg):
             up = engine.plan_for(cfg, choice["route"], "escalate", balanced)
             print(f"after {cfg['failed_checks_before_escalate']} failed checks: {describe(up) if up else 'stop'}")
         return 0
+    choice["touches"] = args.touches
     return engine.start(cfg, project, choice, plan_text, balanced, loaded, args.plan_only, planned_by(args.plan) if args.part else None,
                         args.keep_going, repairs)
 
@@ -306,6 +330,8 @@ def run_argv(args):
     flags += [x for name in args.area or [] for x in ("--area", name)]
     flags += (["--plan-only"] if args.plan_only else []) + (["--part"] if args.part else [])
     flags += (["--keep-going"] if args.keep_going else []) + (["--repair", args.repair] if args.repair else [])
+    if args.touches != []:
+        flags.append(trial.touches_arg(args.touches))
     flags += (["--reviewed"] if args.reviewed else []) + picture_flags(args)
     return ["run"] + flags + ["--", args.task]
 

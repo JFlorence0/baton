@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import background, card, chats, checklist, commands, config, copied,dashboard, dots, gitcard, jobs, launch, onward, pictures, runs, shells, signin, sounds, starter, terminals, update, usage, watch
+from . import background, card, chats, checklist, commands, config, copied,dashboard, dots, gitcard, jobs, launch, onward, pictures, runs, shells, signin, sounds, starter, terminals, tools, trial, update, usage, watch
 from .chats import No
 from .config import ConfigError
 from .pictures import NotAPicture
@@ -69,6 +69,7 @@ class App:
         except (OSError, ValueError):
             self.settings = {}
         self.settings = {"project": self.settings.get("project"), **{k: [p for p in self.settings.get(k) or [] if isinstance(p, str)] for k in ("picked", "added")},
+                         "providers": tools.provider_settings(self.settings.get("providers")),
                          "sounds": sounds.settings(self.settings.get("sounds")), "seen": dots.saved(self.settings.get("seen"))}
         self.bell = sounds.Bell(self.watch, self.chats, lambda: self.settings["sounds"])
         self.chats.heard = self.bell.replied
@@ -78,8 +79,11 @@ class App:
         picked = self.picked(known)
         if self.settings["project"] not in known:
             self.settings["project"] = picked[0] if picked else str(started_in) if str(started_in) in known else (known[0] if known else None)
-        if self.project and self.project not in picked:  # from before there were tabs
-            self.settings["picked"] = picked[:PICKS - 1] + [self.project]
+        if self.project and self.project not in picked:
+            if len(picked) < PICKS:  # from before there were tabs
+                self.settings["picked"] = picked + [self.project]
+            else:  # it was only visited, see choose()
+                self.settings["project"] = picked[0]
         runs.save_private(self.settings_file, self.settings)
 
     # Projects
@@ -103,10 +107,10 @@ class App:
         return [p for p in dict.fromkeys(self.settings["picked"]) if p in known][:PICKS]
 
     def choose(self, body):
-        """Open a project. One without a tab gets one, if there's room."""
+        """Open a project. One without a tab gets one, if there's room. With visit it opens without a tab when there's none."""
         with self.lock:
             path, picked = self.pickable(body)
-            if path not in picked:
+            if path not in picked and not (body.get("visit") is True and len(picked) >= PICKS):
                 self.settings["picked"] = self.with_one_more(picked, path)
             self.select_project(path)
             runs.save_private(self.settings_file, self.settings)
@@ -130,7 +134,7 @@ class App:
                 if path == self.project:
                     self.select_project(picked[max(0, n - 1)])
             self.settings["picked"] = picked
-            if self.project not in picked:  # its folder is gone, or there was none yet
+            if not self.project or not os.path.isdir(self.project):  # its folder is gone, or there was none yet
                 self.select_project(picked[0])
             runs.save_private(self.settings_file, self.settings)
         return {}
@@ -165,6 +169,20 @@ class App:
                 self.settings["added"].append(str(path))
                 runs.save_private(self.settings_file, self.settings)
         return {"path": str(path)}
+
+    def set_provider(self, body):
+        tool, enabled = body.get("tool"), body.get("enabled")
+        if tool not in tools.SWITCHABLE or not isinstance(enabled, bool) or body.keys() - {"project", "tool", "enabled"}:
+            raise No("Choose Claude or Codex and switch it on or off.")
+        with self.lock:
+            providers = {**self.settings["providers"], tool: enabled}
+            with tools.provider_lock():
+                runs.save_private(self.settings_file, dict(self.settings, providers=providers))
+            self.settings["providers"] = providers
+            # Cached job actions depend on the available handoff and escalation targets.
+            with self.watch.lock:
+                self.watch.cards.clear()
+                self.watch.ended.clear()
 
     # Sounds
     def set_sounds(self, body):
@@ -208,9 +226,10 @@ class App:
 
     def state(self, _):
         project = self.project
+        report = trial.Report(self.watch.config_or_example(project))
         with self.chats.lock:  # so a chat deleted right now takes its jobs along
             whole, every, mine = self.watch.runs(), self.chats.runs(), self.chats.jobs()  # whole: also the runs of deleted chats
-            chat_activity = self.chats.chat_activity(project, watch.QWEN_CHAT)
+            chat_activity = self.chats.chat_activity(project, watch.QWEN_CHAT, report)
         here, needs, going, handled = {}, {}, {}, self.chats.onward.handled()  # what baton sees to itself doesn't need you
         shown, known = {}, {r.id for r in every}  # shown: project -> the dots its own is the most urgent of
         with self.chats.lock:
@@ -237,7 +256,7 @@ class App:
                 routes = list(self.watch.config(project)["routes"])
             except ConfigError as e:
                 problem = f"This project's settings have a mistake, so nothing can start: {e}"
-        plans, thresholds = self.watch.plans(project or "", every, **chat_activity)
+        plans, thresholds = self.watch.plans(project or "", every, report=report, **chat_activity)
         others = [j for j in reversed(here.values()) if j["id"] not in mine]
         rest = [j for j in others if not in_sight(j)]
         listed = self.chats.listed(project, here)
@@ -248,12 +267,26 @@ class App:
         known_projects = self.projects(whole)
         return {"code": self.code.running, "update": self.news_of_update(whole), "login": self.login(), "blocked": self.access.get(project),
                 "project": project, "problem": problem, "plans": plans, "thresholds": thresholds, "routes": routes,
+                "providers": dict(self.settings["providers"], qwen=True),
                 "news": self.bell.told(), "chime": self.bell.chime,
                 "sounds": dict(self.settings["sounds"], names=sounds.NAMES, by="server" if sounds.player() else "page"),
                 "chats": listed, "deleted": self.chats.deleting.listed(project), "other": [j for j in others if in_sight(j)],
                 "done": {"count": len(rest), "failed": sum(j["status"] in watch.NEEDS_YOU and not j["dismissed"] for j in rest), "dot": dots.first(j["dot"] for j in rest)},
                 "picked": self.picked(known_projects), "picks": PICKS,
                 "projects": [{"path": p, "name": project_name(p), "needs": needs.get(p, 0), "running": going.get(p, 0), "dot": dots.first(shown.get(p, ()))} for p in known_projects]}
+
+    def scorecard(self, _):
+        """The Qwen scorecard of every project in the list together. Asked for only while the page shows it: it reads each
+        project's history by its own settings."""
+        seen = set()
+        reports = {p: trial.Report(self.watch.config_or_example(p), seen) for p in self.projects(self.watch.runs())}
+        with self.chats.lock:
+            every = self.chats.runs()
+            for project, report in reports.items():
+                self.chats.chat_activity(project, watch.QWEN_CHAT, report)
+        for project, report in reports.items():
+            report.jobs(watch.countable(project, every))
+        return trial.scorecard(list(reports.values()))
 
     def done(self, query):
         """The jobs behind "Show done", newest first: as many as its page has room for, and how many there are."""
@@ -640,17 +673,18 @@ class App:
             while time.time() < until and self.project == project:
                 time.sleep(0.5)
 
-    READS = {"api/state": state, "api/git": git, "api/done": done, "api/search": search, "api/job": job, "api/job/changes": changes, "api/chat": chat, "api/chat/carry": carry, "api/chat/undo": undo, "api/copy": copy, "api/commands": saved_commands,
+    READS = {"api/state": state, "api/git": git, "api/done": done, "api/search": search, "api/scorecard": scorecard, "api/job": job, "api/job/changes": changes, "api/chat": chat, "api/chat/carry": carry, "api/chat/undo": undo, "api/copy": copy, "api/commands": saved_commands,
              "api/terminals": terminals, "api/terminals/output": terminal_output}
     ACTS = {"api/project": choose, "api/project/pick": pick, "api/project/add": add, "api/background": set_login, "api/restart": restart, "api/sounds": set_sounds, "api/sounds/hear": hear, "api/chat/send": send, "api/chat/stop": quiet, "api/chat/part": part, "api/chat/rename": rename, "api/chats/delete": delete, "api/chats/restore": restore, "api/chats/forget": forget, "api/chat/leaving": leaving, "api/chat/undo": do_undo,
             "api/chat/override": override, "api/chat/start": start, "api/chat/control": control, "api/chat/decide": decide, "api/chat/migrated": migrated, "api/seen": see,
             "api/job/stop": stop, "api/job/answer": answer, "api/job/retry": retry, "api/job/handover": hand_over, "api/job/stronger": stronger, "api/job/dismiss": dismiss,
-            "api/commands/save": save_command, "api/commands/delete": delete_command,
+            "api/provider": set_provider, "api/commands/save": save_command, "api/commands/delete": delete_command,
             "api/shell/open": lambda self, body: self.shell_action(body, "open"),
             "api/shell/exchange": lambda self, body: self.shell_action(body, "exchange"),
             "api/shell/close": lambda self, body: self.shell_action(body, "close"),
             "api/terminals/start": start_terminal, "api/terminals/stop": stop_terminal, "api/terminals/again": terminal_again, "api/terminals/close": close_terminal}
     ANYWHERE = ("api/project", "api/project/pick", "api/project/add", "api/background", "api/restart", "api/sounds", "api/sounds/hear",
+                "api/provider",
                 "api/commands/save", "api/commands/delete", "api/terminals/start", "api/terminals/stop", "api/terminals/again", "api/terminals/close")  # the ones that aren't about the project the page is showing
 
     def act(self, path, body):

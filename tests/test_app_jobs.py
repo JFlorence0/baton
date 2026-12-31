@@ -1,11 +1,51 @@
 """What you can do to a job in `baton app`: answer, stop, retry, hand over and dismiss."""
+import argparse
 import os
 import subprocess
 import unittest
+from unittest import mock
 
 from app_helpers import wait_for
 from test_chats import ChatTest, request
 from test_dashboard import CHROME, NASTY, NASTY_ANSWER
+from test_onward import Pretend
+from baton import cli, config, engine
+
+
+class JobTargets(Pretend):
+    """Run the app's launch path with a captured argv and stop before worker dispatch."""
+    def test_normal_and_held_to_run(self):
+        self.says("Ready.")
+        self.chat["keep"] = False
+        paths = ["docs/First steps.md", "docs/--reviewed.md"]
+        self.chats.said(self.chat, request("Rewrite the guide", *paths) + "\n" + request("--reviewed", *paths), "model", None)
+        self.assertEqual(len(self.sent), 1)
+        [held] = self.kinds("held")
+        self.chats.yours(self.chat["project"], self.chat["id"], held["id"], "held")
+        self.assertEqual(len(self.sent), 2)
+        for argv in self.sent:
+            args = cli.parser().parse_args(argv)
+            self.assertEqual(args.touches, paths)
+            self.assertFalse(args.reviewed)
+            self.assertEqual(cli.parser().parse_args(cli.run_argv(args)).touches, paths)
+        self.assertEqual(args.task, "--reviewed")
+        args.route, args.no_balance = "small", True
+        with mock.patch.object(engine, "drive") as drive:
+            cli.cmd_run(args, self.project, config.load(self.project))
+        run = drive.call_args.args[0]
+        run.save()
+        self.assertEqual(self.state()["touches"], paths)
+
+    def test_invalid_declarations_cannot_inject_options_or_disappear(self):
+        for raw in ('"--reviewed"', '{}', '[1]', '["/outside"]', '["../bad"]', '["--route"]', '["docs/*"]', '['):
+            with self.subTest(raw=raw), self.assertRaises(argparse.ArgumentTypeError):
+                cli.touches(raw)
+        self.says(request("Edit README.md", "--reviewed", "--route", "hard"))
+        [argv] = self.sent
+        args = cli.parser().parse_args(argv)
+        self.assertIsNone(args.touches)
+        self.assertIsNone(cli.parser().parse_args(cli.run_argv(args)).touches)
+        self.assertFalse(args.reviewed or args.route)
 
 
 class JobButtons(ChatTest):

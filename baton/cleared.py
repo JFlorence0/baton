@@ -64,6 +64,8 @@ def chat_numbers(chat):
            "updated": _number(chat.get("updated"), 0), "count": _number(chat.get("count"), 0), "messages": [], "sessions": {},
            "reported": {}, "busy": None, "first_back": 0, "keep": False, "cleared": time.time(),
            "replies": [_reply(r) for r in chat.get("replies", [])]}
+    if calls := reviewed.trial_calls(chat):
+        out["trial_calls"] = calls
     if chat.get("deleted"):
         out["deleted"] = {"at": _number(chat["deleted"].get("at"), 0)}
     if chat.get("from"):  # "Start a new chat" was used; the id of the chat it came from
@@ -90,6 +92,8 @@ def _run_numbers(run):
     }
     if reviewed.all_of(s):
         out["reviews"] = [_review(r) for r in reviewed.all_of(s)]
+    if calls := reviewed.trial_calls(s):
+        out["trial_calls"] = calls
     if (s.get("balance") or {}).get("shifted"):
         out["balance"] = {"shifted": True, "off": "not kept", "line": ""}
     if s.get("dismissed"):
@@ -157,6 +161,7 @@ def _plan_usage(seen):
 
 def _reply(r):
     return {"at": _number(r.get("at"), 0), "model": _name(r.get("model")), "showing": bool(r.get("showing")), "used": bool(r.get("used")),
+            **({"counted": False} if r.get("counted") is False else {}),
             "extra": _extra(r.get("extra")), **{k: _number(r.get(k)) for k in ("size", "minutes", *TOKENS)}}
 
 

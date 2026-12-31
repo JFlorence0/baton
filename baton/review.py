@@ -53,7 +53,11 @@ def review(run, cfg):
         if old["state"] == "running":  # baton was cut off during it
             old["state"] = "cut off"
     by = run.state["attempts"][-1]["tool"]  # who finished the job, also after a handover
-    plan = config.plan(cfg["review"]["claude" if by == "codex" else "codex"], cfg)
+    reviewer = "claude" if by == "codex" else "codex"
+    # Both configured reviewers are independent of a local or Grok worker.
+    if by not in ("claude", "codex") and tools.disabled(reviewer) and not tools.disabled("claude"):
+        reviewer = "claude"
+    plan = config.plan(cfg["review"][reviewer], cfg)
     record = {"state": "running", "skip": None, "why": "", "tool": plan["tool"], "model": plan["model"], "effort": plan["effort"],
               "model_id": None, "started": runs.now(), "ended": None, "pid": None, "pid_started": None,
               "tokens": {"input": 0, "cached": 0, "output": 0}, "extra": {}, "counted": True, "findings": [], "unseen": [],
@@ -74,16 +78,16 @@ def review(run, cfg):
     if not got["diff"]:
         return _save(run, record, "no_diff", NOTHING_SHOWN)
     try:
-        if plan_out(run, plan["tool"], cfg):
-            return _save(run, record, "plan")
-        if tools.missing(plan["tool"]):
-            return _save(run, record, "missing", tools.missing(plan["tool"]))
+        if skip := _unavailable(run, plan, cfg):
+            return _save(run, record, *skip)
         run.state.setdefault("reviews", []).append(record)
         _call(run, record, plan, got, cfg)
     except KeyboardInterrupt:  # `baton stop` or Ctrl-C: it may be done again
         record.update(state="cut off", ended=runs.now())
         run.save()
         raise
+    except tools.ProviderOff as e:
+        return _save(run, record, "off", str(e))
     except tools.ToolMissing as e:
         return _save(run, record, "missing", str(e))
     except Exception as e:
@@ -129,6 +133,8 @@ def settle(run, record, listen=True):
     attempts, edited = fix_attempts(run.state), fixed_something(run.state)
     said = {}
     for att in attempts if listen else []:
+        if (event := att.get("trial")) and (att["outcome"] != "done" or not (event["judgment"] or {}).get("usable_as_is")):
+            continue
         for number, how, why in VERDICT.findall(att["messages"][-1] if att["messages"] else ""):
             said[int(number)] = (how.lower(), _words(why))
     for n, found in enumerate(record["findings"], 1):
@@ -276,7 +282,7 @@ def _pictures(run, plan):
 def plan_out(run, tool, cfg, now=None):
     """Whether this tool's plan is out, from what is saved already. No usage check is made for this."""
     now = now or time.time()
-    if tool in run.state.get("out", []):
+    if run is not None and tool in run.state.get("out", []):
         return True
     hit = runs.last_limit(tool)
     if hit and hit["resets"]:
@@ -293,26 +299,110 @@ def plan_out(run, tool, cfg, now=None):
 
 # The call
 
+def _unavailable(run, plan, cfg):
+    tool = plan["tool"]
+    tools.require_enabled(tool)
+    if plan_out(run, tool, cfg):
+        return ("plan",)
+    if why := tools.missing(tool):
+        return "missing", why
+
+
+def codex(cfg, record, instructions, message, *, run=None, cancelled=None, track=False):
+    """A separate judgment. Return only the answer, leaving usage and failure details in the caller's
+    scratch record even on interruption. Never add a worker review or try an alternate provider."""
+    plan = config.plan(cfg["review"]["codex"], cfg)
+    record.update(plan, state="running", counted=True, tokens={"input": 0, "cached": 0, "output": 0})
+    try:
+        if cancelled and cancelled():
+            return _skip(record, "interrupted")
+        if skip := _unavailable(run, plan, cfg):
+            return _skip(record, *skip)
+        if track:
+            run.state["trial_review"] = record
+            run.save()
+        answer = _read_only(record, plan, cfg, instructions, message, cancelled=cancelled, run=run, standalone=True, track=track)
+        if answer is not None:
+            record.update(state="done", ended=runs.now())
+        return answer
+    except KeyboardInterrupt:
+        _skip(record, "interrupted")
+        raise
+    except tools.ProviderOff as e:
+        _skip(record, "off", str(e))
+    except tools.ToolMissing as e:
+        _skip(record, "missing", str(e))
+    except Exception as e:
+        _skip(record, "error", type(e).__name__)
+
+
 def _call(run, record, plan, got, cfg):
     """One call, in a new session, with no retry."""
     said, files = _pictures(run, plan)
     message = prompts.review(run, got["diff"], [dict(u, path=reader.plain(u["path"])) for u in got["unseen"]], _tests(run), said)
-    project = run.state["project"]
+    att = run.state["attempts"][-1]
+    event = att.get("trial") if plan["tool"] == "codex" else None
+    if not event or event["reviewer"]["status"] != "pending":
+        answer = _read_only(record, plan, cfg, prompts.REVIEWER, message, files, run=run)
+        if answer is not None:
+            _take(record, answer, run.state["project"], got["deleted"])
+        return
+    from . import trial
+    record["trial_event_id"] = event["event_id"]
+    run.save()
+    message += "\n\nAPPROVED QWEN TARGETS\n" + json.dumps(att["trial_targets"])
+    cancelled = lambda: (run.dir / "stop").exists()
+    answer = _read_only(record, plan, cfg, prompts.REVIEWER + prompts.TRIAL_REVIEW, message, files,
+                        run=run, cancelled=cancelled, standalone=True, track=True)
+    if answer is not None:
+        _take(record, answer, run.state["project"], got["deleted"])
+    try:
+        envelope = json.loads(answer, object_pairs_hook=trial._unique)
+        judgment = envelope["judgment"] if set(envelope) == {"findings", "judgment"} else None
+    except (TypeError, ValueError, RecursionError):
+        judgment = None
+    trial.record_judgment(event, record, judgment, review_ref=record["trial_event_id"])
+
+
+def _watch_cancel(proc, cancelled, finished, interrupted):
+    """The reviewer can go silent or stop reading stdin. Keep the timeout independent of this check."""
+    while not finished.wait(.1):
+        try:
+            if not cancelled():
+                continue
+        except Exception:
+            pass  # the caller went away
+        interrupted.set()
+        _end(proc)
+        return
+
+
+def _read_only(record, plan, cfg, instructions, message, files=(), *, run=None, cancelled=None, standalone=False, track=False):
+    """One fresh, files-only session. Both ordinary reviews and separate judgments use this call."""
+    project = run.state["project"] if run is not None else cfg["project"]
     att = {"tokens": {"input": 0, "output": 0, "cached": 0}, "files": [], "tests": [], "messages": [], "errors": [], "blocked": [],
            "actions": [], "model": plan["model"]}
     events = (workers.ClaudeEvents if plan["tool"] == "claude" else workers.CodexEvents)(att, project, "-", cfg)
     events.before = {}  # a new session
-    late, acted = threading.Event(), False
+    finished, interrupted, late = threading.Event(), threading.Event(), threading.Event()
+    acted = completed = failed = False
     with tempfile.TemporaryDirectory(prefix="baton-review-") as desk, tempfile.TemporaryFile("w+", errors="replace") as stderr:
-        cmd = tools.chat_command(plan, project, prompts.REVIEWER, shown=files, files_only=True)
+        cmd = tools.chat_command(plan, project, instructions, shown=files, files_only=True)
         sent = tools.stdin_for(plan, message, files)
-        proc = subprocess.Popen(cmd, cwd=desk, env=tools.clean_env(), umask=tools.USER_UMASK, stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=stderr, text=True, errors="replace", start_new_session=True)
+        if cancelled and cancelled():
+            return _skip(record, "interrupted")
+        proc = tools.launch(plan["tool"], cmd, cwd=desk, env=tools.clean_env(), umask=tools.USER_UMASK, stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=stderr, text=True, errors="replace", start_new_session=True)
+        if standalone:
+            record["counted"] = False
         timer = threading.Timer(SECONDS, lambda: (late.set(), _end(proc)))
         try:
-            record.update(pid=proc.pid, pid_started=runs.started_at(proc.pid))
-            run.save()
             timer.start()
+            if cancelled:
+                threading.Thread(target=_watch_cancel, args=(proc, cancelled, finished, interrupted), daemon=True).start()
+            if run is not None and (not standalone or track):
+                record.update(pid=proc.pid, pid_started=runs.started_at(proc.pid))
+                run.save()
             try:
                 proc.stdin.write(sent)
                 proc.stdin.close()
@@ -325,44 +415,93 @@ def _call(run, record, plan, got, cfg):
                     att["errors"].append(line.strip())
                     continue
                 if isinstance(event, dict):
+                    if standalone and event.get("type") == "turn.completed":
+                        event = dict(event, usage=_usage(event.get("usage"), att))
                     events.feed(event)
-                    if att["actions"] or workers.more_than_reading(event, tools.FILE_TOOLS):
+                    completed |= event.get("type") == "turn.completed"
+                    failed |= event.get("type") == "turn.failed"
+                    item = event.get("item") or {}
+                    if (att["actions"] or workers.more_than_reading(event, tools.FILE_TOOLS)
+                            or (standalone and item.get("type") in ("command_execution", "file_change"))
+                            or (item.get("type") == "mcp_tool_call" and item.get("tool") not in tools.FILE_TOOLS)):
                         acted = True
                         break
             if acted:
                 _end(proc)
             code = proc.wait()
         finally:
+            finished.set()
             timer.cancel()
             _end(proc)
             proc.wait()
             proc.stdout.close()
-            _count(record, plan, att, events)
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            _count(record, plan, att, events, standalone)
+            if standalone and not completed:
+                record["counted"] = False  # a session snapshot may omit an interrupted request
         stderr.seek(0)
         errors = "\n".join(att["errors"] + [stderr.read()])
     if acted:
         return _skip(record, "error", "the reviewer had tools beyond reading this project, so baton stopped it")
+    if interrupted.is_set() or (cancelled and cancelled()):
+        return _skip(record, "interrupted")
     if late.is_set():
         return _skip(record, "time", f"it took more than {SECONDS // 60} minutes")
+    if standalone and code < 0:
+        return _skip(record, "interrupted")
     hit = limits.detect(plan["tool"], errors) if code or att["errors"] else None
     if hit:
-        runs.log_limit(dict(hit, tool=plan["tool"], model=plan["model"], run=run.id, time=runs.now()))
+        runs.log_limit(dict(hit, tool=plan["tool"], model=plan["model"], run=run.id if run else None, time=runs.now()))
         return _skip(record, "plan")
     if code or not att["messages"]:
         last = ([x.strip() for x in errors.splitlines() if x.strip()] or [f"it ended without an answer (exit code {code})"])[-1]
         return _skip(record, "error", f"the reviewer hit an error ({last[:250].rstrip('.')})")
-    _take(record, att["messages"][-1], project, got["deleted"])
+    if standalone and (failed or not completed):
+        return _skip(record, "interrupted")
+    return att["messages"][-1]
 
 
-def _count(record, plan, att, events):
+def _usage(usage, att):
+    """Only complete figures go to CodexEvents.use. Keep any known portion while looking for a
+    better session total. Codex's input includes cached tokens, Baton's input excludes them."""
+    if not isinstance(usage, dict):
+        return None
+    def amount(key):
+        n = usage.get(key)
+        return n if type(n) is int and n >= 0 else None
+
+    total, cached, output = map(amount, ("input_tokens", "cached_input_tokens", "output_tokens"))
+    if output is not None:
+        att["tokens"]["output"] = output
+    if cached is None or (total is not None and total < cached):
+        return None
+    if total is not None and output is not None:
+        return usage
+    att["tokens"]["cached"] = cached
+    if total is not None:
+        att["tokens"]["input"] = total - cached
+    return None
+
+
+def _count(record, plan, att, events, standalone=False):
     """What the call used, whether or not it answered."""
     if plan["tool"] == "codex" and events.session:
-        record["model_id"] = workers.codex_session_model(events.session)[0]
+        try:
+            record["model_id"], effort = workers.codex_session_model(events.session)
+        except (OSError, ValueError, AttributeError):
+            record["model_id"], effort = None, None
+        if standalone and effort:
+            record["effort"] = effort
         if not events.totals:  # it was cut off before it gave them, but its session file has them
-            events.use(chatsize.codex_total(events.session))
+            saved = chatsize.codex_total(events.session)
+            events.use(_usage(saved, att) if standalone else saved)
     else:
         record["model_id"] = att.get("model_id")
-    record.update(tokens=att["tokens"], extra=att.get("extra") or {}, counted=bool(events.totals or not (att["actions"] or att["messages"])))
+    record.update(tokens=att["tokens"], extra=att.get("extra") or {},
+                  counted=bool(events.totals or not (standalone or att["actions"] or att["messages"])))
 
 
 def _end(proc):

@@ -368,7 +368,7 @@ class LocalChat(ChatPage):
         self.simulate(stream(frame("Hello"), end()))
         chat = self.say("Hello")
         self.ended(chat)
-        self.page.chats.add(self.page.chats.all[chat], "report", job="large", status="done", text="a" * 40000)
+        self.page.chats.add(self.page.chats.all[chat], "report", job="large", status="done", text="é" * 40000)  # 32,000 estimated tokens
         trace = self.simulate()
         messages = self.ended(self.say("What happened?", chat=chat))
         self.assertIn("context too long", messages[-1]["text"])
@@ -397,11 +397,11 @@ class LocalChat(ChatPage):
         self.assertEqual([p["name"] for p in self.view(chat)["parts"]["parts"]], ["Change", "Check"])
         self.assertTrue(any("didn't" in m["text"] or "wasn't started" in m["text"] for m in messages if m["kind"] == "note"))
         self.assertEqual(self.spawn.call_count, 1)
-        self.assertEqual(self.spawn.call_args.args[0], ["run", "--", "change the recipe"])
+        self.assertEqual(self.spawn.call_args.args[0], ["run", '--touches=["recipe"]', "--", "change the recipe"])
         with self.assertRaises(chats.No):
             self.post("override", chat=chat, message=held["id"])
         self.post("start", chat=chat, message=held["id"])
-        self.assertEqual(self.spawn.call_args.args[0], ["run", "--", "check the recipe"])
+        self.assertEqual(self.spawn.call_args.args[0], ["run", '--touches=["recipe"]', "--", "check the recipe"])
         with self.assertRaises(chats.No):
             self.post("start", chat=chat, message=held["id"])
         self.assertEqual(self.spawn.call_count, 2)

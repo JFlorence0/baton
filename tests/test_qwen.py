@@ -44,6 +44,7 @@ class QwenJobs(Made, BatonTest):
         plans = self.page.state({})["plans"]
         self.assertEqual([p["tool"] for p in plans], ["claude", "codex", "qwen"])
         local = finished + chat_replies
+        self.assertEqual(plans[-1].pop("scorecard")["rows"], [])  # handled locally isn't the same as graded
         self.assertEqual(plans[-1], dict(tool="qwen", name="Qwen", jobs_finished=finished, jobs_rerouted=rerouted,
                                         chat_replies=chat_replies, chat_rerouted=chat_rerouted,
                                         local=local, total=local + rerouted + chat_rerouted))
@@ -193,8 +194,10 @@ class QwenJobs(Made, BatonTest):
         header = "document.querySelector('#usage .qwen').innerText"
         self.assertIn("No activity yet", page.js(header))
         self.assertNotIn("%", page.js(header))
-        width = "document.querySelector('#usage .qwen .meter.local .fill').style.width"
+        meter = "document.querySelector('#usage .qwen .meter.local')"
+        width = f"{meter}.firstElementChild.style.width"
         self.assertEqual(page.js(width), "0%")
+        self.assertEqual(page.js(f"{meter}.getAttribute('aria-label')"), "No activity yet")
         page.js("document.getElementById('usage').click()")
         detail = "document.querySelector('#usage-more.open').textContent"
         self.assertIn("No activity yet", page.js(detail))
@@ -205,7 +208,8 @@ class QwenJobs(Made, BatonTest):
         chat = self.saved_chat(self.project)
         self.reply(chat)
         page.js("window.state = " + json.dumps(self.page.state({})))
-        page.wait(f"({header}).includes('100% local')")
+        page.wait(f"({header}).includes('100%')")
+        self.assertIn("1 of 1", page.js(header))
         self.assertEqual(page.js(width), "100%")
         self.assertNotIn("chat reply", page.js(header))
         self.assertIn("1 chat reply", page.js(detail))
@@ -213,7 +217,10 @@ class QwenJobs(Made, BatonTest):
 
         self.mixed_activity()
         page.js("window.state = " + json.dumps(self.page.state({})))
-        page.wait(f"({header}).includes('83% local')")
+        page.wait(f"({header}).includes('83%')")
+        self.assertEqual(page.js("[...document.querySelectorAll('#usage .qwen .stats > span:not(.meter)')]"
+                                 ".map(el => el.textContent)"), ["10 of 12", "83%"])
+        self.assertEqual(page.js(f"{meter}.getAttribute('aria-label')"), "10 of 12 handled locally")
         self.assertIn("8 chat replies", page.js(detail))
         self.assertIn("2 jobs finished", page.js(detail))
         self.assertEqual(page.js(detail).count("1 rerouted"), 2)
@@ -223,6 +230,46 @@ class QwenJobs(Made, BatonTest):
         for box in ("#usage", "#usage-more"):
             self.assertAlmostEqual(page.js(f"parseFloat(document.querySelector('{box} .meter.local .fill').style.width)"),
                                    100 * 10 / 12, places=3)
+
+        page.js("document.getElementById('usage').click()")
+        for viewport in (1500, 390):
+            with self.subTest(viewport=viewport):
+                page.do("Emulation.setDeviceMetricsOverride", width=viewport, height=800, deviceScaleFactor=1, mobile=False)
+                bounds = page.js("""[...document.querySelectorAll(
+                    '#top, #tabs, #usage, #usage .qwen > b, #usage .qwen .stats > *'
+                )].map(el => el.getBoundingClientRect().toJSON())""")
+                top, tabs, usage, name, count, percent, bar = bounds
+                self.assertGreater(usage["left"], top["left"])
+                self.assertLess(usage["right"], top["right"])
+                for plan in page.js("[...document.querySelectorAll('#usage .plan')]"
+                                    ".map(el => el.getBoundingClientRect().toJSON())"):
+                    self.assertGreaterEqual(plan["left"], usage["left"])
+                    self.assertLessEqual(plan["right"], usage["right"])
+                indicators = page.js("""[...document.querySelectorAll('#usage .plan > b')].map(b => {
+                    const indicator = b.querySelector('.provider-indicator');
+                    const name = document.createRange();
+                    name.selectNode(b.firstChild);
+                    return [name.getBoundingClientRect().toJSON(), indicator.getBoundingClientRect().toJSON()];
+                })""")
+                self.assertEqual(len(indicators), 3)
+                for label, indicator in indicators:
+                    self.assertGreater(indicator["top"], label["bottom"])
+                    self.assertGreater(indicator["height"], 0)
+                    self.assertGreaterEqual(indicator["left"], label["left"])
+                    self.assertLessEqual(indicator["right"], label["right"])
+                    self.assertLessEqual(indicator["bottom"], usage["bottom"])
+                if viewport == 1500:
+                    self.assertGreater(usage["left"], tabs["right"])
+                    self.assertAlmostEqual(usage["top"] + usage["height"] / 2, tabs["top"] + tabs["height"] / 2, delta=1)
+                else:
+                    self.assertGreater(usage["top"], tabs["bottom"])
+                self.assertLess(name["right"], count["left"])
+                self.assertAlmostEqual((name["top"] + name["bottom"]) / 2, (count["top"] + bar["bottom"]) / 2, delta=1)
+                self.assertEqual(count["top"], percent["top"])
+                self.assertLess(count["right"], percent["left"])
+                self.assertGreater(bar["top"], count["bottom"])
+                self.assertGreater(bar["height"], 0)
+                self.assertEqual((bar["left"], bar["right"]), (count["left"], percent["right"]))
 
 
 class QwenChatReplies(ChatPage):

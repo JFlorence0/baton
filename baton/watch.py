@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import card, config, dashboard, engine, proof, reviewed, runs, testruns, usage
+from . import card, config, dashboard, engine, proof, reviewed, runs, testruns, tools, trial, usage
 from .overview import status_of
 from .workers import answer_text
 
@@ -75,7 +75,7 @@ class Watch:
             pass
         return self.config(str(config.BATON_DIR / "baton"))  # a folder without a .baton.json: the example's settings
 
-    def plans(self, project, visible=None, *, chat_replies=0, chat_rerouted=0):
+    def plans(self, project, visible=None, *, chat_replies=0, chat_rerouted=0, report=None):
         """Cache subscription reports and show current Qwen usage from the page's visible history."""
         cfg = self.config_or_example(project)
         with self.lock:
@@ -86,11 +86,17 @@ class Watch:
                 self.plans_read[project] = (time.time(), cards)
         if visible is None:
             visible = (r for r in self.runs() if not runs.gone(r.state))
-        jobs = qwen_jobs(project, visible)
+        mine = countable(project, visible)
+        jobs = qwen_jobs(project, mine)
         local = chat_replies + jobs["jobs_finished"]
         total = local + chat_rerouted + jobs["jobs_rerouted"]
         activity = dict(jobs, tool="qwen", name="Qwen", local=local, total=total,
                         chat_replies=chat_replies, chat_rerouted=chat_rerouted)
+        report = report or trial.Report(cfg)
+        report.jobs(mine)
+        if trials := report.results():
+            activity["trials"] = trials
+        activity["scorecard"] = trial.scorecard([report])
         return cards + [activity], dashboard.thresholds(cfg)
 
     def card(self, run):
@@ -150,6 +156,12 @@ class Watch:
                     handoffs=sum(usage.changes(atts)), events=events, next=onward, can=can,
                     question=card.question(s) if status == "needs_decision" else "", card=self.card(run), full=card.full(run),
                     report=report(run) if ended else "", proof=proof.show(run, cfg) if ended else "")
+
+
+def countable(project, visible):
+    """A project's jobs for the Qwen figures, each once."""
+    return list({r.id: r for r in visible if r.state["project"] == project and not r.state.get("plan_only")
+                 and not r.state.get("cleared")}.values())
 
 
 def qwen_jobs(project, visible):
@@ -253,7 +265,9 @@ def next_plan(cfg, s):
     try:
         route = cfg["routes"][s["route"]]
         target = config.plan(route[engine.switch_to(cfg, route, s["current"], s["out"], s)], cfg)
-        return target and not engine.blind(target, s) and f"{target['model']} {target['effort']}" or None
+        if target and tools.disabled(target["tool"]):
+            return None
+        return target and not engine.restricted(target, s) and f"{target['model']} {target['effort']}" or None
     except (KeyError, config.ConfigError):
         return None  # the route is gone from the config, or has a mistake
 

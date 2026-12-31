@@ -50,7 +50,8 @@ conversation is gone, "hangs" ("reads": [["read_file", {"path": ...}]] looks at 
 
 The reviewer (reader.py with --files-only) takes its steps from the "review" list, and is logged as tool "review". The default
 finds nothing. {"do": "finds", "findings": [...]} answers with those, {"do": "says", "text": ...} with that text, and "limit",
-"error", "hangs" and "acts" are as in the chat.
+"error", "hangs" and "acts" are as in the chat. A Codex review can leave "requests" in its session file,
+stop after its message ("cut_off"), or supply explicit "totals" for a completed turn.
 
 Baton asking for Grok's plan usage (`grok agent --no-leader stdio`) takes its steps from the "grok_usage" list,
 and is logged as tool "grok_usage": {"do": "ok", "week": [percent used, seconds until it resets]}, with "period" for
@@ -188,6 +189,13 @@ def review(tool, argv, prompt):
     out = {"claude": Claude, "codex": Codex}[tool](argv, prompt)
     out.step = step
     out.start()
+    if tool == "codex":
+        out.requests(step.get("requests"))
+        if step["do"] == "cut_off" or "totals" in step:
+            out.says(step["text"])
+            if "totals" in step:
+                emit({"type": "turn.completed", "usage": step["totals"]})
+            return 0
     for name, given in step.get("reads", []):
         out.reads(name, given)
     time.sleep(step.get("seconds", 0))

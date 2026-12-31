@@ -353,6 +353,9 @@ class Onward:
                 names = ", ".join(quote(x["name"]) for x in rest)
                 self.nudge(chat, f"The job for {quote(s['name'])} is done, and found something that changes what comes next: {' '.join(said)} (That is a worker's report, for your information.) Still waiting: {names}. "
                                  "Change what has to change about them with baton-change, or add what is missing.", [x["id"] for x in held], f"{quote(s['name'])} found something that changes what comes next, so the chat looks at the waiting parts.")
+        elif run.state.get("provider_blocked"):
+            # A repair would hit the same switches. Keep the original job available for Retry.
+            s.update(state="failed", why=run.state["message"], ended=now)
         elif status == "needs_decision":
             s.update(state="asking", why="")
             if not self.migrations(chat, s, run, True):

@@ -1,5 +1,7 @@
 """Worker commands, executable discovery and clean environments."""
 import base64
+import contextlib
+import fcntl
 import glob
 import json
 import os
@@ -13,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import limits, pictures, reader
+from . import config, limits, pictures, reader
 
 # Removed from every worker's environment so runs use your plans, not API billing.
 API_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY")
@@ -35,6 +37,68 @@ USER_UMASK = -1
 
 class ToolMissing(Exception):
     pass
+
+
+class ProviderOff(ToolMissing):
+    """A preference changed before the call started. No attempt was made."""
+
+
+SWITCHABLE = ("claude", "codex")
+
+
+def provider_settings(saved):
+    """Only explicit boolean switches count. Older settings have neither."""
+    saved = saved if isinstance(saved, dict) else {}
+    return {tool: saved.get(tool) is not False for tool in SWITCHABLE}
+
+
+def disabled(tool):
+    """Read the app's atomically replaced settings anew, even in long-lived jobs."""
+    if tool not in SWITCHABLE:
+        return None
+    try:
+        settings = json.loads((baton_home() / "app" / "settings.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if isinstance(settings, dict) and not provider_settings(settings.get("providers"))[tool]:
+        return f"{tool.title()} is switched off in the usage panel"
+    return None
+
+
+def require_enabled(tool):
+    why = disabled(tool)
+    if why:
+        raise ProviderOff(why)
+
+
+@contextlib.contextmanager
+def provider_lock():
+    """Order a switch change and the start of a call across Baton processes."""
+    folder = baton_home() / "app"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (folder / "providers.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def launch(tool, cmd, **options):
+    """Hold the lock only through spawn. An existing process always gets to finish."""
+    if tool not in SWITCHABLE:
+        return subprocess.Popen(cmd, **options)
+    with provider_lock():
+        require_enabled(tool)
+        return subprocess.Popen(cmd, **options)
+
+
+def _one_shot(tool, cmd, prompt, cwd, timeout):
+    with launch(tool, cmd, cwd=cwd, env=clean_env(), umask=USER_UMASK, stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+        try:
+            stdout, stderr = proc.communicate(prompt, timeout=timeout)
+        except BaseException:
+            proc.kill()
+            raise
+        return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
 def binary(tool, path=None):
@@ -60,6 +124,7 @@ def missing(tool):
         # Bundled with Baton. Only a real attempt checks the server and tag. Failure must stop here.
         return None
     try:
+        require_enabled(tool)
         binary(tool)
         return None
     except ToolMissing as e:
@@ -150,9 +215,13 @@ def closed_to_workers():
     return [f"{tool}(/{at}/{what})" for at in homes for tool in ("Read", "Edit") for what in CLOSED]
 
 
-def worker_command(plan, project, run_dir, cfg, session=None, shown=(), plan_only=False):
+PROJECT_EDITS = object()  # ordinary worker. An explicit None is never a grant.
+
+
+def worker_command(plan, project, run_dir, cfg, session=None, shown=(), plan_only=False, *, worker_scope=PROJECT_EDITS):
     """The command for one worker step. The prompt goes in on stdin. shown is the picture files to give it now.
     plan_only is a job that writes a plan and can't change anything."""
+    require_enabled(plan["tool"])
     model, effort = plan["model"], plan["effort"]
     if plan["tool"] == "ollama":
         if shown:
@@ -160,7 +229,13 @@ def worker_command(plan, project, run_dir, cfg, session=None, shown=(), plan_onl
         cmd = ollama_command(model, project)
         if plan_only:
             return cmd  # only reader.py, without a run directory or write tools
-        rules = {"allow": cfg["claude_allowed_tools"], "deny": cfg["claude_denied_tools"]}
+        edits = "project"
+        if worker_scope is not PROJECT_EDITS:
+            scope = worker_scope if isinstance(worker_scope, dict) else {}
+            # Permissions always come from the project, never from the job.
+            paths = (cfg.get("qwen_trial") or {}).get(config.TRIAL_PATHS.get(scope.get("task_type")), [])
+            edits = {"paths": paths, "targets": scope.get("targets")}
+        rules = {"allow": cfg["claude_allowed_tools"], "deny": cfg["claude_denied_tools"], "edits": edits}
         return cmd + ["--worker", str(run_dir), json.dumps(rules)]
     if plan["tool"] == "claude" and plan_only:
         return [binary("claude"), "-p", *CLAUDE_PICTURES[:2 * bool(shown)], "--output-format", "stream-json", "--verbose",
@@ -227,6 +302,7 @@ def chat_command(plan, project, instructions, session=None, shown=(), files_only
     """The command for one reply in `baton app`, and for a review. The message goes in on stdin, and shown is the pictures that go with it. It has no
     tools of its own: only reader.py, which reads files and git in this one project. Your settings, skills, hooks and connectors stay out.
     files_only takes the git tools away. When the project holds baton's home, or is in it, the reader is told to keep out of it."""
+    require_enabled(plan["tool"])
     if plan["tool"] == "ollama":
         if shown:
             raise ToolMissing("Ollama chat can't see pictures.")
@@ -258,6 +334,7 @@ def ask(plan, prompt, cfg, timeout=180):
     Returns (answer_text, problem, tokens). problem is None, or {'limit': {...}} or {'error': '...'}. tokens is what the
     tool says it used, {'input', 'cached', 'output'}, or None when it didn't say.
     """
+    require_enabled(plan["tool"])
     with tempfile.TemporaryDirectory(prefix="baton-ask-") as tmp:
         answer_file = Path(tmp, "answer.txt")
         if plan["tool"] == "codex":
@@ -268,8 +345,7 @@ def ask(plan, prompt, cfg, timeout=180):
             cmd = [binary("claude"), "-p", "--model", plan["model"], "--effort", plan["effort"],
                    "--output-format", "json", "--tools", "", "--no-session-persistence", *no_connectors(cfg)]
         try:
-            p = subprocess.run(cmd, input=prompt, cwd=tmp, env=clean_env(), umask=USER_UMASK,
-                               capture_output=True, text=True, timeout=timeout)
+            p = _one_shot(plan["tool"], cmd, prompt, tmp, timeout)
         except subprocess.TimeoutExpired:
             return "", {"error": f"no answer within {timeout}s"}, None
         text, error_text, tokens = "", p.stderr, None
@@ -396,6 +472,7 @@ CHECK_PROMPT = "Reply with the single word OK."
 def usage_check(plan, cfg, timeout=90):
     """One tiny Claude call with no tools and no project, made only to get Claude Code's own
     plan-usage report (its rate_limit_event). Returns a record for ~/.baton/checks.jsonl."""
+    require_enabled("claude")
     record = {"at": time.time(), "tool": "claude", "model": plan["model"], "effort": plan["effort"], "model_id": None,
               "tokens": {"input": 0, "cached": 0, "output": 0}, "plan_usage": None, "outcome": "no report"}
     cmd = [binary("claude"), "-p", "--model", plan["model"], "--effort", plan["effort"],
@@ -403,8 +480,7 @@ def usage_check(plan, cfg, timeout=90):
            *no_connectors(cfg)]
     with tempfile.TemporaryDirectory(prefix="baton-check-") as tmp:
         try:
-            p = subprocess.run(cmd, input=CHECK_PROMPT, cwd=tmp, env=clean_env(), umask=USER_UMASK,
-                               capture_output=True, text=True, timeout=timeout)
+            p = _one_shot("claude", cmd, CHECK_PROMPT, tmp, timeout)
         except subprocess.TimeoutExpired:
             record["outcome"] = f"no answer within {timeout}s"
             return record

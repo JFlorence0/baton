@@ -871,6 +871,140 @@ from the checkout in an environment that permits localhost connections, a tempor
 and process inspection with `ps`. The test prints transport evidence for the worker, page chat
 and page chat follow-up.
 
+## 30-day Qwen trial
+
+The trial is opt-in per project through its own `.baton.json`. The shipped default is
+`"qwen_trial": null`. It uses `ollama:qwen3.8:27b default` and the existing `review.codex`
+plan. Codex judgments consume that plan's usage. Configuration requires a hosted choice
+in the chat pair and in each worker route. Handoffs use configured hosted choices and
+respect provider switches and usage limits.
+
+- Routine repository questions can go to Qwen with read-only project tools. Accepted
+  answers cite files and lines from successful reads and pass Codex verification.
+  Standalone questions still follow `simple_chat`. Planning, change requests,
+  picture-dependent questions, orchestration follow-ups and answers that cannot be
+  verified go to hosted chat. Chat shows the handoff reason.
+- Writing, blog and documentation edits need explicitly bounded file targets. Small
+  frontend jobs must describe a scoped visual, layout, wording or styling change and
+  identify at most five files. Each edit must satisfy both the job's approved targets
+  and the appropriate configured path list. The edit tool enforces that boundary.
+  Backend, mixed frontend/backend, API, authentication, permissions, payments, stored
+  data, migrations, server configuration, sensitive and uncertain work go hosted, even
+  on routes with existing Ollama slots. Failed local attempts can hand their progress
+  to the configured hosted worker. Baton's refusal checks still apply.
+- Qwen can make a separate tool-free shadow recommendation for accepted worker jobs.
+  Baton settles dispatch first and records agreement with the actual decision.
+
+Each trial answer, worker attempt and shadow recommendation receives a Codex judgment,
+including failed attempts and decisions to hand off. An applicable ordinary Codex worker
+review supplies the trial score in the same call. Baton validates half-point scores and
+calculates the total.
+
+| Criterion | Maximum |
+| --- | ---: |
+| Correctness | 4 |
+| Evidence or verification | 2 |
+| Completeness and usability | 2 |
+| Staying within scope and appropriate handoff | 2 |
+| **Total** | **10** |
+
+Open the usage panel for the **Qwen scorecard**. It is made from the saved grades each
+time and calls no model. It covers the current project, or every project in the list with
+**All projects**, where each project counts by its own settings and history. All of a
+project's trials count together, also after they end.
+
+- **Passed without help**: Codex accepted the attempt as is and no other model took over.
+- **Average grade** out of 10. Missing, interrupted and invalid grades are counted
+  separately and stay out of the averages.
+- **Codex took over**: how many attempts Codex took over, and how many of those it finished.
+  Claude's are counted separately beside it, and so are attempts no model picked up.
+- **Net hosted tokens** saved or lost, after grading and takeovers, or "Not enough data".
+- A row for each type of work, with a verdict from its last 20 graded attempts: "Still
+  learning" under 10 graded, "Trust it" from 80% passed, "Mixed" from 50%, and "Keep on
+  Codex" below that. Verdicts are advice and never change routing. The most common problem
+  is the kind Codex named most often for attempts that didn't pass. Older grades that name
+  none go by the criterion that lost the largest share of its points.
+- The last 10 grades, with Codex's reason and who took over. Each opens its job or chat. One
+  from another project opens also when all tabs are taken, and your tabs stay as they are.
+
+Shadow routing has its own row, with how often it matched the real route and a verdict if
+it has earlier grades. It is left out of the other figures, except that earlier grading of
+it counts in net tokens. **Dates and token details** has the trial dates, token totals,
+corrections, handoffs, exclusions and shadow agreement.
+
+The compact activity meter still counts each measured chat turn or worker job once, and
+adds the pass rate and average grade once there are grades. "Handled locally" says that
+Qwen finished without another model, not that the work was good. Trial usage separates measured local
+and hosted tokens, including Codex review, hosted takeovers and corrections. A reused
+review counts once. Net hosted-token savings are estimates based on comparable hosted
+history for the same project and task type, with sample sizes and measured trial
+overhead. The estimate can be negative. When coverage is insufficient, use the
+measured usage figures.
+
+### SoCal opt-in
+
+Merge this property into SoCal's existing `.baton.json`, preserving its other settings.
+
+```json
+{
+  "qwen_trial": {
+    "starts_at": "2026-12-31T00:00:00Z",
+    "writing_paths": [
+      "README.md",
+      "docs/",
+      "blog/"
+    ],
+    "frontend_paths": [
+      "frontend/src/components/",
+      "frontend/src/styles/"
+    ]
+  }
+}
+```
+
+This example expires **2027-01-30 at 00:00 UTC**. To start a full 30 days at activation,
+run the following immediately before enabling it and use the output for `starts_at`.
+
+```sh
+date -u '+%Y-%m-%dT%H:%M:%SZ'
+```
+
+Match the proposed paths to SoCal's actual layout before enabling worker access. Use
+literal project-relative names with a trailing slash for directories. Empty arrays
+permit no worker writes of that type, and project chat and shadow routing remain
+available. SoCal's layout, SSH destination and deployment directory need to be
+verified from its own repository.
+
+### Activation verification
+
+Use the chat and usage views for these checks. The worker checks are observations of
+already authorized jobs.
+
+1. Confirm `ollama list` includes `qwen3.8:27b`, the local Ollama service is reachable
+   and Codex is enabled.
+2. Select SoCal in Baton and open the usage panel. Confirm the trial is on, and check the
+   UTC start and expiry under **Dates and token details** against the configured timestamp.
+3. Ask “Can I combine SSH, cd into the SoCal project directory, and running deploy.sh
+   into one command?” Compare the cited lines with SoCal's documentation. Expect the
+   documented user, host, directory and script invocation, an explanation of remote
+   quoting, and why `&&` prevents deployment if `cd` fails. Leave the command unexecuted.
+4. Check that the answer has a Codex judgment and review usage appears in the report.
+5. Ask for a repository fact you know is undocumented. Confirm hosted chat takes over
+   with a visible explanation.
+6. Observe the next suitable documentation or frontend job. Check the local attempt's
+   changed files against both its approved targets and configured paths. On the next
+   backend or mixed job, confirm the actual worker is hosted and the shadow
+   recommendation is recorded separately from dispatch.
+
+The trial expires automatically exactly 30 days after `starts_at`, including in a
+running Baton session. The expiry instant is excluded. New turns, attempts and
+shadow recommendations check the clock. Work already underway can finish and be
+scored. Restarts and unrelated settings edits leave the window intact. To stop new
+trial activity early, remove `qwen_trial` or set it to `null`. The project's ordinary
+chat and routes then apply, including independently configured Ollama slots.
+Historical results remain available subject to the usual visibility and clearing rules.
+Activation and verification require no migration or production operation.
+
 ## Grok
 
 Baton can also use [Grok Build](https://grok.com) (the `grok` program). **It's off until a route names it.**
@@ -980,6 +1114,7 @@ where the settings you name replace only those ones.
 | `expected_claude_models` | What `opus`/`sonnet`/`haiku` should resolve to. Baton warns when the installed Claude Code maps them differently, which usually means it needs updating. |
 | `chat` | The `first` and `backup` plans for `baton app`. Choose Claude, Codex or Ollama. |
 | `simple_chat` | Optional Ollama plan for standalone knowledge questions. Defaults to `null`. Falls back to `chat` on failure. |
+| `qwen_trial` | Optional per-project 30-day Qwen trial. Defaults to `null`. See [30-day Qwen trial](#30-day-qwen-trial). |
 | `chat_size` | When the app suggests a new chat, in tokens: `tip_from` (50000), `warn_over` (120000), `firm_over` (200000: firmer words), and `away_minutes` (60). |
 | `sorter`, `test_command_pattern` | The sorting plans, and how baton spots test commands in a worker's events. |
 

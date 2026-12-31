@@ -34,6 +34,15 @@ class SmokeEvidence(unittest.TestCase):
             self.assertEqual(cfg["chat"], {"first": LOCAL, "backup": LOCAL})
             self.assertFalse(cfg["review"]["on"])
 
+    def test_reports_context_size_and_gpu_share(self):
+        running = {"models": [{"name": MODEL, "model": MODEL, "size": 200, "size_vram": 150, "context_length": 32768}]}
+        for reply, said in ((running, "context size 32768, GPU share 75%"), ({"models": []}, "not loaded")):
+            with mock.patch.object(live_ollama.http.client, "HTTPConnection") as http:
+                response = http.return_value.getresponse.return_value
+                response.status, response.read.return_value = 200, json.dumps(reply).encode()
+                self.assertIn(said, live_ollama.loaded())
+            http.return_value.request.assert_called_once_with("GET", "/api/ps")
+
     def trace(self, *, read_file=True):
         token = "probe-unique-value"
         with tempfile.TemporaryDirectory() as tmp:

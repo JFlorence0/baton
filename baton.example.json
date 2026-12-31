@@ -29,6 +29,8 @@
   "chat": {"first": "sonnet medium", "backup": "gpt-6.2-sol medium"},
   "_simple_chat_how": "Optional Ollama plan for standalone knowledge questions, like 'ollama:qwen3.8:27b default'. If it fails, the chat pair answers. Leave null to use the pair for every message.",
   "simple_chat": null,
+  "_qwen_trial_how": "Opt in from a project's own .baton.json with starts_at (UTC), writing_paths and frontend_paths, and if you like bulk_paths (renames and text swaps) and code_paths (small code changes). Leave null to opt out. See 30-day Qwen trial in the README.",
+  "qwen_trial": null,
   "_chat_size_how": "When `baton app` suggests a new chat, in tokens the model re-reads with each message. From tip_from: when the work is finished, or the last message was more than away_minutes ago. Over warn_over: always, as a warning. Over firm_over: in firmer words.",
   "chat_size": {"tip_from": 50000, "warn_over": 120000, "firm_over": 200000, "away_minutes": 60},
   "sensitive_words": ["sync", "auth", "login", "log in", "sign in", "password", "token", "oauth", "payment", "billing", "subscription", "checkout", "stripe", "refund", "invoice"],

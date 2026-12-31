@@ -3,6 +3,7 @@ import difflib
 import json
 import os
 import re
+from datetime import datetime, timedelta
 from pathlib import Path
 
 BATON_DIR = Path(__file__).resolve().parent.parent
@@ -20,6 +21,9 @@ BALANCE_NUMBERS = ("max_gap", "five_hour_high", "weekly_ahead_of_pace", "weekly_
 SAVINGS = ("claude_core_tools", "read_parts", "unsure_hard_lower", "plan_big_chat_work")  # each true or false
 CHAT_SIZES = ("tip_from", "warn_over", "firm_over")  # tokens, each no more than the next
 REVIEW = ("on", "codex", "claude", "on_for", "off_for")
+# Which qwen_trial setting holds the files each type of trial work may change. One left out approves none.
+TRIAL_PATHS = {"bulk": "bulk_paths", "blog": "writing_paths", "docs": "writing_paths", "writing": "writing_paths",
+               "frontend_small": "frontend_paths", "small_code": "code_paths"}
 
 
 class ConfigError(Exception):
@@ -38,6 +42,7 @@ def find_project(start=None):
 
 def load(project):
     cfg = _read(EXAMPLE)
+    cfg["qwen_trial"] = None  # only the project's own file may opt in
     own_file = Path(project) / PROJECT_FILE
     cfg["source"] = str(EXAMPLE)
     if own_file.exists():
@@ -197,6 +202,7 @@ def validate(cfg):
     validate_chat_size(cfg.get("chat_size"))
     validate_savings(cfg.get("savings"))
     validate_review(cfg.get("review"), cfg)
+    validate_trial(cfg)
     orange, red = cfg.get("dashboard_orange_from"), cfg.get("dashboard_red_from")
     for key, n in (("dashboard_orange_from", orange), ("dashboard_red_from", red)):
         if isinstance(n, bool) or not isinstance(n, (int, float)) or not 0 <= n <= 100:
@@ -208,6 +214,52 @@ def validate(cfg):
     for key in ("translation_script", "codex_cant_run"):
         if cfg.get(key) is not None and not isinstance(cfg[key], str):
             raise ConfigError(f"'{key}' should be text or null")
+
+
+def trial_window(settings):
+    """The two UTC instants. Never infer a start from when a project was opened."""
+    start = settings.get("starts_at")
+    if isinstance(start, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)", start):
+        try:
+            at = datetime.fromisoformat(start.replace("Z", "+00:00"))
+            return at, at + timedelta(days=30)
+        except (ValueError, OverflowError):
+            pass
+    raise ConfigError("qwen_trial 'starts_at' needs a UTC timestamp like '2026-12-31T00:00:00Z'")
+
+
+def trial_path(path):
+    """Literal relative names only. The edit tool must still check the filesystem at use time."""
+    if not isinstance(path, str) or not path.isprintable() or any(c in path for c in r"\:*?[]{}"):
+        return False
+    return all(part and part == part.strip() and not part.startswith((".", "~"))
+               for part in path.removesuffix("/").split("/"))
+
+
+def validate_trial(cfg):
+    settings = cfg.get("qwen_trial")
+    if settings is None:
+        return
+    needed = {"starts_at", "writing_paths", "frontend_paths"}
+    if not isinstance(settings, dict) or not needed <= set(settings) <= needed | set(TRIAL_PATHS.values()):
+        raise ConfigError("'qwen_trial' should be null or an object with starts_at, writing_paths and frontend_paths, "
+                          "and if you like bulk_paths and code_paths")
+    trial_window(settings)
+    for key in dict.fromkeys(TRIAL_PATHS.values()):
+        paths = settings.get(key, [])
+        if not isinstance(paths, list) or not all(trial_path(p) for p in paths):
+            raise ConfigError(f"qwen_trial '{key}' needs a list of literal files or folders inside the project")
+    # Any route can receive work that must stay hosted. Escalation isn't a starting choice.
+    if not hosted_slots(cfg, cfg["chat"], ("first", "backup")):
+        raise ConfigError("qwen_trial needs a hosted chat choice")
+    for name, route in cfg["routes"].items():
+        if not hosted_slots(cfg, route):
+            raise ConfigError(f"qwen_trial needs a hosted worker choice for route '{name}'")
+
+
+def hosted_slots(cfg, choices, slots=("first", "backup", "third")):
+    """Configured order only. Provider switches and limits are checked at dispatch."""
+    return [key for key in slots if (p := plan(choices.get(key), cfg)) and p["tool"] != "ollama"]
 
 
 def validate_balance(b, cfg):

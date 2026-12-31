@@ -26,20 +26,22 @@ def undercounted(run):
         return "a try was cut off before its tool gave its totals"
     if any(r["low"] for r in reviewed.figures(s)):
         return "a review was cut off before its tool gave its totals"
+    if any(c["low"] for c in reviewed.trial_calls(s) if c["kind"] == "sorter"):
+        return "the shadow recommendation has incomplete token counts"
     return ""
 
 
 def collect(chosen, project, everywhere, since=0):
     """{kind: {"n": how many, "unknown": how many gave no numbers, "input", "cached", "output"}}, with "workers" and every kind in APART."""
+    chosen = {(run.state["project"], run.id): run for run in chosen}.values()
     rows = {kind: dict({k: 0 for k in NUMBERS}, n=0, unknown=0) for kind in ("workers", *(kind for kind, _ in APART))}
 
-    def add(kind, tokens, n=1):
-        rows[kind]["n"] += n
-        if not isinstance(tokens, dict) or any(tokens.get(k) is None for k in NUMBERS):
-            rows[kind]["unknown"] += 1
-            return
+    def add(kind, tokens, low=False):
+        rows[kind]["n"] += 1
+        tokens = tokens if isinstance(tokens, dict) else {}
+        rows[kind]["unknown"] += bool(low or any(tokens.get(k) is None for k in NUMBERS))
         for k in NUMBERS:
-            rows[kind][k] += tokens[k]
+            rows[kind][k] += tokens.get(k) or 0
 
     for run in chosen:
         for a in run.state["attempts"]:
@@ -49,28 +51,35 @@ def collect(chosen, project, everywhere, since=0):
                     add(kind, tokens)
         for r in reviewed.figures(run.state):
             if r["called"]:
-                add("reviews", r["tokens"])
+                add("reviews", r["tokens"], r["how"] == "judgment" and r["low"])
             for kind, tokens in r["extra"].items():
                 if any(tokens.values()):
                     add(kind, tokens)
-    for entry in entries("sorter", project, everywhere, since) + entries("checks", project, everywhere, since):
-        add(entry["kind"], entry["tokens"])
-    for reply in entries("chat", project, everywhere, since):
-        add("chat", reply["tokens"])
-        for kind, tokens in reply["extra"].items():
+    calls = entries("sorter", project, everywhere, since, chosen=chosen) + entries("checks", project, everywhere, since)
+    for entry in calls + entries("chat", project, everywhere, since):
+        add(entry["kind"], entry["tokens"], entry.get("low"))
+        for kind, tokens in entry["extra"].items():
             if any(tokens.values()):
                 add(kind, tokens)
     return rows
 
 
-def entries(kind, project, everywhere, since=0):
-    """The sorter's calls, the usage checks or the chat's replies: [{"kind", "at", "project", "tokens", "extra"}]."""
+def entries(kind, project, everywhere, since=0, *, chosen=None):
+    """Read a source for stats and dashboard. Chats also contain separate review calls."""
     if kind == "chat":
-        found = [(r, c["project"]) for c in chats() for r in c.get("replies", [])]
-        found = [{"kind": kind, "at": r["at"], "project": p, "tokens": {k: r.get(k) for k in NUMBERS}, "extra": r.get("extra") or {}} for r, p in found]
+        found = []
+        for chat in chats():
+            p = chat["project"]
+            found.extend(dict(kind=kind, at=r["at"], project=p, tokens={k: r.get(k) for k in NUMBERS},
+                              extra=r.get("extra") or {}, low=r.get("counted") is False) for r in chat.get("replies", []))
+            found.extend(dict(call, project=p, extra={}) for call in reviewed.trial_calls(chat))
     else:
         found = [{"kind": kind, "at": r["at"], "project": r.get("project"), "tokens": r.get("tokens"), "extra": {}}
                  for r in (runs.sorter_calls() if kind == "sorter" else runs.checks())]
+        if kind == "sorter":
+            for run in runs.all_runs() if chosen is None else chosen:
+                found.extend(dict(call, project=run.state["project"], extra={}) for call in reviewed.trial_calls(run.state)
+                             if call["kind"] == "sorter")
     return [e for e in found if e["at"] >= since and (everywhere or e["project"] == str(project))]
 
 
@@ -109,6 +118,8 @@ def review_lines(chosen, short):
     them used. [] when there were none."""
     rows, cut, files = {}, 0, 0
     for r in (r for run in chosen for r in reviewed.figures(run.state)):
+        if r["how"] == "judgment":
+            continue  # charged as a review, never counted as a finding-free job review
         row = rows.setdefault(r["model"], dict.fromkeys(("reviews", "nothing", *CAME_OF_IT, "skipped", "partly", *NUMBERS), 0))
         row["reviews"] += r["how"] == "reviewed"
         row["nothing"] += r["how"] == "reviewed" and not r["found"]
@@ -142,6 +153,7 @@ def of_run(run, short):
     """For `baton show`."""
     rows = {kind: {k: 0 for k in NUMBERS} for kind in ("workers", "compaction", "helpers", "reviews", "sorter")}
     spent = [("workers", a) for a in run.state["attempts"]] + [("reviews", r) for r in reviewed.figures(run.state)]
+    spent += [("sorter", c) for c in reviewed.trial_calls(run.state) if c["kind"] == "sorter"]
     for who, a in spent:
         for kind, tokens in ((who, a["tokens"]), *(a.get("extra") or {}).items()):
             for k in NUMBERS:

@@ -12,8 +12,9 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 if __package__:
-    from . import reader
+    from . import config, reader
 else:
+    import config
     import reader
 
 MAX_FILE = 512 * 1024
@@ -48,7 +49,7 @@ def directory(root, parts=()):
         os.close(fd)
 
 
-def write(folder, name, data, mode=None, before=None):
+def write(folder, name, data, mode=None, before=None, check_parent=None):
     """Publish only complete writes. A creation may never replace an existing file."""
     tmp = ".baton-" + secrets.token_hex(12)
     with os.fdopen(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666, dir_fd=folder), "wb") as f:
@@ -57,6 +58,8 @@ def write(folder, name, data, mode=None, before=None):
                 os.fchmod(f.fileno(), mode)
             f.write(data)
             f.flush()
+            if check_parent:
+                check_parent()
             if mode is None:
                 os.link(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
                 return
@@ -70,7 +73,13 @@ def write(folder, name, data, mode=None, before=None):
                 os.unlink(tmp, dir_fd=folder)
 
 
-def edit(root, path, old, new):
+def permitted(path, paths):
+    """Only a trailing slash gives a project permission descendants."""
+    return (config.trial_path(path) and not path.endswith("/") and isinstance(paths, list)
+            and any(config.trial_path(p) and (path.startswith(p) if p.endswith("/") else path == p) for p in paths))
+
+
+def edit(root, path, old, new, *, scoped=False):
     relative = Path(path)
     if (not relative.parts or relative.is_absolute() or ".." in relative.parts or any(p.startswith(".") for p in relative.parts)
             or not path.isprintable() or len(path) > 500 or "\0" in new or old == new):
@@ -79,6 +88,13 @@ def edit(root, path, old, new):
     if file != root.root / relative or file.is_symlink():
         raise reader.No("Cannot edit through links.")
     with directory(root.root, relative.parts[:-1]) as folder:
+        def check_parent():
+            # The descriptor prevents redirection. Also decline to publish a
+            # scoped edit in a folder that has since moved out of scope.
+            with directory(root.root, relative.parts[:-1]) as current:
+                if not os.path.samestat(os.fstat(current), os.fstat(folder)):
+                    raise reader.No("Parent folder changed while editing.")
+
         info, data = None, new.encode()
         if old:
             info = os.stat(file.name, dir_fd=folder, follow_symlinks=False)
@@ -97,7 +113,7 @@ def edit(root, path, old, new):
             data = text.replace(old, new, 1).encode()
         if len(data) > MAX_FILE:
             raise reader.No("Result exceeds the 512 KiB file limit.")
-        write(folder, file.name, data, info.st_mode & 0o777 if info else None, info)
+        write(folder, file.name, data, info.st_mode & 0o777 if info else None, info, check_parent if scoped else None)
 
 
 def matches(rules, command, deny=False):
@@ -193,10 +209,19 @@ def run_command(root, rules, command):
 
 
 def tools(root, folder, rules, schemas, read, send):
+    edits = rules.get("edits")
+
     def dispatch(name, args):
         try:
             if name == "edit_file":
-                edit(root, **args)
+                path = args["path"]
+                if edits != "project":
+                    if (not isinstance(edits, dict) or not isinstance(edits.get("targets"), list)
+                            or path not in edits["targets"] or not permitted(path, edits.get("paths"))):
+                        if send:
+                            send({"type": "ollama.scope_refused"})
+                        raise reader.No("Outside the approved files for this job.")
+                edit(root, path, args["old"], args["new"], scoped=edits != "project")
                 return "Edited.", False
             if name == "save_progress":
                 if args["file"] not in ("note.md", "tasks.md") or len(args["content"].encode()) > 8000:

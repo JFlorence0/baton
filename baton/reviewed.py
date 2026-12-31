@@ -3,6 +3,8 @@
 review.py does the review. This only reads, and imports nothing but runs, so the stats can use it too. After a run is cleared
 away a review keeps numbers and no text: "numbers" stands where its findings and unseen files were.
 """
+from datetime import datetime
+
 from . import runs
 
 NAME = {"claude": "Claude", "codex": "Codex", "grok": "Grok"}
@@ -100,9 +102,50 @@ def lists(state):
             "fixes": f"{NOT_AGAIN}: {', '.join(dict.fromkeys(changed))}" if changed else ""}
 
 
+def trial_calls(state):
+    """Extra usage only. A combined judgment is already paid for in reviews.
+    Keep this projection safe to save after clearing, without even event IDs."""
+    if state.get("cleared"):
+        return state.get("trial_calls", [])
+    calls, seen = [], set()
+    combined = {r["trial_event_id"] for r in all_of(state) if r.get("trial_event_id")}
+
+    def add(kind, at, record):
+        tokens = record.get("tokens") or {}
+        amounts = {k: tokens.get(k) for k in ("input", "cached", "output")}
+        known = {k: n for k, n in amounts.items() if type(n) is int and n >= 0}
+        low = not record.get("counted") or len(known) != len(amounts)
+        calls.append(dict(kind=kind, at=at, low=low, tokens={k: known.get(k, 0) for k in amounts}))
+
+    events = [a.get("trial") for a in state.get("attempts", [])]
+    events.extend(m.get("qwen_trial") for m in state.get("messages", []) if isinstance(m, dict))
+    events.append(state.get("trial_shadow"))
+    for event in events:
+        if not event or event.get("event_id") in seen:
+            continue
+        seen.add(event.get("event_id"))
+        try:
+            at = datetime.fromisoformat(event["at"].replace("Z", "+00:00")).timestamp()
+        except (KeyError, ValueError, AttributeError, OverflowError):
+            at = 0
+        if event.get("kind") == "shadow" and "tokens" in event:
+            add("sorter", at, event)
+        reviewer = event.get("reviewer") or {}
+        if reviewer.get("review_ref") in combined or reviewer.get("status") == "pending":
+            continue
+        # Provider off, plan out or cancelled before launch have no call.
+        if reviewer.get("status") in ("ok", "invalid") or any((reviewer.get("tokens") or {}).values()) or (
+                not reviewer.get("counted") and reviewer.get("skip") in ("time", "plan", "error", "interrupted")):
+            add("reviews", at, reviewer)
+    for failed in state.get("trial_failed", []):
+        at = failed.get("at")
+        add("chat", at if type(at) in (int, float) else 0, failed)
+    return calls
+
+
 def figures(state):
     """Every review of a run that has ended, as numbers only, for the stats. They're the same before and after the run is cleared
-    away. "how" is reviewed, skipped or cut off, and only one that reviewed has counts. "called": the reviewer was asked, so its
+    away. "how" is reviewed, skipped, cut off or a separate trial judgment. Only reviewed has findings. "called": the reviewer was asked, so its
     tokens count as one time. "low": it was cut off before its tool gave its totals."""
     out = []
     for r in all_of(state):
@@ -113,6 +156,10 @@ def figures(state):
         low = not r.get("counted") or (how == "cut off" and not any(tokens.values()))
         out.append(dict(counts(r) if how == "reviewed" else dict.fromkeys(NUMBERS, 0), model=r.get("model") or "?", how=how, tokens=tokens,
                         extra=r.get("extra") or {}, called=how != "skipped" or any(tokens.values()) or low, low=low))
+    for call in trial_calls(state):
+        if call["kind"] == "reviews":
+            out.append(dict.fromkeys(NUMBERS, 0) | dict(model="Codex trial", how="judgment", tokens=call["tokens"],
+                                                       extra={}, called=True, low=call["low"]))
     return out
 
 

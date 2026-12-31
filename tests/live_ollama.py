@@ -1,5 +1,6 @@
 """Opt in with python3 -m unittest discover -s tests -p live_ollama.py."""
 import functools
+import http.client
 import json
 import os
 import secrets
@@ -28,6 +29,25 @@ CONFIG = {
     "review": {"on": False},
     "chat": {"first": LOCAL, "backup": LOCAL},
 }
+
+
+def loaded(model=MODEL):
+    """What `ollama ps` shows for the model: its context size and how much of it is on the GPU."""
+    conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=10)
+    try:
+        conn.request("GET", "/api/ps")
+        response = conn.getresponse()
+        if response.status != 200:
+            return f"{model}: /api/ps answered HTTP {response.status}"
+        running = json.loads(response.read()).get("models") or []
+    finally:
+        conn.close()
+    for row in running:
+        if model in (row.get("name"), row.get("model")):
+            size, vram = row.get("size"), row.get("size_vram")
+            share = f"{vram / size:.0%}" if size and vram is not None else "unknown"
+            return f"{model}: context size {row.get('context_length', 'unknown')}, GPU share {share}"
+    return f"{model}: not loaded, so /api/ps has no context size or GPU share"
 
 
 def observe(trace):
@@ -218,6 +238,7 @@ sys.exit(cli.main())
         self.assertIn("127.0.0.1:11434/api/chat", shown)
         self.assertIn(self.token, shown)
         streams = self.evidence("worker", read=True)
+        print(loaded())  # while the worker's turn still has it loaded
         self.assertEqual(attempt["responses"], streams)
         self.assertIn(f"{len(streams)} completed stream(s)", shown)
         self.assertEqual(self.snapshot(), before)

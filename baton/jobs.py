@@ -91,7 +91,8 @@ def stop_worker(att):
 
 def stop_reviewer(state):
     """Stop the reviewer of a run, if one is going. True if it was."""
-    return any([stop_worker(r) for r in state.get("reviews") or [] if r.get("state") == "running"])
+    reviews = [*(state.get("reviews") or []), state.get("trial_review") or {}, state.get("shadow_process") or {}]
+    return any([stop_worker(r) for r in reviews if r.get("state") == "running"])
 
 
 def _table():
@@ -254,6 +255,9 @@ def stop(run):
             run.state["attempts"][-1].pop("under_way", None)
             if not run.state["attempts"][-1].get("outcome"):
                 run.state["attempts"][-1].update(outcome="interrupted", detail="stopped by you", ended=runs.now())
+        from . import trial
+        trial.interrupt_shadow(run)
+        trial.interrupt_worker(run)
         run.state["status"], run.state["message"] = stopped(run)
         run.save()
         if not cut:  # a review noted how the project was when its worker had ended, and that still holds
@@ -270,7 +274,7 @@ def left(run):
     that has ended. A program that left its group before the one that started it ended can't be found any more, so note first, stop
     then. "ours" is False for one that may only share the group, like the other end of a pipe in a terminal."""
     s, background = run.state, who(run.id)
-    reviews = s.get("reviews") or []
+    reviews = [*(s.get("reviews") or []), s.get("trial_review") or {}, s.get("shadow_process") or {}]
     own = {r.get("pid") for r in reviews} | {background.get("pid")}  # who had a process group of their own
     leaders = [{"pid": x.get("pid"), "started": x.get("pid_started")} for x in [s, *s["attempts"], *reviews]] + [background]
     leaders = {p["pid"]: p for p in leaders if isinstance(p.get("pid"), int) and p.get("started")}

@@ -81,7 +81,8 @@ def holds(folder, path):
 
 
 class Project:
-    def __init__(self, folder, keep_out=None):
+    def __init__(self, folder, keep_out=None, *, lines=READ_LINES, chars=READ_CHARS):
+        self.lines, self.chars = lines, chars  # one file read, at most
         self.root = Path(folder).resolve(strict=True)
         self.keep_out = keep_out and Path(keep_out).resolve()
         self.looked = {}  # folder -> whether it's kept out, so a long list asks once for each
@@ -168,11 +169,12 @@ class Project:
         rows = raw.decode(errors="replace").splitlines()
         first = max(1, start if isinstance(start, int) else 1)
         out, size = [], 0
-        for n, row in enumerate(rows[first - 1:first - 1 + READ_LINES], first):
+        for n, row in enumerate(rows[first - 1:first - 1 + self.lines], first):
             size += len(row)
-            if size > READ_CHARS:
-                out.append(f"{n}\t{row[:2000]}")
-                break
+            if size > self.chars:
+                if not out:  # a line too long for any read: its start is all there is
+                    out.append(f"{n}\t{row[:2000]}")
+                break  # otherwise it's read whole next time, so none of it is skipped
             out.append(f"{n}\t{row}")
         last = first + len(out) - 1
         return "\n".join(out + ([f"({len(rows)} lines in all; ask again with start={last + 1} for more)"] if last < len(rows) else [])) or "(empty)"

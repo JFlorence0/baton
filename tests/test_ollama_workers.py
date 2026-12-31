@@ -11,7 +11,7 @@ from picture_helpers import png
 from test_ollama_protocol import MODEL, SHOW, end, frame, read, stream
 
 sys.path.insert(0, str(ROOT))
-from baton import balance, cleared, config, finding, limits, ollama_worker, proof, reader, runs
+from baton import balance, cleared, config, finding, limits, ollama, ollama_worker, proof, reader, runs, tools, trial, workers
 
 LOCAL = f"ollama:{MODEL} default"
 GROK = "grok-4.7 medium"
@@ -49,6 +49,160 @@ def fake(plan, *args, **kwargs):
 tools.worker_command = fake
 sys.exit(cli.main())
 """)
+
+
+class Scoped(BatonTest):
+    def setUp(self):
+        super().setUp()
+        self.docs = self.project / "docs"
+        self.docs.mkdir()
+        self.root = reader.Project(self.project, self.home)
+        self.events = []
+
+    def dispatch(self, **rules):
+        rules.update(allow=["Bash"], deny=["Bash(python3 -m unittest test_one)"])
+        return ollama_worker.tools(self.root, self.fake, rules, [], None, self.events.append)[1]
+
+    def test_intersection_before_lookup_for_create_and_replace(self):
+        (self.docs / "other.md").write_text("old")
+        (self.project / "docs-old").mkdir()
+        (self.project / "docs-old/a.md").write_text("old")
+        bad = ["docs-old/a.md", "docs-old/new.md", "README.md/child", "../bad.md", str(self.tmp / "bad.md"),
+               "docs//a.md", "docs/../a.md", "docs/./a.md", "docs/.hidden", "docs/*.md", "docs/a?.md",
+               "docs/[a].md", "docs/{a}.md", "docs/\\a.md"]
+        policy = dict(paths=["docs/", "README.md"], targets=["docs/a.md", "README.md", *bad])
+        dispatch = self.dispatch(edits=policy)
+        with mock.patch.object(self.root, "inside", side_effect=AssertionError("looked up a denied path")):
+            for path in [*bad, "docs/other.md", "docs/new.md"]:
+                for old in ("old", ""):
+                    self.assertTrue(dispatch("edit_file", dict(path=path, old=old, new="bad"))[1], path)
+        self.assertEqual((self.docs / "other.md").read_text(), "old")
+        self.assertEqual((self.project / "docs-old/a.md").read_text(), "old")
+        self.assertFalse((self.tmp / "bad.md").exists())
+        self.assertEqual(list(self.docs.iterdir()), [self.docs / "other.md"])
+        for path in ("docs/a.md", "README.md"):
+            for old, new in (("", "hello"), ("hello", "welcome")):
+                self.assertFalse(dispatch("edit_file", dict(path=path, old=old, new=new))[1])
+                self.assertEqual((self.project / path).read_text(), new)
+
+    def test_no_policy_no_grant_and_private_tools_unchanged(self):
+        for rules in ({}, {"edits": None}, {"edits": {}}, {"edits": {"paths": ["docs/"]}},
+                      {"edits": {"targets": ["docs/a.md"]}}, {"edits": {"paths": ["docs/"], "targets": "docs/a.md"}}):
+            dispatch = self.dispatch(**rules)
+            self.assertTrue(dispatch("edit_file", dict(path="docs/a.md", old="", new="bad"))[1])
+        self.assertEqual(list(self.docs.iterdir()), [])
+        for name in ("tasks.md", "note.md"):
+            self.assertFalse(dispatch("save_progress", dict(file=name, content="private"))[1])
+            self.assertEqual((self.fake / name).read_text(), "private")
+        self.assertTrue(dispatch("save_progress", dict(file="../docs/a.md", content="bad"))[1])
+        with mock.patch.object(ollama_worker.subprocess, "run", side_effect=AssertionError):
+            for command in (TEST, TEST + "; echo hi", "python3 -m unittest -v", "touch bad"):
+                self.assertTrue(dispatch("run_command", dict(command=command))[1])
+                self.assertTrue(self.events[-1]["blocked"])
+            with mock.patch.object(sys, "platform", "other"):
+                self.assertTrue(dispatch("run_command", dict(command="python3 -m unittest test_two"))[1])
+                self.assertTrue(self.events[-1]["blocked"])
+
+    def test_launch_uses_project_permissions_and_requires_a_scoped_grant(self):
+        cfg = config.load(self.project)
+        settings = {"writing_paths": ["docs/"], "frontend_paths": ["ui/"]}
+        more = dict(settings, bulk_paths=["names/"], code_paths=["app/"])
+        plan = config.plan(LOCAL, cfg)
+        for folder in ("ui", "names", "app"):
+            (self.project / folder).mkdir()
+        paths = ["docs/a.md", "ui/a.css", "names/a.py", "app/a.py"]
+        for cfg["qwen_trial"], kind, allowed in (
+                (settings, "docs", paths[0]), (settings, "frontend_small", paths[1]), (settings, "bulk", None), (settings, "small_code", None),
+                (more, "blog", paths[0]), (more, "bulk", paths[2]), (more, "small_code", paths[3]), (more, "unknown", None), (more, None, None)):
+            scope = dict(task_type=kind, paths=["docs/", "ui/", "names/", "app/"], targets=paths) if kind else None
+            command = tools.worker_command(plan, self.project, self.fake, cfg, worker_scope=scope)
+            with mock.patch.object(ollama, "emit", self.events.append):
+                _, dispatch = ollama.reader_tools(self.project, self.home, False, command[-2:])
+            for path in paths:
+                file = self.project / path
+                before = file.read_text() if file.exists() else ""
+                result, failed = dispatch("edit_file", dict(path=path, old=before, new=str(kind)))
+                self.assertEqual(failed, path != allowed, result)
+                self.assertEqual(file.read_text() if file.exists() else "", str(kind) if path == allowed else before)
+        self.assertNotIn("--worker", tools.worker_command(plan, self.project, self.fake, cfg, plan_only=True, worker_scope=scope))
+
+    def test_links_size_and_parent_replacement(self):
+        outside = self.tmp / "outside"
+        outside.write_text("old")
+        (self.docs / "link.md").symlink_to(outside)
+        (self.docs / "alias").symlink_to(self.tmp)
+        os.link(outside, self.docs / "hard.md")
+        large = "x" * (ollama_worker.MAX_FILE + 1)
+        (self.docs / "big.md").write_text(large)
+        targets = ["docs/" + name for name in ("link.md", "hard.md", "alias/new.md", "big.md", "new.md", "a.md")]
+        dispatch = self.dispatch(edits=dict(paths=["docs/"], targets=targets))
+        for path, old, new in (("link.md", "old", "bad"), ("hard.md", "old", "bad"), ("alias/new.md", "", "bad"),
+                               ("big.md", large, "bad"), ("new.md", "", large)):
+            self.assertTrue(dispatch("edit_file", dict(path="docs/" + path, old=old, new=new))[1])
+        self.assertEqual(outside.read_text(), "old")
+        self.assertEqual((self.docs / "big.md").read_text(), large)
+        self.assertFalse((self.tmp / "new.md").exists() or (self.docs / "new.md").exists())
+
+        moved = self.project / "moved"
+        publish = ollama_worker.write
+
+        def swap(*args):
+            self.docs.rename(moved)
+            self.docs.symlink_to(self.tmp)
+            publish(*args)
+
+        (self.docs / "a.md").write_text("old")
+        with mock.patch.object(ollama_worker, "write", swap):
+            self.assertTrue(dispatch("edit_file", dict(path="docs/a.md", old="old", new="bad"))[1])
+        self.assertEqual((moved / "a.md").read_text(), "old")
+        self.assertFalse((self.tmp / "a.md").exists())
+        self.assertFalse(list(moved.glob(".baton-*")))
+
+    def test_isolated_worker_attempt_preserves_partial_work_and_records_denial(self):
+        self.set_config(qwen_trial={"starts_at": "2026-12-31T00:00:00Z", "writing_paths": ["docs/"], "frontend_paths": ["ui/"]})
+        cfg = config.load(self.project)
+        plan = config.plan(LOCAL, cfg)
+        original = tools.worker_command
+        replies = self.fake / "turn"
+
+        def command(*args, **kwargs):
+            cmd = original(*args, **kwargs)
+            cmd[2:3] = [str(FAKES / "ollama.py"), str(replies)]
+            return cmd
+
+        # No process-table access needed to exercise the isolated edit protocol.
+        with mock.patch.dict(os.environ, self.env()), mock.patch.object(tools, "worker_command", command), \
+                mock.patch.object(runs, "started_at", return_value="test"):
+            run = runs.Run.create(self.project, "Edit docs/a.md", "small", "test")
+            scope, why = trial.worker_scope(cfg, run.state)
+            self.assertIsNone(why)
+            replies.write_text(json.dumps([SHOW, calls(
+                ("save_progress", dict(file="note.md", content="partial")),
+                ("edit_file", dict(path="docs/a.md", old="", new="first")),
+                ("edit_file", dict(path="docs/a.md", old="first", new="second")),
+                ("edit_file", dict(path="docs/b.md", old="", new="bad"))), done("RESULT: finished")]))
+            att = workers.attempt(run, "first", plan, "work", None, cfg, worker_scope=scope)
+            self.assertTrue(att["scope_refused"])
+            self.assertEqual(att["stopped"], "outside_files")
+            self.assertEqual(att["outcome"], "not_finished")
+            self.assertEqual(att["files"], ["docs/a.md"])
+            self.assertEqual((self.docs / "a.md").read_text(), "second")
+            self.assertFalse((self.docs / "b.md").exists())
+            self.assertEqual(run.note_path.read_text(), "partial")
+            # A project setting alone must not change ordinary Ollama attempts.
+            replies.write_text(json.dumps([SHOW, calls(("edit_file", dict(path="legacy", old="", new="safe"))), done()]))
+            ordinary = workers.attempt(run, "first", plan, "work", None, cfg)
+            self.assertEqual(ordinary["files"], ["legacy"])
+            self.assertIsNone(ordinary["stopped"])
+            # A runner's own code reaches both the attempt and its trial event.
+            replies.write_text(json.dumps([SHOW, "timeout"]))
+            event = {}
+            timed = workers.attempt(run, "first", plan, "work", None, cfg, worker_scope=scope, trial_event=event)
+            self.assertEqual((timed["stopped"], event["stopped"]), ("timed_out", "timed_out"))
+            with mock.patch.object(tools, "launch", side_effect=OSError("no process")), self.assertRaises(OSError):
+                workers.attempt(run, "first", plan, "work", None, cfg)
+            self.assertEqual(run.state["attempts"][-1]["stopped"], "tool_error")
+            self.assertEqual((self.project / "legacy").read_text(), "safe")
 
 
 class Local(BatonTest):
@@ -169,6 +323,7 @@ class Local(BatonTest):
             self.assertIn("127.0.0.1:11434/api/chat", out)
             self.assertIn(MODEL, out)
             self.assertEqual(self.state()["status"], "error")
+            self.assertEqual(self.state()["attempts"][-1]["stopped"], "tool_error")
             self.assertFalse(self.state()["limits"] or self.calls())
 
     def test_planning_cannot_write_or_run_commands(self):
@@ -298,7 +453,7 @@ class Local(BatonTest):
         (self.project / "existing").write_text("mine")
         os.link(self.project / "existing", self.project / "linked")
         root = reader.Project(self.project, private)
-        _, dispatch = ollama_worker.tools(root, self.fake, {}, [], None, None)
+        _, dispatch = ollama_worker.tools(root, self.fake, {"edits": "project"}, [], None, None)
         for path in ("../bad", str(self.tmp / "bad"), ".git/hooks/post-commit", ".env", ".baton.json",
                      "cred.pem", "private/bad", "outside/bad", "existing"):
             self.assertTrue(dispatch("edit_file", dict(path=path, old="", new="bad"))[1], path)

@@ -45,12 +45,14 @@ class Protocol(unittest.TestCase):
         self.home.mkdir()
         (self.home / "job").write_text("secret-probe-value")
 
-    def start(self, replies, project=True):
+    def start(self, replies, project=True, evidence=False):
         script = self.home / "responses"
         script.write_text(json.dumps(replies))
         with mock.patch.dict(os.environ, BATON_HOME=str(self.home), OPENAI_API_KEY="secret", OLLAMA_API_KEY="secret",
                              HTTP_PROXY="https://example.invalid", XAI_API_KEY="secret", OLLAMA_HOST="example.invalid"):
             cmd = tools.ollama_command(MODEL, self.project if project else None, "system rules", files_only=True)
+            if evidence:
+                cmd.append("--evidence")
             env = tools.clean_env("ollama")
         self.assertEqual(set(env), {"PATH", "BATON_WORKER"})
         self.assertEqual(cmd[2], str(ROOT / "baton" / "ollama.py"))
@@ -58,8 +60,8 @@ class Protocol(unittest.TestCase):
         return subprocess.Popen(cmd, cwd=self.project, env=env, text=True, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-    def invoke(self, *replies, show=SHOW, success=False, project=True, prompt="read recipe"):
-        with self.start([show, *replies], project) as proc:
+    def invoke(self, *replies, show=SHOW, success=False, project=True, prompt="read recipe", evidence=False):
+        with self.start([show, *replies], project, evidence) as proc:
             out, err = proc.communicate(prompt, timeout=10)
         self.assertEqual(proc.returncode, 0 if success else 1, (out, err))
         events = [json.loads(line) for line in out.splitlines()]
@@ -92,9 +94,12 @@ class Protocol(unittest.TestCase):
         self.assertEqual(show, {"model": MODEL})
         self.assertTrue(first["stream"])
         self.assertFalse(first["truncate"])
-        self.assertEqual(first["options"], {"num_predict": ollama.OUTPUT})
+        self.assertEqual(first["options"], {"num_ctx": ollama.CONTEXT, "num_predict": ollama.OUTPUT})
         self.assertNotIn("think", first)
         self.assertEqual([s["function"]["parameters"] for s in first["tools"]], [s["inputSchema"] for s in reader.FILE_TOOLS])
+        described = {s["function"]["name"]: s["function"]["description"] for s in first["tools"]}
+        self.assertIn("200 lines", described["read_file"])
+        self.assertIn("600 lines", next(s["description"] for s in reader.TOOLS if s["name"] == "read_file"))
         self.assertEqual(first["messages"], [{"role": "system", "content": "system rules"}, {"role": "user", "content": "read recipe"}])
         self.assertEqual(second["messages"][:2], first["messages"])
         assistant, opened, found = second["messages"][2:]
@@ -108,6 +113,17 @@ class Protocol(unittest.TestCase):
         self.assertEqual([e["item"]["tool"] for e in events if e["type"] == "item.started"], ["read_file", "search"])
         self.assertEqual(events[-2]["item"], {"type": "agent_message", "text": "fresh peas"})
         self.assertEqual(events[-1], {"type": "turn.completed", "usage": {"input_tokens": 200, "cached_input_tokens": 40, "output_tokens": 60}})
+
+    def test_numbered_result_only_on_success_in_evidence_mode(self):
+        (self.project / "recipe").write_text("first\nsecond")
+        calls = [read({"path": "recipe", "start": 2}), read({"path": "missing"}, 1)]
+        for evidence in (True, False):
+            events = self.invoke(stream(frame(tool_calls=calls), end()), stream(frame("OK"), end()),
+                                 success=True, evidence=evidence)
+            opened, missing = [e["item"] for e in events if e.get("item", {}).get("status")]
+            self.assertEqual(opened.get("evidence"), "2\tsecond" if evidence else None)
+            self.assertEqual(missing["status"], "failed")
+            self.assertNotIn("evidence", missing)
 
     def test_without_a_project_there_are_no_tools(self):
         self.invoke(stream(frame("hi"), end()), project=False, success=True)
@@ -152,8 +168,19 @@ class Protocol(unittest.TestCase):
             events = self.invoke((status, "application/json", '{"error":"secret"}'))
             self.assertIn(str(status), events[-1]["message"])
             self.assertEqual(len(self.requests), 2)
-        self.assertIn("timed out", self.invoke("timeout")[-1]["message"])
-        self.assertIn("context", self.invoke(stream({"error": "context exceeded"}))[-1]["message"])
+        error = self.invoke("timeout")[-1]
+        self.assertIn("timed out", error["message"])
+        self.assertEqual(error["code"], "timed_out")
+        error = self.invoke(stream({"error": "context exceeded"}))[-1]
+        self.assertIn("context", error["message"])
+        self.assertEqual(error["code"], "out_of_room")
+        self.assertEqual(self.invoke(stream(frame("answer"), dict(end(), done_reason="length")))[-1]["code"], "out_of_room")
+        self.assertEqual(self.invoke("disconnect")[-1]["code"], "tool_error")
+
+    def test_a_missing_model_named_like_another_error_is_still_missing(self):
+        error = self.invoke(show=(404, "application/json", '{"error":"model \'context-test\' not found"}'))[-1]
+        self.assertIn("ollama list", error["message"])
+        self.assertEqual(error["code"], "tool_error")
 
     def test_missing_remote_or_incapable_model_gets_no_prompt(self):
         for status, metadata, why in ((404, {"error": "missing"}, "ollama list"), (200, {"capabilities": []}, "tools"),
@@ -162,17 +189,98 @@ class Protocol(unittest.TestCase):
             self.assertIn(why, events[-1]["message"])
             self.assertEqual(self.requests, [{"model": MODEL}])
 
+    def results(self):
+        return [m["content"] for m in self.requests[-1]["messages"] if m["role"] == "tool"]
+
     def test_context_and_round_limits(self):
-        self.assertIn("context", self.invoke(prompt="é" * 18000)[-1]["message"])
-        self.assertFalse(self.requests)
-        (self.project / "recipe").write_text("a" * 27000)
+        # 40,000 bytes is past the old byte limit, but only 16,000 estimated tokens.
+        self.invoke(stream(frame("OK"), end()), prompt="é" * 20000, success=True)
+        for prompt in ("é" * 40000, "é" * 70000):  # over by the estimate, then over what is read at all
+            error = self.invoke(prompt=prompt)[-1]
+            self.assertIn("context", error["message"])
+            self.assertEqual(error["code"], "out_of_room")
+            self.assertFalse(self.requests)
         call = stream(frame(tool_calls=[read({"path": "recipe"})]), end())
-        self.assertIn("context", self.invoke(call)[-1]["message"])
+        full = stream(frame(tool_calls=[read({"path": "recipe"})]), end(prompt_eval_count=27640, eval_count=0))
+        events = self.invoke(full)
+        self.assertEqual(events[-1]["code"], "out_of_room")
+        self.assertFalse(any("item" in e for e in events))  # no tool starts when its result can't fit
+        (self.project / "recipe").write_text("a" * 7000)  # room for a short result, but not for this one line
+        events = self.invoke(stream(frame(tool_calls=[read({"path": "recipe"})]), end(prompt_eval_count=27000, eval_count=0)))
+        self.assertEqual(events[-1]["code"], "out_of_room")
         self.assertEqual(len(self.requests), 2)
         (self.project / "recipe").write_text("small")
         events = self.invoke(*([call] * (ollama.MAX_ROUNDS + 1)))
         self.assertIn("rounds", events[-1]["message"])
+        self.assertEqual(events[-1]["code"], "too_many_steps")
         self.assertEqual(sum(e["type"] == "item.started" for e in events), ollama.MAX_ROUNDS)
+
+    def test_file_reads_come_in_local_chunks(self):
+        for row, last in (("x", 200), ("x" * 100, 80)):  # the line limit, then the character limit
+            (self.project / "recipe").write_text((row + "\n") * 700)
+            self.invoke(stream(frame(tool_calls=[read({"path": "recipe"})]), end()), stream(frame("OK"), end()), success=True)
+            [text] = self.results()
+            self.assertIn(f"ask again with start={last + 1} ", text)
+            self.assertEqual(len(text.split("\n")), last + 1)
+        self.assertEqual(len(reader.Project(self.project).read_file("recipe").split("\n")), 601)
+
+    def test_a_read_never_skips_part_of_a_line(self):
+        (self.project / "recipe").write_text("a" * 7900 + "\n" + "b" * 3000)
+        local = reader.Project(self.project, lines=200, chars=8000)
+        self.assertEqual(local.read_file("recipe"), f"1\t{'a' * 7900}\n(2 lines in all; ask again with start=2 for more)")
+        self.assertEqual(local.read_file("recipe", 2), "2\t" + "b" * 3000)
+
+    def test_a_result_that_fits_is_not_refused(self):
+        (self.project / "recipe").write_text("small")
+        (self.project / "long").write_text("x" * 1000)
+        for count, paths in ((27600, ["recipe"]),  # 48 tokens left
+                             (27148, ["long", "recipe"])):  # 500 left, most of it for the first
+            with self.subTest(paths=paths):
+                calls = [read({"path": path}, n) for n, path in enumerate(paths)]
+                self.invoke(stream(frame(tool_calls=calls), end(prompt_eval_count=count, eval_count=0)),
+                            stream(frame("OK"), end()), success=True)
+                self.assertEqual(self.results(), ["1\t" + (self.project / path).read_text() for path in paths])
+
+    def test_an_oversized_result_is_cut_at_a_line_end(self):
+        (self.project / "recipe").write_text("".join(f"peas {n:03} {'x' * 60}\n" for n in range(1, 301)))
+        for name, args, hint in (("read_file", {"path": "recipe"}, "(300 lines in all; ask again with start="),
+                                 ("search", {"pattern": "peas"}, "narrow the request")):
+            with self.subTest(name=name):
+                # 26,000 counted leaves 1,648 tokens: about 4,000 bytes.
+                events = self.invoke(stream(frame(tool_calls=[read(args, name=name)]),
+                                            end(prompt_eval_count=26000, eval_count=0)),
+                                     stream(frame("OK"), end()), success=True, evidence=True)
+                [text] = self.results()
+                *rows, note = text.split("\n")
+                self.assertIn(hint, note)
+                self.assertGreater(len(rows), 20)
+                self.assertLess(len(text), 4200)
+                self.assertTrue(all(row.endswith("x" * 60) for row in rows))
+                if name == "read_file":
+                    self.assertTrue(note.endswith(f"start={len(rows) + 1} for more)"))
+                [item] = [e["item"] for e in events if e.get("item", {}).get("status")]
+                self.assertEqual(item["evidence"], text)
+
+    def test_every_call_in_a_batch_keeps_room_for_a_short_result(self):
+        (self.project / "recipe").write_text(("x" * 60 + "\n") * 300)
+        calls = [read({"path": "recipe"}, n) for n in range(3)]
+        self.invoke(stream(frame(tool_calls=calls), end(prompt_eval_count=26000, eval_count=0)),
+                    stream(frame("OK"), end()), success=True)
+        texts = self.results()
+        self.assertEqual(len(texts), 3)
+        self.assertTrue(all("ask again with start=" in text for text in texts))
+
+    def test_missing_or_shrunken_counts_use_the_running_estimate(self):
+        (self.project / "recipe").write_text(("x" * 60 + "\n") * 300)
+        call = [read({"path": "recipe"})]
+        small = stream(frame(tool_calls=call), end(prompt_eval_count=10, eval_count=5))
+        high = end(prompt_eval_count=22000, eval_count=0)
+        # A count below the last one (a cached prompt, say) must not hand the room back.
+        for later in (small, stream(frame(tool_calls=call), end())):
+            self.invoke(stream(frame(tool_calls=call), high), later, stream(frame("OK"), end()), success=True)
+            first, second = self.results()
+            self.assertIn("ask again with start=", second)
+            self.assertLess(len(second), len(first))
 
     def test_sigterm_stops_waiting_for_a_response(self):
         with self.start([SHOW, "hang"]) as proc, selectors.DefaultSelector() as ready:

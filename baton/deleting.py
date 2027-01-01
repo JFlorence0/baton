@@ -35,7 +35,7 @@ import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import changes, chats, chatsize, checklist, cleared, footprint, jobs, onward, planning, qwen_log, reader, runs, undo, watch
+from . import changes, chats, chatsize, checklist, cleared, footprint, jobs, onward, planning, qwen_log, reader, runs, undo, uploads, watch
 
 IDLE = 72 * 3600
 KEPT = 14 * 86400   # seconds a deleted chat can be restored
@@ -312,6 +312,7 @@ class Deleting:
         for m in chat["messages"]:
             if (m.get("starting") or (m["kind"] == "job" and m["job"] not in found)
                     or (m["kind"] in ("held", "refused", "migration") and not m.get("done"))
+                    or (m["kind"] == "upload" and m["state"] not in ("live", "declined"))
                     or (m["kind"] == "decisions" and any(item.get("answer") is None for item in m["items"]))):
                 return None
             last = max(last, m.get("at", 0))
@@ -471,6 +472,8 @@ class Deleting:
                 raise chats.No(f"“{chats.short(chat['title'], 60)}” is being worked on: Baton waits until {AT_WORK[undo_state(chat)]}.")
             if owned(chat) & self.chats.moving:
                 raise chats.No(f"“{chats.short(chat['title'], 60)}” has a job that is being stopped or picked up right now. Try again in a moment.")
+            if uploads.moving(chat):
+                raise chats.No(f"“{chats.short(chat['title'], 60)}” is uploading a picture right now. Try again once that has ended.")
             still = self.unfinished(chat, found)
             going = {r["job"] for r in still if r["started"]}
             out[i] = {"runs": {j: None if j in going else onward.mark(found[j]) for j in sorted(owned(chat)) if j in found}, "open": still}

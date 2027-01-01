@@ -53,12 +53,17 @@ def policy(cfg, project):
     checks = [(a["files"], a["tests"]) for a in cfg["areas"].values() if a.get("tests")]
     return _digest(VERSION, VERIFIER, str(project), trial._utc(config.trial_window(settings)[0]), "replace", told,
                    sorted(settings.get("bulk_paths", [])), checks, cfg["claude_allowed_tools"], cfg["claude_denied_tools"],
-                   cfg["sensitive_words"], cfg["sensitive_route"], cfg["review"]["codex"], trial.QWEN)
+                   cfg["sensitive_words"], cfg["sensitive_route"], cfg["review"]["codex"], config.local_plan(cfg))
 
 
 def cohort(cfg, run, att):
+    told = trial.guidance(att["trial"])  # an approved lesson starts the evidence again, and so does rolling it back
     return _digest(policy(cfg, run.state["project"]), att["tool"], att["model"], att.get("model_id"),
-                   att.get("effort"), att["trial"].get("rules_version"))
+                   att.get("effort"), att["trial"].get("rules_version"), *([told] if told else []))
+
+
+def _listed(told):
+    return [list(lesson) for lesson in told]  # as JSON gives it back
 
 
 def rules_version(state, plan, prompt):
@@ -68,23 +73,37 @@ def rules_version(state, plan, prompt):
 
 def outside(run, cfg, att):
     """Why this exact replacement isn't the pilot's kind of work, or None."""
-    s, event, paths = run.state, att["trial"], list(run.state["exact_replacement"]["files"])
+    s, event = run.state, att["trial"]
+    if (att.get("tool") != "ollama" or att.get("plan") != "trial" or "quick_repair" in event):
+        return "it isn't a current trial replacement"
+    if reason := replacement_scope(run, cfg, event, att["trial_targets"]):
+        return reason
+    if len(s["attempts"]) != 1:
+        return "it is more than one plain replacement"
+    if review.due(run, cfg) or s.get("reviews") or att.get("fixes"):
+        return "it needs an independent review"
+    return None
+
+
+def replacement_scope(run, cfg, event, targets):
+    """Document, request and permission checks shared by the two independent pilots."""
+    s, paths = run.state, list(run.state["exact_replacement"]["files"])
     if not trial.active(cfg):
         return "the trial has ended"
-    if (att.get("tool") != "ollama" or att.get("plan") != "trial" or event.get("kind") != "worker"
+    if (event.get("kind") != "worker"
             or event.get("starts_at") != trial._utc(config.trial_window(cfg["qwen_trial"])[0])
             or s["project"] != cfg["project"] or s["route"] != "bulk" or s["exact_replacement"].get("version") != 1):
         return "it isn't a current trial replacement"
     if event.get("source_id") != run.id or event.get("attempt") != 1 or s.get("touches") != paths:
         return "the attempt and the request don't match"
-    if len(paths) != 1 or att["trial_targets"] != paths:
+    if len(paths) != 1 or targets != paths:
         return "it changes more than one file"
     path = paths[0]
     if not path.lower().endswith(trial.WRITING_FILES):
         return "it changes something other than a text document"
     if event["task_type"] != "bulk" or not ollama_worker.permitted(path, cfg["qwen_trial"].get("bulk_paths", [])):
         return "the file isn't in bulk_paths"
-    if len(s["attempts"]) != 1 or any(s.get(k) for k in ("repairs", "repair", "answers", "plan_only", "plan_text", "part_of_plan", "pictures")):
+    if any(s.get(k) for k in ("repairs", "repair", "answers", "plan_only", "plan_text", "part_of_plan", "pictures")):
         return "it is more than one plain replacement"
     exact = s["exact_replacement"]
     if not shortcuts.valid_paths(paths) or s["task"] != shortcuts.task(exact):
@@ -92,8 +111,6 @@ def outside(run, cfg, att):
     if (s.get("sensitive") or s.get("sorter_sensitive") or router.sensitive(s["route"], s["task"], cfg)
             or any(trial._blocked(text) for text in (path, exact["old"], exact["new"]))):
         return "it is sensitive work"
-    if review.due(run, cfg) or s.get("reviews") or att.get("fixes"):
-        return "it needs an independent review"
     return None
 
 
@@ -290,7 +307,8 @@ def _clear_up(row, mine):
 def decide(run, cfg, att, why):
     """Once per attempt, after it ended and before any grade: True when this one may do without. why is what is wrong with it already.
     What was decided is saved on its event. Nothing here can fail a job: any trouble means a grade."""
-    if (not att.get("trial") or (cfg.get("qwen_trial") or {}).get("sampled_review") is not True
+    if (not att.get("trial") or "quick_repair" in att["trial"]
+            or (cfg.get("qwen_trial") or {}).get("sampled_review") is not True
             or not run.state.get("exact_replacement")):
         return False
     event = att["trial"]
@@ -314,6 +332,8 @@ def decide(run, cfg, att, why):
                 row.clear()
                 row.update(version=VERSION, key=key, policy=policy(cfg, run.state["project"]), streak=[], open={}, epoch=0,
                            suspended=None, returned=None, judge="")
+                if told := trial.guidance(event):
+                    row["lessons"] = _listed(told)
             waiting = _clear_up(row, event["event_id"])
             if outcome == "failed":
                 _revoke(row, reason)
@@ -464,8 +484,11 @@ def summary(cfg, events):
         return None
     out = dict(counts, on=on(cfg), state="collecting", evidence=0, jobs=0, needed=NEEDED, jobs_needed=JOBS, one_in=ONE_IN, why="")
     with contextlib.suppress(OSError, KeyError, TypeError, ValueError):
+        from . import qwen_lessons  # which reads this module
+
         row = _read()[str(cfg["project"])]
-        if out["on"] and not _reset(cfg["project"]).exists() and row["policy"] == policy(cfg, cfg["project"]):
+        if (out["on"] and not _reset(cfg["project"]).exists() and row["policy"] == policy(cfg, cfg["project"])
+                and row.get("lessons", []) == _listed(qwen_lessons.standing(cfg).get("bulk", ()))):
             out.update(state=state(row), evidence=len(row["streak"]), jobs=len({job for _, job in row["streak"]}),
                        why=row["suspended"] or row["returned"] or "")
     return out

@@ -28,6 +28,8 @@ def of(run, status, cfg, stamp=None):
     s = run.state
     last = s["attempts"][-1] if s["attempts"] else {}
     state, tests, left, choices, history, failed = assessment(run, status, cfg["test_command_pattern"], stamp)
+    if tests["state"] == "passed" and any(t.get("outside") and not t["failed"] for t in run.tests()):
+        tests["by_baton"] = True  # Codex's sandbox blocks some, so baton ran those itself
     tasks = s.get("tasks") or {}
     known = files(run)
     return {"id": run.id, "state": state, "title": bare(tasks.get("title", "")) or ("Plan: " + " ".join(s["task"].split())[:80] if s.get("plan_only") else ""), "task": s["task"][:300], "summary": "A later test failed." if failed and status == "done" else bare(summary(s, last, status, state)),

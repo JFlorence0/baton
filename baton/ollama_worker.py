@@ -13,9 +13,10 @@ from contextlib import suppress
 from pathlib import Path
 
 if __package__:
-    from . import config, reader
+    from . import config, qwen_repair, reader
 else:
     import config
+    import qwen_repair
     import reader
 
 MAX_FILE = 512 * 1024
@@ -30,7 +31,8 @@ def schema(name, description, *fields):
 EXTRA = [
     schema("edit_file", "Replace one exact, unique piece of text in a relative project file. Empty old creates a new file.",
            "path", "old", "new"),
-    schema("save_progress", "Save the full contents of this job's note.md or tasks.md.", "file", "content"),
+    schema("save_progress", "Save the full contents of this job's note.md or tasks.md. Before reading more, "
+           "save useful findings with file names and line numbers in note.md.", "file", "content"),
     schema("run_command", "Try one approved python3 -m unittest test_module command. No shell or flags.", "command"),
 ]
 
@@ -117,7 +119,7 @@ def snapshot(root, path, old=None, new=None):
         return saved
 
 
-def edit(root, path, old, new, *, scoped=False, expected=None):
+def edit(root, path, old, new, *, scoped=False, expected=None, guard=None):
     relative = Path(path)
     if (not relative.parts or relative.is_absolute() or ".." in relative.parts or any(p.startswith(".") for p in relative.parts)
             or not path.isprintable() or len(path) > 500 or "\0" in new or old == new):
@@ -132,6 +134,8 @@ def edit(root, path, old, new, *, scoped=False, expected=None):
             with directory(root.root, relative.parts[:-1]) as current:
                 if not os.path.samestat(os.fstat(current), os.fstat(folder)):
                     raise reader.No("Parent folder changed while editing.")
+            if guard:
+                guard()
 
         info, data = None, new.encode()
         if old:
@@ -243,23 +247,43 @@ def run_command(root, rules, command):
 def tools(root, folder, rules, schemas, read, send):
     edits = rules.get("edits")
     exact = rules.get("exact")
+    repair = None
+    if "quick_repair" in rules:
+        policy = qwen_repair.Policy(**rules["quick_repair"])
+        if (not exact or exact.get("version") != 1 or len(exact["files"]) != 1 or not isinstance(edits, dict)
+                or edits.get("targets") != list(exact["files"])):
+            raise ValueError("Quick repair needs one exact target")
+        target, = exact["files"]
+
+        def pending():
+            if not permitted(target, edits.get("paths")):
+                return False
+            try:
+                return snapshot(root, target, exact["old"], exact["new"]) == exact["files"][target]
+            except (reader.No, OSError, ValueError):
+                return False
+
+        repair = qwen_repair.Exchange(policy, pending, lambda: (folder / "stop").exists())
+
+    def approved(path):
+        return edits == "project" or (isinstance(edits, dict) and isinstance(edits.get("targets"), list)
+                                      and path in edits["targets"] and permitted(path, edits.get("paths")))
 
     def dispatch(name, args):
         try:
             if name == "edit_file":
                 path = args["path"]
-                if edits != "project":
-                    if (not isinstance(edits, dict) or not isinstance(edits.get("targets"), list)
-                            or path not in edits["targets"] or not permitted(path, edits.get("paths"))):
-                        if send:
-                            send({"type": "ollama.scope_refused"})
-                        raise reader.No("Outside the approved files for this job.")
-                if exact and (args["old"], args["new"]) != (exact["old"], exact["new"]):
+                if not approved(path):
                     if send:
                         send({"type": "ollama.scope_refused"})
+                    raise reader.No("Outside the approved files for this job.")
+                if exact and (args["old"], args["new"]) != (exact["old"], exact["new"]):
+                    if send:  # the right file with the wrong text is a different mistake from another file
+                        send(dict(type="ollama.scope_refused", **({"reason": "exact_text"} if path in exact["files"] else {})))
                     raise reader.No("Use the exact submitted old and new text.")
                 edit(root, path, args["old"], args["new"], scoped=edits != "project",
-                     expected=exact["files"][path] if exact else None)
+                     expected=exact["files"][path] if exact else None,
+                     guard=repair.guard if repair and repair.started is not None else None)
                 return "Edited.", False
             if name == "save_progress":
                 if args["file"] not in ("note.md", "tasks.md") or len(args["content"].encode()) > 8000:
@@ -278,4 +302,8 @@ def tools(root, folder, rules, schemas, read, send):
         except (reader.No, OSError, ValueError) as e:
             return f"Tool refused: {e}", True
 
+    dispatch.repair = repair
+    dispatch.outlined = getattr(read, "outlined", set())
+    dispatch.versions = getattr(read, "versions", {})
+    dispatch.approved = approved
     return [*schemas, *(EXTRA[:2] if exact else EXTRA)], dispatch

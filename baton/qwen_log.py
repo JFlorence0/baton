@@ -137,9 +137,11 @@ class Store:
     def visible_records(self, name, data):
         """Only fully supported selections, using the current reconciled snapshot."""
         rows = data["occurrences"]
-        return {key: r for key, r in self.records(name).items()
-                if (key in rows if name == REPRODUCTIONS else r["occurrence_ids"] and
-                    all(i in rows for i in r["occurrence_ids"]))}
+        records = self.records(name)
+        if name == REPRODUCTIONS:
+            return {key: r for key, r in records.items() if key in rows}
+        return {key: r for key, r in records.items() if r["occurrence_ids"] and
+                all(i in rows for i in r["occurrence_ids"])}
 
     def prune(self, cleared):
         """Only positive evidence of permanent clearing can destroy authored work."""
@@ -347,12 +349,26 @@ def reconcile(store, project, *, repair=False, write=True):
     data = dict(version=VERSION, project_id=identity, initialized_at=started, history="visible",
                 occurrences=rows, patterns=_patterns(rows))
     if write:
-        store.check(MARKDOWN)
         store.save(CASES, data)
         try:
             store.save(MARKDOWN, render(data))
+        except Exception:
+            # A previous rendering can still be useful after an interrupted
+            # addition. Never leave it on display after withdrawing a case.
+            if saved is None or any(key not in rows for key in saved.get("occurrences", {})):
+                if store.check(MARKDOWN):
+                    os.unlink(MARKDOWN, dir_fd=store.fd)
+                    os.fsync(store.fd)
+            raise
         finally:
             store.prune(cleared)
+        if store.check(LESSONS):
+            # Withdraw lessons whose visible evidence changed. The log itself is already saved.
+            try:
+                from . import qwen_lessons
+                qwen_lessons.derive(store, project, data)
+            except Exception:
+                pass
     return data
 
 
@@ -360,6 +376,12 @@ def sync(project, *, initialize=False, repair=True, timeout=5):
     with locked(project, create=initialize, timeout=timeout) as store:
         if store:
             return reconcile(store, project, repair=repair)
+    # If the first write failed, an explicit sync can retry initialization.
+    # An old failure by itself is never the trigger. Re-read all history under
+    # the lock before publishing, including any intervening deletions.
+    if repair and _started_capture(str(Path(project).resolve())):
+        with locked(project, create=True, timeout=timeout) as store:
+            return reconcile(store, project, repair=True)
 
 
 def read(project):
@@ -386,10 +408,14 @@ def before_clear_chat(chat):
         if not owned:
             return
         orphaned = set()
-        for path in (runs.home() / "runs").glob("*/state.json"):
-            state = _snapshot(path)
-            if state.get("id") in owned and state.get("project") == project and not state.get("cleared"):
-                orphaned.add(_source(project, "worker", state["id"]))
+        for job in owned:
+            if not isinstance(job, str) or not deleting.JOB_ID.fullmatch(job):
+                continue
+            state = _snapshot(runs.home() / "runs" / job / "state.json")
+            # An owned job may still be starting, or recovering from a
+            # damaged save. Only a durable reduction can replace this marker.
+            if not (state.get("id") == job and state.get("project") == project and state.get("cleared")):
+                orphaned.add(_source(project, "worker", job))
         if orphaned:
             with locked(project, create=True) as store:
                 prior = (store.load(EXCLUDED) or {}).get("jobs", [])
@@ -401,7 +427,11 @@ def before_clear_chat(chat):
 def refresh(project):
     """Deletion, recovery and restore never initialize a log."""
     try:
-        sync(project, repair=False)
+        with locked(project) as store:
+            if store:
+                # A truncated snapshot must not block removal of evidence.
+                # Unknown versions and incompatible policies still fail closed.
+                reconcile(store, project, repair=True)
     except Exception:
         pass
 
@@ -410,7 +440,7 @@ def launched(attempt):
     """Stamp a new local process. Selection, queueing and old saves never call this."""
     try:
         from . import qwen_failures, update
-        if attempt.get("tool") == "ollama" and attempt.get("model") in qwen_failures.MODELS:
+        if qwen_failures.attempt_model(attempt):
             attempt.update(qwen_log_version=VERSION, baton_fingerprint=qwen_failures._hex(update.RUNNING, 16),
                            runner_version=None, ollama_version=None)
     except Exception:
@@ -421,29 +451,53 @@ def response(attempt, event):
     """Only use metadata already reported by the native runner. No version probe."""
     if not attempt.get("qwen_log_version"):
         return
+    try:
+        from . import qwen_failures
+        model = qwen_failures.attempt_model(attempt)
+        if model and qwen_failures.model_tag(event.get("model")) == model:
+            attempt["model_id"] = model
+            if version := qwen_failures._version(event.get("ollama_version")):
+                attempt["ollama_version"] = version
+            if version := qwen_failures._number(event.get("runner_version")):
+                attempt["runner_version"] = version
+    except Exception:
+        pass  # Optional metadata must never interrupt a running answer.
+
+
+def _local(record, kind):
     from . import qwen_failures
-    if event.get("model") in qwen_failures.MODELS:
-        attempt["model_id"] = qwen_failures.MODEL
-        if version := qwen_failures._version(event.get("ollama_version")):
-            attempt["ollama_version"] = version
-        if version := qwen_failures._number(event.get("runner_version")):
-            attempt["runner_version"] = version
+    return [a for a in qwen_failures._rows(record.get("attempts"))
+            if qwen_failures.attempt_model(a) and qwen_failures._launched(a, kind)]
+
+
+def _completed(local, owner):
+    return any(type(a.get("qwen_log_version")) is int and a["qwen_log_version"] == VERSION and
+               (a.get("outcome") not in (None, "pending") or owner.get("status") in ("interrupted", "stopped"))
+               for a in local)
+
+
+def _started_capture(project):
+    from . import qwen_failures
+    for kind, owner, _ in _history(project, set()):
+        if kind == "worker":
+            if not owner.get("plan_only") and _completed(_local(owner, kind), owner):
+                return True
+        elif any(_completed(_local(turn, kind), owner) for turn in qwen_failures._rows(owner.get("messages"))
+                 if turn.get("kind") == "you"):
+            return True
+    return False
 
 
 def capture(owner, turn=None):
     """Best effort only, after a durable save. The next save or sync can retry."""
     try:
-        from . import qwen_failures
         if owner.get("plan_only") or owner.get("deleted") or runs.gone(owner):
             return
         record = owner if turn is None else turn
-        local = [a for a in record.get("attempts", []) if a.get("tool") == "ollama"
-                 and a.get("model") in qwen_failures.MODELS and a.get("launched", turn is not None)]
+        local = _local(record, "worker" if turn is None else "chat")
         if not local and not record.get("qwen_trial"):
             return
-        initialize = any(a.get("qwen_log_version") == VERSION and
-                         (a.get("outcome") or owner.get("status") in ("interrupted", "stopped")) for a in local)
-        sync(owner["project"], initialize=initialize, repair=False, timeout=0.25)
+        sync(owner["project"], initialize=_completed(local, owner), repair=False, timeout=0.25)
     except Exception:
         pass
 

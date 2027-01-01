@@ -7,14 +7,14 @@ from datetime import timedelta
 from unittest import mock
 
 from browser import Browser
-from helpers import BatonTest, PROJECT_CONFIG
+from helpers import BatonTest, LOCAL, LOCAL_MODEL, OTHER_MODEL, PROJECT_CONFIG
 from test_dashboard import CHROME
 from test_ollama_workers import SHOW, calls, done
 from test_trial import GOOD, SETTINGS, START
 import test_trial_workers as workers_fixture
 
-from baton import (app, cleared, config, counting, engine, footprint, measurements, ollama_worker, pilot, prompts, router, runs, shortcuts,
-                   tools, trial, watch)
+from baton import (app, cleared, config, counting, engine, footprint, measurements, ollama_worker, pilot, prompts, qwen_lessons, router, runs,
+                   shortcuts, tools, trial, watch)
 
 PATH = "docs/intro.md"
 
@@ -59,7 +59,7 @@ class PilotTest(BatonTest):
         if local:
             self.local.append([SHOW, calls(*(("edit_file", dict(path=p, old=old, new=new)) for p in paths)), done(tail)])
         choice = router.choose(shortcuts.task(exact), cfg, "bulk")
-        choice.update(exact_replacement=exact, touches=paths)
+        choice.update(exact_replacement=exact, touches=paths, sorter_sensitive=False)
         return engine.start(cfg, self.project, choice, plan_text=plan_text, repairs=repairs)
 
     def graded(self, *scores, **more):
@@ -392,7 +392,7 @@ class Jobs(PilotTest):
 
     def test_expired_trial_and_ordinary_qwen_stay_out(self):
         self.graduate()
-        bulk = dict(PROJECT_CONFIG["routes"]["bulk"], first=trial.QWEN)
+        bulk = dict(PROJECT_CONFIG["routes"]["bulk"], first=LOCAL)
         self.set_config(routes=dict(PROJECT_CONFIG["routes"], bulk=bulk))
         self.clock.return_value = START + timedelta(days=30)
         self.assertEqual(self.job(), 0)
@@ -413,11 +413,11 @@ class Jobs(PilotTest):
         self.assertEqual(self.event()["reviewer"]["status"], "ok")
 
     def test_changed_rules_prompt_model_or_paths_start_a_fresh_cohort(self):
-        local = config.plan(trial.QWEN, config.load(self.project))
+        local = config.plan(LOCAL, config.load(self.project))
         changes = [lambda: mock.patch.object(pilot, "VERIFIER", pilot.VERIFIER + 1),
                    lambda: mock.patch.object(prompts, "TRIAL_JUDGE", prompts.TRIAL_JUDGE + " "),
                    lambda: mock.patch.object(config, "plan", side_effect=lambda text, cfg, plan=config.plan: dict(
-                       plan(text, cfg), model="qwen3.8:8b") if text == trial.QWEN else plan(text, cfg)),
+                       plan(text, cfg), model=OTHER_MODEL) if text == LOCAL else plan(text, cfg)),
                    lambda: self.configure(bulk_paths=["docs/", "notes/"]) or mock.MagicMock()]
         self.assertEqual(local["tool"], "ollama")
         for change in changes:
@@ -440,6 +440,28 @@ class Jobs(PilotTest):
         self.assertEqual(self.event()["pilot"]["mode"], "full")
         self.assertEqual(len(self.book()["streak"]), 1)
         self.assertNotIn("house style", (self.home / "pilot.json").read_text())
+
+    def test_an_approved_lesson_and_its_rollback_each_start_the_evidence_again(self):
+        self.graduate()
+        plain = self.book()["key"]
+        self.assertEqual(self.card()[0]["pilot"]["state"], "sampling")
+        lesson = dict(lesson_id="1" * 64, pattern_id="2" * 64, task="bulk", model=LOCAL_MODEL, action="exact_match", version=1,
+                      template_version=1, occurrence_ids=["3" * 64], support={})
+        with (mock.patch.object(qwen_lessons, "choose", return_value=[lesson]),
+              mock.patch.object(qwen_lessons, "standing", return_value={"bulk": trial.guidance(
+                  dict(lessons=qwen_lessons.applied([lesson])))})):
+            shown = self.card()[0]["pilot"]
+            self.assertEqual((shown["state"], shown["evidence"]), ("collecting", 0))  # before any guided job too
+            self.graded()
+            self.assertEqual(self.job(), 0)
+            self.assertEqual((self.event()["pilot"]["mode"], self.event()["pilot"]["evidence"]), ("full", 0))
+            self.assertNotEqual(self.book()["key"], plain)
+            self.assertEqual(self.card()[0]["pilot"]["evidence"], 1)
+        self.assertEqual(self.card()[0]["pilot"]["evidence"], 0)
+        self.graded()
+        self.assertEqual(self.job(), 0)
+        self.assertEqual((self.event()["pilot"]["mode"], self.event()["pilot"]["evidence"]), ("full", 0))
+        self.assertEqual((self.book()["key"], len(self.book()["streak"])), (plain, 1))
 
     def test_changed_file_after_acceptance_withdraws_it(self):
         self.graduate()
@@ -541,7 +563,7 @@ class Record(PilotTest):
         with mock.patch.object(runs, "this_id", return_value=f"run-{self.made}"):
             run = runs.Run.create(self.project, "swap", "bulk", "")
         event = trial.begin(self.cfg, "worker", "bulk", run.id, attempt=1)
-        att = dict(tool="ollama", model="qwen3.8:27b", model_id="qwen3.8:27b", outcome="done", trial=event, trial_targets=[PATH])
+        att = dict(tool="ollama", model=LOCAL_MODEL, model_id=LOCAL_MODEL, outcome="done", trial=event, trial_targets=[PATH])
         run.state.update(exact_replacement={"files": {PATH: {}}}, attempts=[att])
         run.write_state()
         trial.outcome(event, "done")

@@ -1,4 +1,5 @@
 """The terminal cards: starting a saved command by its name, and seeing, stopping and closing the ones you started.
+Baton's own code can also start one program from separate arguments (start_program). Nothing the page sends gets there.
 
 Each command has a helper of its own (keeper.py) and a folder of its own in ~/.baton/terminals/. This only starts helpers and reads
 what they wrote, so it doesn't matter whether baton was open in between.
@@ -72,6 +73,7 @@ class Terminal:
         self.about = json.loads((folder / "about.json").read_text(encoding="utf-8"))
         self.name, self.command, self.began = (self.about[k] for k in ("name", "command", "began"))
         self.key = commands.key(self.name)
+        self.program = "argv" in self.about  # started by start_program(). Its command is only there to be shown
         self.read()
 
     def read(self):
@@ -103,6 +105,8 @@ class Terminal:
             self.going = time.time() - self.began < STARTING
 
     def docker_running(self):
+        if self.program:
+            return False
         if self.watched:
             # Helpers already running at update time only reported whether Compose confirmed readiness.
             active = self.docker.get("active", self.docker.get("ready"))
@@ -147,7 +151,7 @@ class Terminal:
                 dot, note = "live" if dot != "asks" else dot, "Stopping what it left running." if stopping else "Something it started is still running."
         if going and not stopping and s.get("stuck"):
             note = f"It couldn't be stopped completely. Still running: process {', '.join(map(str, s['stuck']))}."
-        can = ["again", "close"] if not going else ["stop"] if s and not stopping else []
+        can = (["close"] if self.program else ["again", "close"]) if not going else ["stop"] if s and not stopping else []
         ask = ("stop" in can and not s.get("stopped") and not s.get("stopping") and time.time() - self.began >= DOCKER_REMINDER
                and self.docker_running() and not (self.folder / "keep-running").exists())
         return {"id": self.id, "name": self.name, "folder": self.about.get("folder"), "line": line, "dot": "asks" if ask else dot,
@@ -286,7 +290,7 @@ def start(name, values=None, *, reuse=False):
             return {"undefined": name}
         values = commands.argument_values(saved, values, reuse)
         key = commands.key(saved["name"])
-        same = [t for t in _all() if t.key == key]
+        same = [t for t in _all() if t.key == key and not t.program]
         for t in same:
             if t.going or _came_late(t):
                 return {"running": t.id}
@@ -298,6 +302,43 @@ def start(name, values=None, *, reuse=False):
         for t in same:
             shutil.rmtree(t.folder, ignore_errors=True)
         return {"started": new}
+
+
+def start_program(name, argv, folder, terminal=None):
+    """Start one program from separate arguments, set up by your own shell's files, and return the terminal's id. Only baton's own
+    code calls this: no request from the page may reach it. terminal: an id from runs.new_id() that the caller has noted already."""
+    if os.environ.get("BATON_WORKER"):
+        raise No("A worker can't start programs in a terminal.")
+    if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and "\0" not in a for a in argv):
+        raise No("Give the program and its arguments as a list of text.")
+    if argv[0].startswith("-"):
+        raise No("A program's name can't start with a dash.")  # the shell's exec would take it as an option of its own
+    folder = os.path.abspath(os.path.expanduser(folder))  # the helper runs in another folder than this
+    if not os.path.isdir(folder):
+        raise No(f"There's no folder {folder} any more.")
+    with _changing:
+        return _start({"name": name, "folder": folder, "argv": argv, "command": shlex.join(argv), "ready": ""}, terminal)
+
+
+def ending(terminal):
+    """How a program ended: {"code", "stopped", "problem", "output"}, or None while it runs. Something it left running doesn't count.
+    Without a code nobody saw how it went, or it never started, and problem says so. No is raised when its folder is gone."""
+    t = _one(terminal)
+    if not t.state.get("ended"):
+        # Without its helper only the program itself counts, not what it left running. One being stopped is noted in a moment.
+        if t.going and (not t.state or t.helped or t.id in _ending or t.family.group in t.family.known):
+            return None
+        if t.state:
+            t.read()  # the app may have noted just now that it stopped it
+        else:
+            with _changing:
+                if _came_late(t):  # and if it hasn't, it can't start any more after this
+                    return None
+                t.read()
+    code, problem = t.state.get("code"), t.state.get("problem")
+    if code is None and not problem:
+        problem = "The Mac restarted or the program's helper was ended, so nobody saw how it went."
+    return {"code": code, "stopped": bool(t.state.get("stopped")), "problem": problem or "", "output": t.output()[0]}
 
 
 def _give_up(folder):
@@ -319,11 +360,17 @@ def _came_late(t):
         raise No(f"Baton can't make sure that {t.name} isn't starting after all: {e.strerror}. Try again in a moment.")
 
 
-def _start(saved):
+def _start(saved, terminal=None):
+    """Returns the terminal's id: the given one, or a new one. One that's there already is never started again."""
+    if terminal is not None and not (isinstance(terminal, str) and ID.fullmatch(terminal)):
+        raise No("That isn't a terminal's id.")
     every = runs.home() / "terminals"
     every.mkdir(parents=True, exist_ok=True, mode=0o700)
-    folder = every / runs.new_id()
-    folder.mkdir(mode=0o700)
+    folder = every / (terminal or runs.new_id())
+    try:
+        folder.mkdir(mode=0o700)
+    except FileExistsError:
+        raise No("That was started already.")
     runs.save_private(folder / "about.json", dict(saved, began=time.time()))
     with tempfile.TemporaryFile() as said:
         try:
@@ -394,7 +441,7 @@ def stop(terminal):
 def _stop_alone(t):
     """Stop a command whose helper is gone, with the helper's own checks, and note it in its place."""
     try:
-        gone = t.family.stop(keeper.wait_for(t.command))
+        gone = t.family.stop(keeper.WAIT if t.program else keeper.wait_for(t.command))
         t.state.update(processes=[] if gone else t.family.listed(), stuck=[] if gone else sorted(t.family.known))
         if gone and not t.state["ended"]:
             t.state.update(ended=time.time(), stopped=True)
@@ -408,6 +455,8 @@ def _stop_alone(t):
 def again(terminal):
     """Run it again, as the dictionary has it now."""
     t = _one(terminal)
+    if t.program:
+        raise No("This isn't a saved command. Use the upload card in the chat to try again.")
     return start(t.name, t.about.get("values", {}), reuse=True)
 
 

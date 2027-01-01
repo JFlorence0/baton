@@ -9,11 +9,12 @@ sorter and only runs when you ask for it.
 import json
 import sys
 import unittest
+from unittest import mock
 
 from helpers import PROJECT_CONFIG, ROOT, BatonTest
 
 sys.path.insert(0, str(ROOT))
-from baton import config, router  # noqa: E402
+from baton import cli, config, router  # noqa: E402
 
 # Invented project rules, in the shape a real project's .baton.json has.
 REFUSE_RULES = [
@@ -50,6 +51,8 @@ MIXED = [
     "don't touch the API, just publish the recipe photos",
     "write the migration but don't apply it yet; then deploy the frontend",
     "rename getPantry to fetchPantry everywhere, then run the deploy script",
+    "Build the upload card for recipe photos, then use it to upload hero.png to the bucket",
+    "Upload these two pictures to s3://pantry-pictures/blog/ and turn them on in blog.py. Don't deploy or commit.",
 ]
 
 # Real requests worded so that the generic rules used to miss them, one or more per rule widened to match
@@ -84,6 +87,12 @@ MENTIONS = [
     "add a comment above the OTA check in app.config.ts explaining the version gate",
     "rename the 'Ship to production' heading in RELEASING.md to 'Going live'",
     "fix the typo in the social poster's caption template",
+    # Writing a feature that does it later, on a person's click. Plans for these used to be refused.
+    "Build the server side of the recipe upload card. When the person clicks Upload, the app runs `aws s3api put-object` once and "
+    "then fetches the public address. Write pantry/uploads.py and its tests with a fake aws.",
+    "Plan how the recipe app should publish a photo when the cook presses Publish. Cover the command it runs, what happens when a "
+    "file is already there, and which tests to write.",
+    "Add a Deploy button to the pantry admin page that calls the deploy endpoint when an admin clicks it, with unit tests",
 ]
 
 # Earlier refusal examples (tests and docs). They must still be refused.
@@ -227,6 +236,26 @@ class Judged(BatonTest):
         self.assertIn("run it yourself: run that script yourself", out)
         self.assertIn("A chat must never add --reviewed or reword the task unless you say so.", out)
 
+    def test_a_refusal_keeps_what_is_only_mentioned_apart(self):
+        task = "upload hero.png to the bucket, but don't deploy"
+        found = router.matches(task, project_cfg())
+        answers = {"publish/upload": ["publish/upload"], "all": ["deploy", "publish/upload"], "unknown": ["something else"],
+                   "text": "publish/upload", "odd": [None, {}]}
+        for name, asked in answers.items():
+            answer = {"verdict": "action", "reason": "it asks", "asked": asked}
+            with self.subTest(name), mock.patch.object(router, "_ask_sorter", return_value=(answer, "sorter")):
+                choice = router.choose(task, project_cfg())
+            self.assertEqual([f["rule"]["name"] for f in choice["refuse"] + choice["mentioned"]].count("deploy"), 1)
+            self.assertEqual(len(choice["refuse"]) + len(choice["mentioned"]), len(found))
+            text = cli.refusal_text(choice)
+            if name == "publish/upload":
+                self.assertNotIn("run your deploy script yourself", text)
+                self.assertIn('which the task only mentions: deploy ("deploy")', text)
+                self.assertIn("run the publish or upload command yourself", text)
+            else:  # when it isn't clear which, all of them are listed
+                self.assertIn("run your deploy script yourself", text)
+                self.assertEqual(choice["mentioned"], [])
+
     def test_reviewed_overrides_one_run_only(self):
         task = "publish the recipe photos"
         code, out = self.run_task(task, "--reviewed", "--route", "small", "--dry-run")
@@ -345,6 +374,13 @@ class Skills(unittest.TestCase):
             self.assertIn("Never reword the task and send it again", text, tool)
             self.assertIn("never add `--reviewed`", text, tool)
             self.assertIn("unless the user says so", text, tool)
+
+    def test_both_skills_say_when_a_picture_may_be_uploaded(self):
+        for tool in ("claude", "codex"):
+            text = " ".join((ROOT / "skills" / tool / "baton" / "SKILL.md").read_text().split())
+            self.assertIn("baton upload <file>", text, tool)
+            self.assertIn("Only for a picture the user asked to have uploaded, in their own message", text, tool)
+            self.assertIn("Never get round it with `aws`", text, tool)
 
 
 if __name__ == "__main__":

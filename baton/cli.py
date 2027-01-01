@@ -5,12 +5,13 @@ import os
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
-from . import app, areas, balance, config, dashboard, engine, jobs, launch, measurements, overview, pictures, preferences, proof, reader, replay, router, runs, shortcuts, tools, trial, usage
+from . import app, areas, balance, config, dashboard, engine, jobs, launch, measurements, ollama, overview, pictures, preferences, proof, reader, replay, router, runs, s3, shortcuts, tools, trial, usage
 from .config import ConfigError, describe, plan
-from . import posttests, uploads, watch
+from . import posttests, watch
 
 
 def main(argv=None):
@@ -20,8 +21,14 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     args = parser().parse_args(argv)
     if args.command == "qwen-failures":
+        if args.failure_action in ("repro", "check", "preview", "export"):
+            from . import qwen_reports
+            return qwen_reports.show(args, config.find_project())
         from . import qwen_log
         return qwen_log.show(args, config.find_project())
+    if args.command == "qwen-lessons":
+        from . import qwen_lessons
+        return qwen_lessons.show(args, config.find_project())
     if args.command == "qwen-benchmark":
         from . import benchmark
         try:
@@ -50,6 +57,8 @@ def main(argv=None):
             return background(run_argv(args), runs.new_id(), args.timing)
         if args.command in ("run", "continue"):
             jobs.listen_for_stop()
+            if not args.background and not getattr(args, "dry_run", False):  # one started in the background checks for itself
+                warn_local(cfg)
         code = COMMANDS[args.command](args, project, cfg)
     except (ConfigError, tools.ToolMissing, pictures.NotAPicture) as e:
         print(f"baton: {e}")
@@ -60,6 +69,13 @@ def main(argv=None):
     if os.environ.get("BATON_JOB"):
         (jobs.folder() / f"{os.environ['BATON_JOB']}.exit").write_text(str(code))
     return code
+
+
+def warn_local(cfg):
+    """Say what's wrong with the local model, if this project uses it. Only advice: the run goes on, and falls back as always."""
+    problem = ollama.problem(config.local_model(cfg)["name"]) if config.uses_local(cfg) else None
+    if problem:
+        print(f"baton: {problem}", file=sys.stderr, flush=True)
 
 
 def keep_files_private():
@@ -122,7 +138,6 @@ def parser():
     run.add_argument("--touches", type=touches, default=[], help=argparse.SUPPRESS)
     run.add_argument("--exact-replacement", type=shortcuts.decode, help=argparse.SUPPRESS)
     run.add_argument("--routing-policy", type=preferences.decode, help=argparse.SUPPRESS)
-    run.add_argument("--s3-approval", help=argparse.SUPPRESS)  # chat containing this job's approved refusal
     run.add_argument("--reviewed", action="store_true",
                      help="you checked a refused task and it only mentions the action: run it anyway, this once")
     cont = sub.add_parser("continue", help="pick up the latest unfinished run here, or a given one")
@@ -152,16 +167,61 @@ def parser():
     again = sub.add_parser("trial-replay", help="how many past jobs the Qwen trial would have taken; it only reads, and starts nothing")
     again.add_argument("--settings", metavar="FILE", help="a JSON file with trial settings to use for every project, instead of each project's own")
     again.add_argument("--list", action="store_true", help="also print the jobs that would qualify")
-    failures = sub.add_parser("qwen-failures", help="manage this project's private Qwen failure history")
-    failures.add_argument("failure_action", choices=("init", "list", "sync"))
-    bench = sub.add_parser("qwen-benchmark", help="compare synthetic Qwen cases offline or with a local Ollama model")
+    failures = sub.add_parser("qwen-failures", help="manage this project's private Qwen failure history",
+                              description="Baton starts the private log on the first completed Qwen attempt or at init, "
+                                          "including supported visible history. Binning hides cases. Clearing removes "
+                                          "their evidence and recipes while retaining numeric usage.",
+                              epilog="Use synthetic data only. Inspect preview before export. Nothing is submitted.")
+    failure_actions = failures.add_subparsers(dest="failure_action", required=True)
+    failure_actions.add_parser("init", help="start now and include supported visible history")
+    failure_actions.add_parser("list", help="show current visible cases")
+    failure_actions.add_parser("sync", help="reconcile visible history and regenerate QWEN_FAILURES.md")
+    repro = failure_actions.add_parser("repro", help="save or replace a synthetic recipe for a case",
+                                       description="Use a full case ID and a version 1 synthetic JSON recipe. "
+                                                   "Descriptions appear in the report. Leave private details out.")
+    repro.add_argument("case_id", metavar="CASE_ID")
+    repro.add_argument("--from", dest="recipe_file", type=Path, required=True, metavar="FILE")
+    check = failure_actions.add_parser("check", help="run the offline verifier on a synthetic reproduction")
+    check.add_argument("case_id", metavar="CASE_ID")
+    preview = failure_actions.add_parser("preview", help="preview selected cases and get a confirmation digest",
+                                         description="Select 1 to 40 distinct full case IDs. Read Markdown on stdout "
+                                                     "and the confirmation digest on stderr.")
+    preview.add_argument("case_ids", nargs="+", metavar="CASE_ID")
+    export = failure_actions.add_parser("export", help="write the confirmed report to stdout",
+                                        description="Repeat the same full IDs in preview order and confirm its digest. "
+                                                    "Export writes only to stdout. Verify the tracker before sharing.")
+    export.add_argument("case_ids", nargs="+", metavar="CASE_ID")
+    export.add_argument("--confirm", required=True, metavar="PREVIEW_DIGEST")
+    lessons = sub.add_parser("qwen-lessons", help="manage lessons for Qwen from this project's confirmed corrections",
+                             description="Inspect checked hosted corrections with show. Approval needs favorable local "
+                                         "measurements from qwen-benchmark --lessons --live and current hosted evidence.")
+    lesson_actions = lessons.add_subparsers(dest="lesson_action", required=True)
+    lesson_actions.add_parser("list", help="show current lessons and which of them are in use")
+    for name, text in (("show", "show one lesson and its evidence"),
+                       ("approve", "apply to matching jobs until disabled, the trial ends or evidence goes stale"),
+                       ("disable", "remove guidance for subsequent jobs and keep the history")):
+        lesson_actions.add_parser(name, help=text, description=text).add_argument("lesson_id", metavar="LESSON_ID")
+    bench = sub.add_parser("qwen-benchmark", help="compare synthetic Qwen cases offline or with a local Ollama model",
+                           epilog="Simulations cannot establish improvement. No hosted calls or automatic activation. "
+                                  "With quick_repair enabled, every eligible omission gets one correction. "
+                                  "Observed controls come from matching jobs while it was off.")
     mode = bench.add_mutually_exclusive_group()
     mode.add_argument("--failures", action="store_true", help="only summarize visible failures in this project")
     mode.add_argument("--show", action="store_true", help="only inspect previous proposals and check for stale settings")
     mode.add_argument("--live", action="store_true", help="use local Ollama instead of scripted responses")
+    experiment = bench.add_mutually_exclusive_group()
+    experiment.add_argument("--lessons", action="store_true", help="pair each lesson with its control and save proof (approval needs --live)")
+    experiment.add_argument("--repair", action="store_true",
+                            help="compare immediate handoff with one correction, and show recorded results")
     bench.add_argument("--fixture", type=Path, help="a sanitized JSON case list")
     bench.add_argument("--repeat", type=int, default=2, help="paired repetitions, 1 to 20")
     bench.add_argument("--minutes", type=int, default=3, help="candidate local budget, 1 to 60 whole minutes")
+    upload = sub.add_parser("upload", help="put one picture at an allowed S3 address and check it's live, never over a different file",
+                            description="Only for a picture the person asked to have uploaded. The address must be under "
+                                        "the project's upload_destinations. A different file already there is never replaced.")
+    upload.add_argument("file", help="a picture in the project, in ~/Downloads, or attached to this project's Claude Code chat")
+    upload.add_argument("to", help="s3://bucket/folder/name.webp, or a folder ending in / to keep the file's name")
+    upload.add_argument("--dry-run", action="store_true", help="check the file and the address, and send nothing")
     sub.add_parser("areas",help="the project's map: where each area lives, and entries that no longer exist")
     page = sub.add_parser("app", help="a page on this computer to chat, start jobs and watch them live")
     one = page.add_mutually_exclusive_group()
@@ -174,11 +234,6 @@ def parser():
 
 def cmd_run(args, project, cfg):
     exact = getattr(args, "exact_replacement", None)
-    approved = None
-    if getattr(args, "s3_approval", None) is not None:
-        if not args.reviewed or args.plan_only or args.repair or exact:
-            raise ConfigError("S3 approval applies only to the reviewed job, never a plan, repair or exact replacement.")
-        approved = uploads.for_job(args.s3_approval, project, runs.this_id(), args.task)
     if exact:
         if (args.route != "bulk" or args.touches != list(exact["files"]) or args.plan_only
                 or args.picture or args.repair or args.task != shortcuts.task(exact)):
@@ -203,6 +258,7 @@ def cmd_run(args, project, cfg):
     if choice["refuse"]:
         print(refusal_text(choice))
         return 3
+    choice["routing_policy"] = getattr(args, "routing_policy", None) or preferences.validate(None)
     if exact:
         try:
             shortcuts.pending(reader.Project(project, tools.baton_home()), exact)
@@ -211,6 +267,17 @@ def cmd_run(args, project, cfg):
         choice["exact_replacement"] = exact
         if choice["sensitive"] or any(trial._blocked(text) for text in [*exact["files"], exact["old"], exact["new"], plan_text]):
             choice["sensitive"] = choice["sorter_sensitive"] = True
+        elif trial.could_take(cfg, dict(choice, project=str(project), touches=args.touches, plan_text=plan_text, part_of_plan=args.part)):
+            # Naming the route skipped the sorter, and the trial needs its word that the job isn't sensitive.
+            # Not when Fastest keeps the job hosted whatever the sorter says.
+            choice["kept_hosted"] = preferences.kept_hosted(cfg, project, dict(choice, touches=args.touches), plan_text, args.part)
+            if not choice["kept_hosted"]:
+                choice, said = router.clear(choice, cfg, PART if args.part else plan_text, args.reviewed)
+                choice["timing"]["routing_ended"] = measurements.now()
+                if choice["refuse"]:
+                    print(refusal_text(choice))
+                    return 3
+                print(said)
     for note in choice["notes"]:
         print(note)
     route = cfg["routes"][choice["route"]]
@@ -226,7 +293,6 @@ def cmd_run(args, project, cfg):
     choice["areas"] = areas.look_up(names, cfg, project)
     for text in areas.lines(choice["areas"], how):
         print(text)
-    choice["routing_policy"] = getattr(args, "routing_policy", None) or preferences.validate(None)
     balanced = balance.decide(cfg, choice["route"], project, args.no_balance, pictures=bool(loaded))
     if balanced["line"]:
         print(balanced["line"])
@@ -254,8 +320,6 @@ def cmd_run(args, project, cfg):
             print(f"after {cfg['failed_checks_before_escalate']} failed checks: {describe(up) if up else 'stop'}")
         return 0
     choice["touches"] = args.touches
-    if approved:
-        choice["approved_s3"] = approved
     return engine.start(cfg, project, choice, plan_text, balanced, loaded, args.plan_only, planned_by(args.plan) if args.part else None,
                         args.keep_going, repairs)
 
@@ -270,7 +334,7 @@ def planned_by(path):
 
 
 def refusal_text(choice):
-    """Every match with its exact words, and each rule's command once. Nothing is retried or reworded."""
+    """Every match with its exact words, and the command once for each rule the task asks for. Nothing is retried or reworded."""
     lines = [f"baton → refused: {choice['reason'].rstrip('.')}.", "What it matched, and what to run yourself:"]
     found = choice["refuse"]
     for name in dict.fromkeys(f["rule"]["name"] for f in found):
@@ -278,6 +342,8 @@ def refusal_text(choice):
         words = [router.quoted(f["words"], f.get("where")) for f in same if f["words"] is not None]
         lines.append(f"  {name}" + (f": {', '.join(words)}" if words else ""))
         lines.append(f"    run it yourself: {same[0]['rule']['command']}")
+    if choice.get("mentioned"):
+        lines.append(f"It also matched these, which the task only mentions: {router.listing(choice['mentioned'])}")
     lines.append("Baton doesn't do these, and won't retry. If the task only mentions them, you can send it again\n"
                  "with --reviewed, for that one run. A chat must never add --reviewed or reword the task unless you say so.")
     return "\n".join(lines)
@@ -397,8 +463,6 @@ def run_argv(args):
     if getattr(args, "exact_replacement", None):
         flags.append(shortcuts.argument(args.exact_replacement))
     flags += preferences.flags(getattr(args, "routing_policy", None))
-    if getattr(args, "s3_approval", None) is not None:
-        flags.append("--s3-approval=" + args.s3_approval)
     flags += (["--reviewed"] if args.reviewed else []) + picture_flags(args)
     return ["run"] + flags + ["--", args.task]
 
@@ -546,8 +610,39 @@ def show(cmd):
     return shlex.join(out)
 
 
+def cmd_upload(args, project, cfg):
+    """One picture to S3, for a person who asked for it in a chat or types it. 0 only when its public address shows it."""
+    try:
+        file = s3.take(args.file, project, attached=True)
+        place = s3.destination(cfg, args.to, file["name"], file["type"])
+    except s3.Problem as e:
+        print(f"baton: {e}")
+        return 2
+    print(f"baton: {file['file']} ({file['width']}x{file['height']}, {file['size']:,} bytes) → {place['to']}", flush=True)
+    if args.dry_run:
+        print(f"dry run: nothing was sent. Its public address would be {place['public']}")
+        return 0
+    with tempfile.TemporaryDirectory(prefix="baton-upload-") as folder:
+        body = Path(folder) / "picture"  # the bytes that were checked, whatever happens to the file meanwhile
+        body.write_bytes(file["data"])
+        ended = s3.outcome(s3.send(s3.command(place["bucket"], place["key"], body, file["type"], cache_control=place["cache_control"])))
+    if ended not in ("sent", "exists"):
+        print(f"baton: the upload failed.\n{ended[1]}")
+        return 1
+    why = s3.same(place["public"], file["data"])
+    if why and ended == "exists":
+        print(f"baton: not uploaded. Something is already at {place['to']}, and it isn't confirmed to be this picture: {why}\n"
+              "baton upload never replaces a file. Use another name, or replace it yourself.")
+        return 1
+    if why:
+        print(f"baton: it was sent, but {place['public']} doesn't show it yet: {why}")
+        return 1
+    print(f"{'Already there, the same picture' if ended == 'exists' else 'Uploaded'}, and live: {place['public']}")
+    return 0
+
+
 COMMANDS = {"run": cmd_run, "test": cmd_test, "continue": cmd_continue, "status": cmd_status, "stats": cmd_stats, "wait": cmd_wait, "stop": cmd_stop,
-            "usage": cmd_usage, "show": cmd_show, "dismiss": cmd_dismiss, "dashboard": cmd_dashboard, "app": cmd_app, "areas": cmd_areas}
+            "usage": cmd_usage, "show": cmd_show, "dismiss": cmd_dismiss, "dashboard": cmd_dashboard, "app": cmd_app, "areas": cmd_areas, "upload": cmd_upload}
 
 if __name__ == "__main__":
     sys.exit(main())

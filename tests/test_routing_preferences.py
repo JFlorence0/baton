@@ -5,7 +5,7 @@ import time
 from unittest import mock
 
 import test_onward
-from helpers import BatonTest, FAKES
+from helpers import BatonTest, FAKES, LOCAL
 from test_ollama_chat import ChatPage, LOCAL, QUESTION
 from test_ollama_protocol import end, frame, stream
 from test_onward import Pretend, block, job, parts
@@ -18,7 +18,7 @@ PREFER_FLAG = preferences.flags(PREFER)[0]
 
 
 def row(local, hosted, n=10, **more):
-    return dict(dict(type="bulk", route="bulk", files=0, handling="ordinary", window=None, model="qwen3.8:27b default",
+    return dict(dict(type="bulk", route="bulk", files=0, handling="ordinary", window=None, model=LOCAL,
                      hosted_plan="gpt-6-luna medium", attempts=n, finished=n, time=dict(n=n, median=local), hosted_time=dict(n=n, median=hosted)), **more)
 
 
@@ -153,7 +153,7 @@ class TrialJob(BatonTest):
     def test_fastest_without_evidence_keeps_an_eligible_job_hosted(self):
         cfg = config.load(self.project)
         choice = router.choose("Update the introduction in docs/intro.md", cfg, "feature")
-        choice.update(touches=["docs/intro.md"], routing_policy=preferences.validate({"mode": "fastest"}))
+        choice.update(sorter_sensitive=False, touches=["docs/intro.md"], routing_policy=preferences.validate({"mode": "fastest"}))
         with mock.patch.object(tools, "missing", return_value=None):
             self.assertEqual(engine.start(cfg, self.project, choice), 0)
         state = self.state()

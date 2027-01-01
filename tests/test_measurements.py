@@ -40,7 +40,7 @@ class Journey(unittest.TestCase):
 
         def sort(*args):
             self.at += 2
-            return json.dumps(dict(route="feature", sure=True, reason="sorter sentinel")), None, usage(10)
+            return json.dumps(dict(route="feature", sure=True, sensitive=False, reason="sorter sentinel")), None, usage(10)
 
         def queued(run, key, plan, *args, **kwargs):
             if key == "trial":  # Part 3 supplies the queue, here it waits exactly five seconds

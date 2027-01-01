@@ -34,7 +34,7 @@ import os
 import re
 import time
 
-from . import changes, config, footprint, jobs, local_queue, measurements, pilot, preferences, prompts, qwen_log, review, reviewed, runs, testruns, tools, trial, workers
+from . import blocked, changes, config, footprint, jobs, local_log, local_queue,measurements, pilot, preferences, prompts, qwen_lessons, qwen_log, qwen_repair, review, reviewed, runs, test_commands, testruns, tools, trial, workers
 from .config import describe
 
 QWEN_FINDINGS = "the independent review found problems in Qwen's work"
@@ -96,8 +96,6 @@ def start(cfg, project, choice, plan_text="", balanced=None, loaded=(), plan_onl
         run.state["unsure"] = choice["unsure"]  # what the sorter hesitated between, and what kept it on the stronger one
     if plan_only:
         run.state["plan_only"] = True
-    elif choice.get("approved_s3") and not repairs and not want["exact_replacement"]:
-        run.state["approved_s3"] = choice["approved_s3"]  # same scope for every worker in this run
     if plan_from:
         run.state["part_of_plan"] = plan_from
     if keep_going:
@@ -367,6 +365,7 @@ def _resume(cfg, run, answer, switch, loaded, stronger, on):
             footprint.end(run)
         if last.get("local_session"):
             last["exit_confirmed"] = True
+            qwen_repair.finish(run, last)
             if last.get("qwen_log_version") and last.get("outcome") is None and not last.get("trial"):
                 last["outcome"] = "interrupted"
             if last.get("under_way"):
@@ -379,7 +378,8 @@ def _resume(cfg, run, answer, switch, loaded, stronger, on):
     if jobs.stop_reviewer(s):
         print("baton: its reviewer was still running without baton, so it was stopped first.")
     trial.interrupt_shadow(run)
-    if not needs_grade(s):
+    asked = answer or switch or stronger or on  # for more than the grade that finished work still lacks
+    if not needs_grade(s) or asked and s["attempts"][-1]["outcome"] == "done":
         trial.interrupt_worker(run)
     if bypassed(s):
         # A paused provider may have reset. Check the current limits again
@@ -667,11 +667,13 @@ def drive(run, cfg, prompt, resume, *, allow_trial=True, dispatch_reason=""):
                 last = s["attempts"][-1]
                 if not last["outcome"]:
                     last.update(outcome="interrupted", detail="The local worker was interrupted")
-                trial_result(run, cfg, last)
+                if trial_result(run, cfg, last) == "done":
+                    return accepted(run, last)
             return drive_on(run, cfg, prompt, resume, turn, reserve, allow_trial=allow_trial, dispatch_reason=dispatch_reason)
     except KeyboardInterrupt:  # Ctrl-C or `baton stop`, wherever it was: save it so it can be picked up
         local_queue.interrupted(s, jobs.stopped(run)[0])
         last = (s["attempts"] or [{}])[-1]
+        qwen_repair.finish(run, last)
         if last.get("local_session") and not last.get("exit_confirmed") and not (run.dir / "stop").exists():
             return finish(run, "interrupted", "Work saved. Could not confirm that the local worker stopped.",
                           handoff_blocked=True)
@@ -683,13 +685,22 @@ def drive(run, cfg, prompt, resume, *, allow_trial=True, dispatch_reason=""):
 
 
 def needs_grade(s):
-    """Resume an interrupted failure before transfer, never replay a launched judgment."""
+    """Resume an interrupted failure, or a verified correction, before transfer. Never replay a launched judgment."""
     last = (s["attempts"] or [{}])[-1]
     event = last.get("trial")
     return (last.get("local_session") and last.get("exit_confirmed") and event
-            and last.get("outcome") != "done" and event["reviewer"]["status"] == "pending"
+            and (last.get("outcome") != "done" or (event.get("quick_repair") or {}).get("outcome") == "verified")
+            and event["reviewer"]["status"] == "pending"
             and not s.get("trial_review") and not any(
                 r.get("trial_event_id") == event["event_id"] for r in s.get("reviews", [])))
+
+
+def accepted(run, att):
+    """Qwen's work passed its grade. It's done, unless its files changed since."""
+    if problem := footprint.transfer_problem(run, att):
+        pilot.withdraw(run, att)
+        return finish(run, "interrupted", problem, handoff_blocked=True)
+    return finish(run, "done", "")
 
 
 def bypassed(s):
@@ -697,14 +708,38 @@ def bypassed(s):
     return info.get("bypass") and info.get("after", 0) == len(s["attempts"])
 
 
+def announce(run):
+    """One line in the job's log for the local attempt that has just ended."""
+    at, atts = getattr(run, "local_pending", None), run.state["attempts"]
+    if at is None or at >= len(atts) or not atts[at].get("local_run"):
+        return
+    run.local_pending = None
+    local_log.finish(atts[at])
+    run.save()
+    print(f"baton: local model {local_log.figures(atts[at]['local_run'])}", flush=True)
+
+
 def local_attempt(run, key, plan, prompt, session, cfg, *args, **kwargs):
+    run.local_pending = len(run.state["attempts"])
     task_type = (kwargs.get("trial_event") or {}).get("task_type") or ""
-    with local_queue.supervise(run, f"run|{run.state['route']}|{task_type}|{plan['model']} {plan['effort']}") as request:
+    work = f"run|{run.state['route']}|{task_type}|{plan['model']} {plan['effort']}"
+    with local_queue.supervise(run, work, local_log.queued(plan, cfg)) as request:
         if request is None:
             return None
         if kwargs.get("trial_event") and not trial.active(cfg):
             request.reason = "trial_expired"
             return None
+        if kwargs.get("trial_event") and session is None and not kwargs.get("fixes"):
+            event, scope = kwargs["trial_event"], kwargs.get("worker_scope")
+            # Chosen only now, so a lesson disabled while this job waited for its turn isn't used.
+            if lessons := qwen_lessons.for_worker(run, cfg, event, scope):
+                prompt = prompts.worker(run, plan, cfg, targets=scope["targets"], lessons=[r["action"] for r in lessons])
+                event["lessons"] = qwen_lessons.applied(lessons)
+            repair = qwen_repair.decide(run, cfg, key, plan, event, scope, request)
+            if repair:
+                kwargs["repair"] = repair
+            if run.state.get("exact_replacement") and (repair or lessons or pilot.on(cfg)):
+                event["rules_version"] = pilot.rules_version(run.state, plan, prompt)
         att = workers.attempt(run, key, plan, prompt, session, cfg, *args, request=request, **kwargs)
         if att is None:
             return None
@@ -842,14 +877,12 @@ def drive_on(run, cfg, prompt, resume, turn, reserve, *, allow_trial=True, dispa
             turn.release()
         reserve(bool(scope) or plan["tool"] == "ollama")
         if scope:
-            local = config.plan(trial.QWEN, cfg)
+            local = config.plan(config.local_plan(cfg), cfg)
             told = prompts.worker(run, local, cfg, targets=scope["targets"])
             event = trial.begin(cfg, "worker", scope["task_type"], run.id, attempt=len(s["attempts"]) + 1)
             if event is None:
                 allow_trial = False
                 continue
-            if s.get("exact_replacement") and pilot.on(cfg):
-                event["rules_version"] = pilot.rules_version(s, local, told)
             try:
                 att = local_attempt(run, "trial", local, told, None, cfg, turn, live=run.live,
                                     worker_scope=scope, trial_event=event)
@@ -857,11 +890,10 @@ def drive_on(run, cfg, prompt, resume, turn, reserve, *, allow_trial=True, dispa
                 trial.exclusion(run, cfg, plan, "ollama_unavailable", at)
                 allow_trial = False
                 continue
-            if att and trial_result(run, cfg, att) == "done":
-                if problem := footprint.transfer_problem(run, att):
-                    pilot.withdraw(run, att)
-                    return finish(run, "interrupted", problem, handoff_blocked=True)
-                return finish(run, "done", "")
+            done = att and trial_result(run, cfg, att) == "done"
+            announce(run)  # after the grade, which can change the result
+            if done:
+                return accepted(run, att)
             allow_trial = False
             continue
         session = s["sessions"].get(key) if resume else None
@@ -895,6 +927,7 @@ def drive_on(run, cfg, prompt, resume, turn, reserve, *, allow_trial=True, dispa
                                     dispatch_reason=dispatch_reason)
                 if att is None:
                     continue
+                announce(run)
             else:
                 att = workers.attempt(run, key, plan, told, session, cfg, turn, shown, run.live, bool(fixing),
                                       dispatch_reason=dispatch_reason)
@@ -905,6 +938,10 @@ def drive_on(run, cfg, prompt, resume, turn, reserve, *, allow_trial=True, dispa
         dispatch_reason = ""
         if att.get("warning") and att["warning"] not in s["warnings"]:
             s["warnings"].append(att["warning"])
+        if (failed := blocked.settle(run, cfg, att)) and not to_check(run, testruns.result(run, cfg["test_command_pattern"])):
+            att.update(outcome="checks_failed", detail="Codex's sandbox blocks these tests, and they failed when baton ran them: "
+                                                       + short("; ".join(t["command"] for t in failed), 200))
+            run.save()
         outcome = att["outcome"]
 
         if plan["tool"] == "ollama" and not fixing and (why := weak(run, cfg, att)):
@@ -1021,8 +1058,7 @@ def drive_on(run, cfg, prompt, resume, turn, reserve, *, allow_trial=True, dispa
 
         if outcome == "missing":
             s["missing"] = att["missing"]
-            permission = "Baton allowed this S3 upload. " if s.get("approved_s3") else ""
-            return finish(run, "not_finished", f"{permission}{describe(plan)} stopped, because something it needs isn't here: {att['detail'].rstrip('.')}. "
+            return finish(run, "not_finished", f"{describe(plan)} stopped, because something it needs isn't here: {att['detail'].rstrip('.')}. "
                                                "Baton didn't try again or move it to a stronger model, because that wouldn't help. "
                                                "Once it's there, `baton continue` carries on from here.")
 
@@ -1094,6 +1130,17 @@ def trial_result(run, cfg, att):
     event = att["trial"]
     slot = qwen_successor(cfg, run.state)
     hosted = config.plan(cfg["routes"][run.state["route"]][slot], cfg) if slot else None
+    if (not att["files"] and not any(m.strip() for m in att["messages"])
+            and not (event.get("quick_repair") or {}).get("initial_failure")):
+        why = trial.no_output(event, att.get("stopped") or event.get("stopped") or att["outcome"])
+        trial.worker_outcome(event, why, hosted)
+        att["handoff"] = why
+        if att["outcome"] == "done":
+            att.update(outcome="not_finished", detail=why)
+        run.save()
+        qwen_log.capture(run.state)
+        return "handoff"
+    test_commands.run_checks(run, cfg, att)
     why = trial_problem(run, cfg, att)
     if "pilot" not in event:
         pilot.decide(run, cfg, att, why)  # e.g. resuming an interrupted failure
@@ -1183,6 +1230,9 @@ def finish(run, status, message, *, handoff_blocked=False):
         run.state["handoff_blocked"] = True
     if review.fixing(run.state):  # stopped in the middle of fixing
         review.after_fix(run, review.fixing(run.state))
+    announce(run)  # an attempt that was stopped or interrupted
+    for att in run.state["attempts"]:
+        local_log.finish(att)
     footprint.end(run)
     if getattr(run, "live", None):
         run.live.close()
@@ -1193,6 +1243,7 @@ def finish(run, status, message, *, handoff_blocked=False):
     trial.record_takeovers(run.state, status)
     if status == "done" and run.state.get("repairs"):
         pilot.corrected(run)
+        qwen_lessons.record_repair(run)
     if status == "done" and run.state.get("plan_only"):
         run.plan_path.write_text(plan_of(run) + "\n")
     measurements.terminal(run.state, status)
@@ -1252,7 +1303,7 @@ def report(run, cfg=None):
     t = next(testruns.observed(reversed(tests), pattern), None) if tests else None
     if t:
         result = "not run after the change" if t["before_edits"] and files else ("FAILED" if t["failed"] else "passed")
-        lines.append(f"tests: last run {result}: {short(t['command'])}")
+        lines.append(f"tests: last run {result}: {short(t['command'])}{runs.OUTSIDE if t.get('outside') else ''}")
     at = len(lines)  # where the review goes, once it's known how much room there is
     if s["status"] == "done" and s.get("check"):
         lines.append(f"check a test: {', '.join(s['check'])[:300]} (the worker reports it was failing before; baton didn't see that)")

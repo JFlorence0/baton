@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from app_helpers import wait_for
-from helpers import BatonTest, FAKES, ROOT
+from helpers import BatonTest, FAKES, LOCAL_MODEL, OTHER_MODEL, ROOT
 from picture_helpers import png
 from test_ollama_protocol import MODEL, SHOW, end, frame, read, stream
 
@@ -159,7 +159,8 @@ class Scoped(BatonTest):
         self.assertFalse(list(moved.glob(".baton-*")))
 
     def test_isolated_worker_attempt_preserves_partial_work_and_records_denial(self):
-        self.set_config(qwen_trial={"starts_at": "2026-12-31T00:00:00Z", "writing_paths": ["docs/"], "frontend_paths": ["ui/"]})
+        self.set_config(qwen_trial={"starts_at": "2026-12-31T00:00:00Z", "writing_paths": ["docs/"],
+                                    "frontend_paths": ["ui/"], "quick_repair": True})
         cfg = config.load(self.project)
         plan = config.plan(LOCAL, cfg)
         original = tools.worker_command
@@ -167,6 +168,7 @@ class Scoped(BatonTest):
 
         def command(*args, **kwargs):
             cmd = original(*args, **kwargs)
+            self.assertNotIn("quick_repair", json.loads(cmd[-1]))  # no policy for ordinary or non-exact work
             cmd[2:3] = [str(FAKES / "ollama.py"), str(replies)]
             return cmd
 
@@ -174,6 +176,7 @@ class Scoped(BatonTest):
         with mock.patch.dict(os.environ, self.env()), mock.patch.object(tools, "worker_command", command), \
                 mock.patch.object(runs, "started_at", return_value="test"):
             run = runs.Run.create(self.project, "Edit docs/a.md", "small", "test")
+            run.state["sorter_sensitive"] = False
             scope, why = trial.worker_scope(cfg, run.state)
             self.assertIsNone(why)
             replies.write_text(json.dumps([SHOW, calls(
@@ -328,14 +331,14 @@ class Local(BatonTest):
             self.assertFalse(self.state()["limits"] or self.calls())
 
     def test_planning_cannot_write_or_run_commands(self):
-        offline(self, *([SHOW, calls((name, args))] for name, args in [
+        offline(self, *([SHOW] + [calls((name, args))] * 3 for name, args in [
             ("edit_file", {"path": "x", "old": "", "new": "yes"}),
             ("save_progress", {"file": "note.md", "content": "x"}),
             ("run_command", {"command": TEST})]), [SHOW, done("A safe plan")])
         for _ in range(3):
             code, out = self.job("--plan-only")
             self.assertEqual(code, 1, out)
-            self.assertIn("unexpected tool", out)
+            self.assertIn("Unknown tool", out)
             self.assertFalse((self.project / "x").exists() or (self.runs()[-1] / "note.md").exists())
         self.assertEqual(self.job("--plan-only")[0], 0)
         self.assertIn("A safe plan", (self.runs()[-1] / "plan.md").read_text())
@@ -403,7 +406,7 @@ class Local(BatonTest):
         offline(self, [SHOW, done("NEEDS_DECISION: Which fruit?")])
         self.scenario(codex=["ok"])
         self.assertEqual(self.job()[0], 10)
-        self.route("ollama:qwen3.8:Q8_0 default", "gpt-6-luna medium")
+        self.route(f"ollama:{OTHER_MODEL} default", "gpt-6-luna medium")
         code, out = self.baton("continue", "Pears")
         self.assertEqual(code, 0, out)
         self.assertEqual([a["tool"] for a in self.state()["attempts"]], ["ollama", "codex"])

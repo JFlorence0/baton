@@ -20,8 +20,8 @@ import threading
 import time
 import traceback
 
-from . import card, carry, chatsize, checklist, config, deleting, jobs, limits, local_queue, measurements, ollama, onward, pictures, planning, posttests, preferences, progress,prompts, resets, review, router, runs, search, shortcuts, tools, trial, watch, workers
-from . import qwen_log, uploads
+from . import card, carry, chatsize, checklist, config, deleting, jobs, limits, local_log, local_queue, measurements, ollama, onward, pictures, planning, posttests, preferences, progress,prompts, resets, review, router, runs, search, shortcuts, tools, trial, watch, workers
+from . import qwen_failures, qwen_lessons, qwen_log, test_commands, uploads
 from .workers import more_than_reading
 
 NEWS_MAX = 60000     # characters of earlier conversation a session is given
@@ -32,7 +32,7 @@ AT_ONCE = 5          # jobs one answer may start
 TEXT_MAX = 100000    # characters in one message or task: it's handed to baton as an argument, and those have a limit
 NO_SHORTCUT = object()
 REQUEST = re.compile(r"^[ \t]*```[ \t]*baton-job[ \t]*\n(.*?)^[ \t]*```[ \t]*$\n?", re.M | re.S)
-UNFINISHED = re.compile(r"^[ \t]*```[ \t]*baton-(?:job|parts|ask|change)\b.*\Z", re.M | re.S)
+UNFINISHED = re.compile(r"^[ \t]*```[ \t]*baton-(?:job|parts|ask|change|upload)\b.*\Z", re.M | re.S)
 LOST = re.compile(r"no conversation found|no rollout found|thread not found", re.I)
 
 
@@ -47,6 +47,7 @@ class Chats:
         self.heard = lambda chat, what, job=None: None  # told when an answer ends, and what a chat that keeps going has to say; see sounds.py
         self.whole = set()  # chats that are being changed in several steps, and saved once at the end
         self.onward = onward.Onward(self, clock)
+        self.uploads = uploads.Uploads(self, clock)
         self.moving = set()  # jobs the page is stopping or picking up right now, so what they were isn't news
         self.talking = {}  # chat id -> {"proc", "stopped", "reading"} while its model answers
         self.folder = runs.home() / "chats"
@@ -161,9 +162,13 @@ class Chats:
         with self.lock:
             return {m["job"]: chat for chat in self.all.values() for m in chat["messages"] if m["kind"] == "job"}
 
-    def chat_activity(self, project, model, report=None):
+    def chat_activity(self, project, report=None):
         """New turns carry their own outcome. Older chats only prove attributed replies."""
-        replies = rerouted = 0
+        def local(name):
+            if isinstance(name, str) and name.startswith("ollama:"):
+                return qwen_failures.model_tag(name.removeprefix("ollama:").removesuffix(" default"))
+
+        models = {}
         with self.lock:
             for chat in self.all.values():
                 if chat["project"] != project:
@@ -174,17 +179,17 @@ class Chats:
                 for m in chat["messages"]:
                     if m["kind"] == "nudge" or (m["kind"] == "you" and not m.get("direct")):
                         record = m.get("local_chat", {})
-                        tracked = record.get("model") == model
-                        if tracked:
-                            replies += record.get("outcome") == "local"
-                            rerouted += record.get("outcome") == "rerouted"
-                    elif not tracked and m["kind"] == "chat" and m.get("model") == model:
-                        replies += 1
+                        tracked = local(record.get("model"))
+                        if tracked and record.get("outcome") in ("local", "rerouted"):
+                            watch.count_model(models, tracked, record["outcome"])
+                    elif not tracked and m["kind"] == "chat" and (model := local(m.get("model"))):
+                        watch.count_model(models, model, "local")
             if report and (report.has("chat") or report.comparison):
                 for chat in self.all.values():
                     if chat["project"] == project:
                         hosted_history(chat, report)
-        return {"chat_replies": replies, "chat_rerouted": rerouted}
+        return dict(chat_replies=sum(row["local"] for row in models.values()),
+                    chat_rerouted=sum(row["rerouted"] for row in models.values()), chat_models=models)
 
     def listed(self, project, briefs, every=None):
         """This project's chats for the list, newest first, each with its jobs, newest first."""
@@ -198,8 +203,8 @@ class Chats:
 
     @staticmethod
     def busy_itself(chat):
-        """Whether baton is at work here, also between two of its jobs, or on putting files back."""
-        return bool(onward.active(chat) and not chat.get("paused")) or deleting.undo_state(chat) in deleting.AT_WORK
+        """Whether baton is at work here, also between two of its jobs, or on putting files back or a picture on S3."""
+        return bool(onward.active(chat) and not chat.get("paused")) or deleting.undo_state(chat) in deleting.AT_WORK or bool(uploads.moving(chat))
 
     def search(self, project, asked):
         """Where these words are in this project's saved chats, with the titles their jobs' cards have."""
@@ -219,16 +224,14 @@ class Chats:
                 models = {"first": "none", "backup": "none"}
                 key, why = "first", ""
             hidden = ("flags", "by", "tell", "local_chat", "qwen_trial", "trial_exclusion", "trial_note",
-                      "timing", "attempts", "stop_requested", "s3_refusal")
+                      "timing", "attempts", "stop_requested", "s3_refusal", "approved_s3")
             size = self.size(chat)
             talk = self.talking.get(chat_id, {})
             reading, active = talk.get("reading", []), talk.get("model")
             messages = []
             turns = {}
             for m in chat["messages"]:
-                shown = {k: v for k, v in m.items() if k not in hidden}
-                if m["kind"] == "refused" and not m.get("done"):
-                    shown["s3_offer"] = uploads.offer(m)
+                shown = {k: v for k, v in (uploads.shown(m) if m["kind"] == "upload" else m).items() if k not in hidden}
                 if event := m.get("qwen_trial"):
                     line = progress.chat_result(event, m is talk.get("turn"))
                     if line:
@@ -275,7 +278,7 @@ class Chats:
         found = {r.id: r for r in self.watch.runs()}
         talk = [m for m in chat["messages"] if m["kind"] == "chat" or (m["kind"] == "you" and not m["direct"])]
         parts = checklist.shown(chat, self.watch) or {"parts": []}
-        return not (chat["busy"] or onward.active(chat) or self.onward.asks(chat) or self.still_going(chat, found, ()) or self.needing(chat, found)
+        return not (chat["busy"] or onward.active(chat) or self.onward.asks(chat) or uploads.moving(chat) or self.still_going(chat, found, ()) or self.needing(chat, found)
                     or any(m["kind"] == "held" and not m.get("done") for m in chat["messages"]) or planning.unused(chat)
                     or (talk and talk[-1]["kind"] == "chat" and chatsize.asks(talk[-1]["text"]))
                     or any(p["state"] != "done" for p in parts["parts"]))
@@ -344,6 +347,9 @@ class Chats:
                 else:
                     explanation = prepared
                     text = prepared["question"]
+            command = None if tickets or carried or shortcut is not NO_SHORTCUT else test_commands.exact(text, cfg)
+            if command:
+                direct = True
             chat = self.get(project, chat_id) if chat_id else None
             if chat and chat["busy"] and not direct:
                 raise No("The chat is still answering your last message.")
@@ -379,7 +385,13 @@ class Chats:
             self.add(chat, "you", text=text, direct=direct, timing=measurements.submission(submitted), routing_policy=policy,
                      **with_some(pictures=names, carried=self.taken(old, carried) if old else None, explanation=explanation))
             chat["again"] = chat.get("again") if direct else None  # what you say now is answered with it
-            if exact:
+            if command:
+                why = test_commands.refusal(text, command, cfg)
+                if why:
+                    self.add(chat, "note", text=why)
+                else:
+                    self.add(chat, "note", text=command, test_command=command)
+            elif exact:
                 targets = list(exact["files"])
                 flags = ["--route", "bulk", shortcuts.argument(exact), *own]
                 if onward.on(chat):
@@ -389,13 +401,53 @@ class Chats:
                              text="Another job may change these files. Start this replacement when that job is done.")
                 else:
                     self.launch(chat, text, targets, flags)
-            elif direct and onward.on(chat):
-                self.onward.add(chat, [{"task": text or f"The task is in the attached {'picture' if len(names) == 1 else 'pictures'}.", "attached": names, "flags": own}], {})
             elif direct:
-                self.launch(chat, text or f"The task is in the attached {'picture' if len(names) == 1 else 'pictures'}.", flags=own, attached=names)
+                self.straight(chat, text or f"The task is in the attached {'picture' if len(names) == 1 else 'pictures'}.", own, names)
             else:
                 self.start_reply(chat, about)
             return chat["id"]
+
+    def straight(self, chat, task, flags, names):
+        """What you sent straight to baton. Pictures it literally asks to upload get a card, without a model, and the rest waits for them."""
+        if onward.on(chat):
+            wrong = self.onward.add(chat, [{"task": task, "attached": names, "flags": flags}], {})
+        else:
+            refs, only, why = self.uploads.asked(chat, task)
+            wrong = [why] if why else []
+            if not why and not only and uploads.stands(chat, refs)[0]:
+                self.hold(chat, refs, task=task, touches=[], flags=flags, timing=self.job_timing(chat, held=True), **with_some(attached=names))
+            elif not why and not only:
+                self.launch(chat, task + uploads.confirmed(chat, refs), flags=flags, attached=names)
+        for why in wrong:
+            self.add(chat, "note", text=f"Baton didn't start this: {why}.")
+
+    def hold(self, chat, refs, **job):
+        """With Keep going off: a job that starts by itself once its pictures are live."""
+        self.add(chat, "held", **job, uploads=refs, waits=True, text=uploads.until(chat, refs))
+
+    def start_waiting(self, chat, found):
+        """Start the held jobs whose pictures are live now. One whose files another job has waits for your click after all."""
+        for m in [m for m in chat["messages"] if m["kind"] == "held" and m.get("waits") and not m.get("done")]:
+            plans = planning.FLAG in m["flags"]
+            if uploads.stands(chat, m["uploads"])[0]:
+                continue
+            if self.deleting.holds(chat) or (not onward.on(chat) and not plans and planning.not_yet(chat, found)):
+                continue  # looked at again in a second
+            going = [] if onward.on(chat) or plans else self.going(chat["project"])
+            clash = next((g for g in going if overlap(g["touches"], m["touches"])), None)
+            if clash:
+                m.update(waits=False, text=f"Its pictures are live. It comes after “{short(clash['task'], 80)}”, because both may change the same files. Start it when that one is done.")
+                self.save(chat)
+                continue
+            if len(going) >= AT_ONCE:
+                continue
+            try:
+                m["itself"] = True
+                self.start_held(chat, m, list(m["flags"]))
+            except No as e:
+                del m["done"], m["itself"]
+                m.update(waits=False, text=f"It couldn't start by itself: {e}")
+                self.save(chat)
 
     def start_reply(self, chat, about=None):
         """Have the chat model answer the latest message. about is what's noted with the answer's numbers."""
@@ -439,46 +491,45 @@ class Chats:
                 talk["stopped"] = True
                 end(talk["proc"])
 
-    def yours(self, project, chat_id, message_id, kind, *, approve_s3=None):
+    def yours(self, project, chat_id, message_id, kind):
         """Start a job that was refused or held, because you pressed its button. Only the page can ask for this."""
         with self.lock:
             chat = self.get(project, chat_id)
             m = next((m for m in chat["messages"] if m["id"] == message_id and m["kind"] == kind), None)
             if not m or m.get("done"):
                 raise No("That was already started." if m else "There's nothing to start there.")
-            if approve_s3 is not None and not uploads.valid(m, approve_s3):
-                raise No("Select only files named in the refused request and its exact S3 destination. Multiple files need a destination ending in /.")
+            if uploads.stands(chat, m.get("uploads", ()))[0]:
+                raise No(f"This job needs a picture that isn't live yet. {uploads.until(chat, m['uploads'])}" if m.get("waits") else
+                         "This job needs a picture that isn't live yet. Start it once that is.")
             exact = shortcuts.is_exact(m)
             if exact and not onward.on(chat) and any(overlap(m["touches"], other["touches"]) for other in self.going(project)):
                 raise No("Another job may change these files. Wait for it to finish.")
             self.deleting.free(chat)
             if not onward.on(chat):
                 self.deleting.ready(project)
-            chat["updated"] = m["done"] = self.clock()
-            if m.get("timing"):
-                measurements.waiting(m["timing"], None, m["done"])
-            # Older refusal cards already have --reviewed. Only this click can add an upload approval.
+            # Older refusal cards already have --reviewed.
             flags = list(m["flags"])
             if kind == "refused" and "--reviewed" not in flags:
                 flags.append("--reviewed")
-            refusal = m.get("s3_refusal")  # a balance hold before the approved run started
-            if approve_s3:
-                m["approved_s3"] = approve_s3
-                refusal = m["id"]
-            if onward.on(chat):
-                s = onward.step_of(chat, m.get("job")) if m.get("job") else None
-                if s and s["state"] == "refused":
-                    s["timing"] = m.get("timing") or measurements.submission(m["done"])
-                    s.update(state="waiting", flags=[*s["flags"], "--reviewed"], jobs=[j for j in s["jobs"] if j != m["job"]], job=None)
-                else:
-                    s = self.onward.again(chat, dict(m, flags=flags))
-                    chat.setdefault("steps", []).append(s)
-                if refusal:
-                    s["s3_refusal"] = refusal
-                self.save(chat)
-                return
-            self.launch(chat, m["task"], m["touches"], flags, m.get("attached", ()), m.get("part"),
-                        prepared=m.get("prepared"), timing=m.get("timing"), s3_refusal=refusal)
+            self.start_held(chat, m, flags)
+
+    def start_held(self, chat, m, flags):
+        """Start the job of a refused or held message. Called with the lock held."""
+        chat["updated"] = m["done"] = self.clock()
+        if m.get("timing"):
+            measurements.waiting(m["timing"], None, m["done"])
+        if onward.on(chat):
+            s = onward.step_of(chat, m.get("job")) if m.get("job") else None
+            if s and s["state"] == "refused":
+                s["timing"] = m.get("timing") or measurements.submission(m["done"])
+                s.update(state="waiting", flags=[*s["flags"], "--reviewed"], jobs=[j for j in s["jobs"] if j != m["job"]], job=None)
+            else:
+                s = self.onward.again(chat, dict(m, flags=flags))
+                chat.setdefault("steps", []).append(s)
+            self.save(chat)
+            return
+        self.launch(chat, m["task"] + uploads.confirmed(chat, m.get("uploads", ())), m["touches"], flags, m.get("attached", ()), m.get("part"),
+                    prepared=m.get("prepared"), timing=m.get("timing"))
 
     def part(self, project, chat_id, key, what):
         """You ticked, unticked or removed a part of the checklist. Only the page can ask for this."""
@@ -658,9 +709,10 @@ class Chats:
                 task = None
         if task:
             simple = task == "simple_chat"
-            plan = config.plan(cfg["simple_chat"] if simple else trial.QWEN, cfg)
+            local = config.local_plan(cfg)
+            plan = config.plan(cfg["simple_chat"] if simple else local, cfg)
             name = f"ollama:{plan['model']} {plan['effort']}"
-            if active and name == trial.QWEN:
+            if active and name == local:
                 event = trial.begin(cfg, "chat", task, chat["id"], turn=turn["id"], at=at)
                 talk["selection"] = event
             try:
@@ -683,6 +735,8 @@ class Chats:
                     event["stopped"] = got.get("code") or "tool_error"
                     with self.lock:  # saved now: a restart during the grade must not lose why it ended
                         turn["qwen_trial"]["stopped"] = event["stopped"]
+                        if got.get("diagnostic"):
+                            turn["qwen_trial"]["error"] = event["error"] = got["diagnostic"]
                         self.save(chat)
                 with self.lock:
                     talk["grading"] = True
@@ -714,7 +768,7 @@ class Chats:
                     # Plain answers never enter the job, checklist or plan parsers.
                     if onward.on(chat):
                         chat["took"] = turn["id"]
-                    self.local_reply(chat, name)
+                    self.local_reply(chat, plan)
                     self.add(chat, "chat", text=answer, model=name, by=None,
                              **with_some(file_explanation=bool(turn.get("explanation"))))
                     return "reply"
@@ -740,27 +794,25 @@ class Chats:
         """Only positive, ordinary questions are local. Keep going alone is no obstacle."""
         if turn.get("qwen_trial") or turn.get("trial_exclusion"):
             return None, "this turn already went to hosted chat"
-        if (turn["kind"] != "you" or turn.get("carried") or chat.get("plan") or chat.get("parts")
-                or chat.get("nudges") or onward.active(chat) or self.onward.asks(chat)):
-            return None, "this turn needs the work history"
         messages = chat["messages"]
-        if (turn is not messages[-1] or len(messages) > 1 and messages[-2]["kind"] != "chat"
-                or any(m["kind"] == "held" and not m.get("done") for m in messages)):
-            return None, "this is a follow-up about ongoing work"
+        if (turn["kind"] != "you" or turn is not messages[-1] or chat.get("nudges")
+                or onward.active(chat) or self.onward.asks(chat) or uploads.moving(chat) or planning.unused(chat)
+                or any(m["kind"] in ("held", "migration") and not m.get("done")
+                       or m["kind"] == "decisions" and any(i["answer"] is None for i in m["items"])
+                       for m in messages)):
+            return None, "there is ongoing work or an open decision"
         if any(m["kind"] == "job" for m in messages):
             found = {r.id: r for r in self.watch.runs()}
             if self.still_going(chat, found, ()) or self.needing(chat, found):
                 return None, "there is an active job or decision"
-        if turn.get("pictures") or PICTURE.search(turn["text"]):
+        if known(chat) or PICTURE.search(turn["text"]):
             return None, "the question may need a picture"
         if explanation := turn.get("explanation"):
             if scoped_sensitive(explanation, cfg):
                 return None, "this file question needs hosted chat"
             return project_question(explanation["question"])
-        if simple_question(chat):
+        if len(messages) == 1 and simple_question(chat):
             return ("simple_chat", None) if cfg.get("simple_chat") else (None, "local standalone answers are off")
-        if known(chat):
-            return None, "the question may depend on earlier pictures"
         return project_question(turn["text"])
 
     def answer_pair(self, chat, cfg, *, hosted=False):
@@ -837,7 +889,7 @@ class Chats:
                     else:
                         if got.get("older"):
                             self.add(chat, "note", text=f"{name} was given this chat's latest {pictures.MOST} pictures. Older ones left out: {', '.join(got['older'])}.")
-                        self.local_reply(chat, name)
+                        self.local_reply(chat, plan)
                         with self.together(chat) if takeover else contextlib.nullcontext():
                             if scoped:
                                 chat["took"] = talk["turn"]["id"]
@@ -906,7 +958,7 @@ class Chats:
             talk["turn"]["timing"].setdefault("routing_ended", self.clock())
         missing = tools.missing(plan["tool"])
         if missing:
-            if name == watch.QWEN_CHAT:  # picked but never launched, so a model that answers instead counts as a reroute
+            if plan["tool"] == "ollama":  # picked but never launched, so another answer counts as a reroute
                 with self.lock:
                     talk["turn"].setdefault("local_chat", {"model": name})
             tools.require_enabled(plan["tool"])
@@ -919,8 +971,15 @@ class Chats:
         with self.lock:
             if attempt := talk.pop("attempt", None):
                 attempt["outcome"] = result["how"]
-                if result.get("code"):
-                    attempt["stopped"] = result["code"]
+                local_error = plan["tool"] == "ollama" and result["how"] == "error"
+                if local_error:
+                    result.setdefault("diagnostic", result.get("why") if result.get("code") == "timed_out" else ollama.PROTOCOL)
+                    attempt["error"] = result["diagnostic"]
+                    if result.get("rejected"):
+                        attempt["rejected"] = result["rejected"]  # why Baton itself turned the answer down
+                if result.get("code") or local_error:
+                    attempt["stopped"] = result.get("code") or "tool_error"
+                local_log.finish(attempt)
                 self.save(chat)
         if attempt:
             qwen_log.capture(chat, talk["turn"])
@@ -941,12 +1000,17 @@ class Chats:
         kind = "simple" if key == "simple" else "explain" if turn.get("explanation") else "reading"
         task_type = (talk.get("selection") or turn.get("qwen_trial") or {}).get("task_type") or ""
         work = f"chat|{kind}|{task_type}|{plan['model']} {plan['effort']}"
-        with local_queue.Request(identity, turn, save, cancelled, now=self.clock, work=work) as request:
+        with local_queue.Request(identity, turn, save, cancelled, now=self.clock, work=work,
+                                 details=local_log.queued(plan, cfg)) as request:
             if request.acquire():
                 if talk.get("selection") and not trial.active(cfg):
                     request.reason = "trial_expired"
                     return {"how": "error", "why": "the trial ended while waiting"}
-                result = self.ask(chat, key, plan, name, cfg, request=request)
+                # Chosen only now, so a lesson disabled while this question waited for its turn isn't used.
+                lessons = qwen_lessons.for_explanation(cfg, talk.get("selection"), turn.get("explanation"))
+                if lessons:
+                    talk["selection"]["lessons"] = qwen_lessons.applied(lessons)
+                result = self.ask(chat, key, plan, name, cfg, request=request, lessons=[r["action"] for r in lessons])
                 request.reason = request.reason or result.get("code") or result["how"]
             elif request.reason == "queue_expired":
                 result = {"how": "error", "why": local_queue.LIMIT}
@@ -963,12 +1027,12 @@ class Chats:
                 talk["local_handoff"] = True
             return result
 
-    def local_reply(self, chat, name):
+    def local_reply(self, chat, plan):
         """Called under the lock with an accepted answer, including a retry of the same turn."""
-        if name == watch.QWEN_CHAT and not chat.get("deleted"):
+        if plan["tool"] == "ollama" and not chat.get("deleted"):
             self.talking[chat["id"]]["turn"]["local_chat"].setdefault("outcome", "local")
 
-    def ask(self, chat, key, plan, name, cfg, *, request=None):
+    def ask(self, chat, key, plan, name, cfg, *, request=None, lessons=()):
         tool = plan["tool"]
         local = tool == "ollama"
         with self.lock:
@@ -991,7 +1055,7 @@ class Chats:
             else:
                 project = chat["project"]
                 instructions = (prompts.project_question(project) if key == "project" else
-                                prompts.chat(project, cfg["savings"]["plan_big_chat_work"], onward.on(chat)))
+                                prompts.chat(project, cfg["savings"]["plan_big_chat_work"], onward.on(chat), cfg.get("upload_destinations", ())))
                 given, older = pictures_due(chat, known.get("seen", 0))
                 if given and not tools.sees(plan):
                     return {"how": "blind", "why": "can't see pictures"}
@@ -1004,9 +1068,17 @@ class Chats:
                 except ollama.Error as e:
                     return {"how": "error", "why": ollama.failure(plan["model"], e), "code": e.code}
             sent = tools.stdin_for(plan, prompt + talk.get("takeover", ""), files)
+            if evidence and not explanation:
+                schemas, _ = ollama.reader_tools(project, tools.baton_home(), True)
+                settings = ollama.Settings(**config.local_settings(cfg, plan["model"]))
+                body = ollama.initial_request(settings, plan["model"], sent, instructions, schemas)
+                if ollama.room(settings, ollama.estimate(body)) < 0:
+                    return {"how": "error", "why": ollama.TOO_LONG, "code": "out_of_room"}
             if evidence:
-                talk["context"] = {"instructions": instructions, "message": prompt}
+                talk["context"] = {"instructions": instructions, "message": prompt}  # for the grade, which lessons don't change
                 talk["reads"] = []
+                if explanation:
+                    instructions = prompts.file_explanation(explanation["paths"], evidence, lessons)
             talk["reading"] = []  # the backup starts looking for itself
         att = {"tokens": {"input": 0, "output": 0, "cached": 0}, "files": [], "tests": [], "messages": [], "errors": [], "blocked": [],
                "actions": [], "model": plan["model"]}
@@ -1019,14 +1091,15 @@ class Chats:
         desk = runs.home() / "app" / "desk"  # always the same empty folder: Claude finds a session by where it began
         desk.mkdir(parents=True, exist_ok=True)
         late, acted, size = threading.Event(), False, 0
+        shown = qwen_lessons.Reads(explanation["paths"]) if explanation and not local else None
         with tempfile.TemporaryFile("w+", errors="replace") as stderr:
             with self.lock:
                 if talk["stopped"] or chat.get("deleted"):
                     return {"how": "stopped"}
                 if explanation:
-                    cmd = tools.chat_command(plan, project, instructions, targets=explanation["paths"], evidence=evidence)
+                    cmd = tools.chat_command(plan, project, instructions, cfg, targets=explanation["paths"], evidence=evidence)
                 else:
-                    cmd = tools.chat_command(plan, project, instructions, session, files, files_only=key == "project")
+                    cmd = tools.chat_command(plan, project, instructions, cfg, session, files, files_only=key == "project")
                 if evidence and not explanation:
                     cmd.append("--evidence")
                 if request and request.remaining() == 0:
@@ -1043,13 +1116,15 @@ class Chats:
                 measurements.begin(attempt, started)
                 if local:
                     qwen_log.launched(attempt)
+                    origin.setdefault("local_chat", {"model": name})
+                    attempt["local_run"] = local_log.start(plan, cfg)
                 attempts.append(attempt)
+                if not local:
+                    local_log.took_over(origin, plan, chat=True)
                 if request:
                     attempt["pid"] = proc.pid
                     attempt["local_session"] = request.launched(proc.pid, started)
                     attempt["timing"]["remaining"] = request.info["remaining_at_start"]
-                    if name == watch.QWEN_CHAT:
-                        origin.setdefault("local_chat", {"model": name})
                     if selected := talk.pop("selection", None):
                         trial_turn = origin["qwen_trial"] = dict(selected, reviewer=selected["reviewer"].copy())
                 talk["model"] = name
@@ -1090,7 +1165,12 @@ class Chats:
                         item = event.get("item") or {}
                         if evidence and event.get("type") == "item.completed" and item.get("type") == "mcp_tool_call":
                             talk["reads"].append(item)
+                        if shown:
+                            shown.feed(event)
                         events.feed(event)
+                        # Only the isolated runner's diagnostic is safe. Never save raw stdout or stderr.
+                        if local and event.get("type") == "ollama.rejected":
+                            attempt.setdefault("tool_errors", []).append(event["diagnostic"])
                         if local and event.get("type") == "ollama.response":
                             qwen_log.response(attempt, event)
                         size = chatsize.of_request(event) or size
@@ -1108,6 +1188,8 @@ class Chats:
                 proc.stdin.close()
                 with self.lock:
                     measurements.end(attempt, self.clock())
+                    if "generation" in att:
+                        attempt["generation"] = att["generation"]
                 proc.stdout.close()
             stderr.seek(0)
             errors = "\n".join(att["errors"] + [stderr.read()])
@@ -1149,12 +1231,14 @@ class Chats:
         if request and request.reason == "runtime_expired":
             return {"how": "error", "why": local_queue.LIMIT, "code": "timed_out"}
         if acted:
-            return {"how": "error", "why": "it had tools beyond reading this project, so baton stopped it"}
+            why = "it had tools beyond reading this project, so baton stopped it"
+            return {"how": "error", "why": why, "rejected": why}
         if local and (late.is_set() or code or not events.complete or att["errors"]):
             why = att["errors"][-1] if att["errors"] else ollama.failure(plan["model"], ollama.PROTOCOL)
             if late.is_set():
                 why = ollama.failure(plan["model"], "timed out. Check the local server or shorten the message.")
             return {"how": "error", "why": why, "code": "timed_out" if late.is_set() else att.get("stopped"),
+                    "diagnostic": "Local chat timed out." if late.is_set() else att.get("diagnostic", ollama.PROTOCOL),
                     "text": att["messages"][-1] if att["messages"] else None}
         if hit:
             runs.log_limit(dict(hit, tool=plan["tool"], model=plan["model"], run=f"chat {chat['id']}", time=runs.now()))
@@ -1183,10 +1267,13 @@ class Chats:
                             "turn": origin["id"], "attempt": attempt["n"], "counted": complete,
                             "used": bool(chat.get("from")) and not replies, **with_some(extra={k: v for k, v in (att.get("extra") or {}).items() if any(v.values())})})
         text = att["messages"][-1]
+        if shown:  # evidence for a later lesson: an outcome only, never the answer
+            qwen_lessons.record_citations(project, shown, text, attempt)
         if explanation and local and not trial_turn:
             text, why = trial.project_answer(text, talk.pop("reads"))
             if why:
-                return {"how": "error", "why": why}
+                qwen_lessons.record_rejection(why, attempt)
+                return {"how": "error", "why": why, "rejected": why}
         return {"how": "said", "text": text, "session": session, "older": older}
 
     def said(self, chat, text, name, session):
@@ -1197,6 +1284,7 @@ class Chats:
         if onward.on(chat):
             return self.onward.said(chat, text, name, session)
         text, lists, unlisted = checklist.wanted(text)
+        text, files, lost = uploads.wanted(text)
         cfg = self.watch.config(chat["project"])
         words, asked, wrong = requests(text, cfg["routes"], known(chat), cfg["savings"]["plan_big_chat_work"])
         left = bool(wrong)  # whether a job it asked for wasn't started
@@ -1217,6 +1305,11 @@ class Chats:
                 self.add(chat, "note", text=f"The chat changed its checklist in a way baton doesn't accept ({why}), so that was left out.")
             for why in wrong:
                 self.add(chat, "note", text=f"The chat asked for a job in a way baton doesn't accept ({why}), so that one wasn't started.")
+            refs, more = self.uploads.take(chat, files)
+            on_s3 = list(dict.fromkeys(refs.values()))
+            for why in lost + more:
+                self.add(chat, "note", text=f"The chat asked for an upload in a way baton doesn't accept ({why}), so that one was left out.")
+                left = True
             if to_plan:
                 asked = [to_plan]
                 if early:
@@ -1226,12 +1319,16 @@ class Chats:
                 self.add(chat, "note", text=f"The chat asked for {'a job' if len(asked) == 1 else f'{len(asked)} jobs'}, which baton didn't start: {wait}.")
                 return "not_started"
             holds = self.deleting.holds(chat)
+            if to_plan and uploads.stands(chat, on_s3)[0]:
+                self.hold(chat, on_s3, task=to_plan["task"], touches=[], flags=planning.flags(cfg) + own, prepared=name,
+                          timing=self.job_timing(chat, "single", held=True), **with_some(attached=to_plan.get("attached")))
+                return "not_started" if left else None
             if to_plan and holds:
                 self.add(chat, "held", task=to_plan["task"], touches=[], flags=planning.flags(cfg) + own, prepared=name,
                          timing=self.job_timing(chat, "single", held=True), text=f"This one {holds}. Start it when you want.", **with_some(attached=to_plan.get("attached")))
                 return "not_started"
             if to_plan:
-                self.launch(chat, to_plan["task"], [], planning.flags(cfg) + own, to_plan.get("attached", ()), prepared=name)
+                self.launch(chat, to_plan["task"] + uploads.confirmed(chat, on_s3), [], planning.flags(cfg) + own, to_plan.get("attached", ()), prepared=name)
                 return "not_started" if left else None
             going = self.going(chat["project"])
             for n, ask in enumerate(asked):
@@ -1245,8 +1342,23 @@ class Chats:
                 flags = planning.part_flags(plan_run) + self.carried_policy(chat, plan_run)
                 if ask.get("part") and not part:
                     self.add(chat, "note", text=f"The chat said a job is for “{short(ask['part'], 80)}”, which isn't on the checklist, so the job doesn't count for any part.")
+                its, only, why = self.uploads.asked(chat, ask["task"])
+                if why:
+                    self.add(chat, "note", text=f"The chat asked for a job in a way baton doesn't accept ({why}), so that one wasn't started.")
+                    left = True
+                    continue
+                if only:  # the card is all there is to it. A part shows how that stands
+                    if part:
+                        self.onward.add(chat, [ask], {})
+                    continue
+                needs = list(dict.fromkeys(on_s3 + its))
+                if uploads.stands(chat, needs)[0]:
+                    self.hold(chat, needs, task=ask["task"], touches=ask["touches"], flags=flags, prepared=name,
+                              timing=self.job_timing(chat, "single" if len(asked) == 1 else "shared", held=True), **with_some(attached=ask.get("attached"), part=part))
+                    continue
+                ask = dict(ask, task=ask["task"] + uploads.confirmed(chat, needs))
                 clash = next((g for g in going if overlap(g["touches"], ask["touches"])), None)
-                timing = self.job_timing(chat, "single" if len(asked) == 1 else "shared", held=bool(holds or clash or n >= AT_ONCE))
+                timing =self.job_timing(chat, "single" if len(asked) == 1 else "shared", held=bool(holds or clash or n >= AT_ONCE))
                 if holds or clash or n >= AT_ONCE:
                     why = f"This one {holds}. Start it when you want." if holds else (f"Comes after “{short(clash['task'], 80)}”. Both may change the same files, so baton doesn't run them together. "
                            "Start it when that one is done." if clash else f"Baton starts at most {AT_ONCE} jobs at once.")
@@ -1256,7 +1368,7 @@ class Chats:
                 else:
                     self.launch(chat, ask["task"], ask["touches"], flags, attached=ask.get("attached", ()), part=part, prepared=name, timing=timing)
                     going.append(ask)
-        return "not_started" if left else None if asked else "reply"
+        return "not_started" if left else None if asked or refs else "reply"
 
     # Jobs
     def going(self, project):
@@ -1310,7 +1422,7 @@ class Chats:
             measurements.waiting(timing, "held", at, human=True)
         return timing
 
-    def launch(self, chat, task, touches=(), flags=(), attached=(), part=None, job=None, prepared=None, timing=None, s3_refusal=None):
+    def launch(self, chat, task, touches=(), flags=(), attached=(), part=None, job=None, prepared=None, timing=None):
         """Start one ordinary background run. flags come from this file only, never from the page or a model.
         attached names pictures of this chat, which the run copies into its own folder. job is its number, if it was given one."""
         project = chat["project"]
@@ -1324,14 +1436,12 @@ class Chats:
             if prepared:
                 timing = dict(timing, prepared_by=prepared)
             m = self.add(chat, "job", job=job, task=task, touches=list(touches), flags=list(flags), starting=True,
-                         timing=timing, **with_some(attached=list(attached), part=part, prepared=prepared, s3_refusal=s3_refusal))
+                         timing=timing, **with_some(attached=list(attached), part=part, prepared=prepared))
             self.send_off(chat, m)
 
     def send_off(self, chat, m):
         """Start the job of a message that is saved already. Its number is in there, so a crash in between can't make it two."""
         flags = [*m["flags"], *picture_flags(self.files(chat, m.get("attached", ())))]
-        if m.get("s3_refusal"):
-            flags.append("--s3-approval=" + chat["id"])
         if m.get("touches"):
             flags.append(trial.touches_arg(m["touches"]))
         child = self.onward.spawn(["run", *flags, "--", m["task"]], m["job"], cwd=chat["project"])
@@ -1342,6 +1452,7 @@ class Chats:
         asked, except when a result changes what comes next."""
         with self.lock:
             found = {r.id: r for r in self.watch.runs()}
+            self.uploads.tick()
             for chat in list(self.all.values()):
                 for m in [m for m in chat["messages"] if m["kind"] == "job"]:
                     run = found.get(m["job"])
@@ -1355,6 +1466,7 @@ class Chats:
                     elif m["starting"] and not (onward.on(chat) and onward.step_of(chat, m["job"])):
                         self.not_started(chat, m)
                 try:
+                    self.start_waiting(chat, found)
                     self.onward.tick(chat, found)
                     self.deleting.look(chat, found)
                 except config.ConfigError:
@@ -1391,10 +1503,12 @@ class Chats:
             measurements.waiting(timing, "refused" if code == 3 else "held", self.clock(), human=True)
         if code == 3:
             explanation = text.split(" If the task only mentions them")[0]
-            self.add(chat, "refused", **same, text=explanation.removesuffix("\nBaton doesn't do these, and won't retry."))
+            try:
+                upload_hint = uploads.hint(self.watch.config(chat["project"]), m["task"])
+            except config.ConfigError:
+                upload_hint = ""
+            self.add(chat, "refused", **same, text=explanation.removesuffix("\nBaton doesn't do these, and won't retry."), **with_some(upload_hint=upload_hint))
         elif code == 5:
-            if m.get("s3_refusal"):
-                same["s3_refusal"] = m["s3_refusal"]
             same["flags"] = m["flags"] + ["--no-balance"]
             self.add(chat, "held", **same, text=text)
         elif code == 130:
@@ -1608,14 +1722,14 @@ def simple_question(chat):
 
 PICTURE = re.compile(r"\b(?:image|screenshot|attachment|attached|photo|picture|diagram)s?\b", re.I)
 SCRIPT = re.compile(r"\b(?:commands?|scripts?|ssh|shell|bash|deploy\w*|npm|yarn|pnpm|makefile|cli|run|invoke)\b|\.(?:sh|ps1|bat)\b")
-ORCHESTRATE = re.compile(r"\b(?:plans?|planning|roadmap|jobs?|tasks?|workers?|checklist|next steps?|keep going|"
-                         r"go ahead|proceed|resume|what should we do|how should we|what needs changing)\b")
+ORCHESTRATE = re.compile(r"\b(?:plans?|planning|roadmap|next steps?|keep going|"
+                         r"go ahead|proceed|resume|what should we do|how should we|what needs changing|should (?:we|i)|which (?:one )?would you (?:pick|choose))\b")
 EXPLAIN = re.compile(r"^(?:please )?(?:(?:can|could|would) you (?:please )?)?"
                      r"(?:explain|describe|summarize|tell me (?:about|how|where|what|why)|show me (?:how|where|what|the command))\b"
-                     r"|^(?:what|where|when|why|which|who|how|is|are|does|did|can i|could i|can we (?:combine|use))\b")
+                     r"|^(?:(?:and |but |so )?(?:what|where|when|why|which|who|how|is|are|does|did|was|were|has|have|do we)|can i|could i|can we (?:combine|use))\b")
 ACTION = re.compile(r"\b(?:can|could|will|would|should|do) you\b"
                     r"|(?:\b(?:and|then|also|please|just|you|want you to|need you to)\s+|[,;!?]\s*|\.\s+)"
-                    r"(?:add|apply|build|change|check out|commit|create|debug|delete|deploy|do|edit|execute|fix|generate|implement|"
+                    r"(?:add|apply|build|change|check|commit|create|debug|delete|deploy|do|edit|execute|fix|generate|implement|"
                     r"install|launch|make|modify|move|open|publish|push|refactor|remove|rename|replace|run|send|ship|start|"
                     r"stop|test|update|write)\b")
 
@@ -1627,6 +1741,7 @@ def interrupted_call(chat, turn, at):
         return
     last = attempts[-1]
     last["outcome"] = "interrupted"
+    local_log.finish(last)
     if not any(r.get("turn") == turn["id"] and r.get("attempt") == last["n"]
                for source in ("replies", "trial_failed") for r in chat.get(source, [])):
         name = ("ollama:" if last["tool"] == "ollama" else "") + last["model"] + " " + last["effort"]
@@ -1760,6 +1875,8 @@ def told(m):
         return "Put to the person: " + "; ".join(f"{i['id']}: {i['question']} " + (f"They answered: {i['answer']}" if i["answer"] is not None else "(not answered yet)") for i in m["items"])
     if kind == "migration":
         return f"Job {m['job']} wrote a migration, which the person {'has run' if m.get('done') else 'has to run'}: " + "; ".join(f"{i['file']} ({i['command']})" for i in m["items"])
+    if kind == "upload":
+        return uploads.told(m)
     if kind == "summary":
         return f"Everything asked for has ended. Baton's summary for the person:\n{text}"
     if kind == "plan":

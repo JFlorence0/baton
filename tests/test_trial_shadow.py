@@ -4,7 +4,7 @@ import subprocess
 from datetime import timedelta
 from unittest import mock
 
-from helpers import BatonTest, FAKES
+from helpers import BatonTest, FAKES, LOCAL_MODEL
 from test_ollama_workers import SHOW, calls, done
 from test_trial import GOOD, SETTINGS, START
 
@@ -32,8 +32,8 @@ class ShadowRouting(BatonTest):
         self.commands = []
         original = tools.ollama_command
 
-        def offline(model, project=None, *args, **kwargs):
-            argv = original(model, project, *args, **kwargs)
+        def offline(model, settings, project=None, *args, **kwargs):
+            argv = original(model, settings, project, *args, **kwargs)
             if project is None:
                 self.commands.append(argv.copy())
             path = self.fake / ("shadow" if project is None else "worker")
@@ -76,7 +76,8 @@ class ShadowRouting(BatonTest):
         self.assertEqual(len(run.state["attempts"]), 1)
         self.assertEqual(watch.qwen_jobs(str(self.project), [run]), dict(jobs_finished=0, jobs_rerouted=0))
         [cmd] = self.commands
-        self.assertEqual(cmd[3:], ["qwen3.8:27b", ""])
+        self.assertEqual(json.loads(cmd[3]), config.local_settings(self.cfg, LOCAL_MODEL))
+        self.assertEqual(cmd[4:], [LOCAL_MODEL, ""])
         [body] = self.requests()
         self.assertNotIn("tools", body)
         [message] = body["messages"]
@@ -155,7 +156,8 @@ class ShadowRouting(BatonTest):
         self.assertFalse(self.calls("review"))
 
     def test_local_worker_and_shadow_are_separate(self):
-        self.assertEqual(self.job("feature: Update the introduction in docs/intro.md"), 0)
+        self.scenario(codex=["sort:feature"], review=[SCORE])
+        self.assertEqual(self.job("Update the introduction in docs/intro.md"), 0)
         state = self.state()
         [worker] = state["attempts"]
         self.assertEqual(worker["tool"], "ollama")

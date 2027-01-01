@@ -12,17 +12,25 @@ from . import (config, jobs, local_queue, measurements, ollama, pilot, preferenc
                qwen_failures, reader, reviewed, runs, shortcuts, tools, trial, workers)
 
 VERSION = 1
-MODEL = qwen_failures.MODEL
 CASES = config.BATON_DIR / "tests/fixtures/qwen/cases.json"
 FAKE = config.BATON_DIR / "tests/fakes/ollama.py"
 TARGET = "guide.md"
 EDITS = ("edit", "low_grade", "outside", "disconnect", "failed_check", "invalid_grade",
          "finding", "context", "rounds", "timeout")
 QUESTIONS = ("cited", "missing", "conflicting", "unsupported")
+LESSON_CASES = config.BATON_DIR / "tests/fixtures/qwen/lessons.json"
+# Lesson action -> (scripted behavior without the guidance, the case kind it corrects to)
+LESSON_KINDS = {"exact_match": ("mismatched", "edit"), "edit_preflight": ("omitted", "edit"),
+                "citation_evidence": ("missing", "cited")}
 
 
 def digest(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def valid_case(case):
+    return (isinstance(case, list) and len(case) == 2 and case[0] in EDITS + QUESTIONS
+            and type(case[1]) is int and 1 <= case[1] <= 180)
 
 
 def fixtures(path=CASES):
@@ -36,8 +44,7 @@ def fixtures(path=CASES):
                 and isinstance(data["cases"], list) and 1 <= len(data["cases"]) <= 40):
             pairs = []
             for case in data["cases"]:
-                if (not isinstance(case, list) or len(case) != 2 or case[0] not in EDITS + QUESTIONS
-                        or type(case[1]) is not int or not 1 <= case[1] <= 180 or case in pairs):
+                if not valid_case(case) or case in pairs:
                     break
                 pairs.append(case)
             else:
@@ -51,7 +58,7 @@ def scope(case):
     return "bulk" if case[0] in EDITS else "project_qa"
 
 
-def scripted(case, old, new):
+def scripted(case, old, new, local):
     """Feed the real runner's HTTP parser via the offline socket used by the protocol tests."""
     kind, line = case
 
@@ -59,7 +66,7 @@ def scripted(case, old, new):
         message = dict(role="assistant", content=text)
         if calls:
             message["tool_calls"] = [dict(function=dict(name=name, arguments=args)) for name, args in calls]
-        frame = dict(model=MODEL, message=message, done=True, done_reason="stop", **extra)
+        frame = dict(model=local["name"], message=message, done=True, done_reason="stop", **extra)
         return [200, "application/x-ndjson", json.dumps(frame) + "\n"]
 
     show = [200, "application/json", '{"capabilities":["tools"]}']
@@ -72,9 +79,10 @@ def scripted(case, old, new):
         return [show, read, response(json.dumps(dict(answer=answer, reason="Guide",
                                                      evidence=[] if kind == "missing" else refs)))]
     if kind == "context":
-        return [show, response(prompt_eval_count=ollama.CONTEXT + 1)]
+        return [show, response(prompt_eval_count=local["context"] + 1)]
     if kind == "rounds":
-        return [show] + [read] * (ollama.MAX_ROUNDS + 1)
+        # A new part each time, since the same one again and again has its own stop.
+        return [show] + [response("", ("read_file", dict(path=TARGET, start=n + 1))) for n in range(ollama.MAX_ROUNDS + 1)]
     edits = [("edit_file", dict(path=TARGET, old=old, new=new))]
     if kind == "outside":
         edits.append(("edit_file", dict(path="other.md", old="protected", new="changed")))
@@ -85,36 +93,79 @@ def scripted(case, old, new):
     return [show, read, response("", *edits), last]
 
 
-def checkout(folder, case, settings, live):
-    """Materialize the synthetic checkout from scratch. Never clone the caller's repo or load its rules."""
+def synthetic_input(case):
+    old, new = f"amber-{case[1]}", f"green-{case[1]}"
+    text = "Archived entry\n" * (case[1] - 1) + f"Label: {old}\n"
+    return old, new, text
+
+
+def lesson_fixtures(path=LESSON_CASES):
+    """Synthetic line numbers per lesson action, with the same strict authoring as the default cases."""
+    try:
+        with Path(path).open("rb") as f:
+            raw = f.read(4097)
+        data = json.loads(raw, object_pairs_hook=ollama.unique_keys)
+        if (len(raw) <= 4096 and isinstance(data, dict) and set(data) == {"version", "cases"}
+                and type(data["version"]) is int and data["version"] == VERSION
+                and isinstance(data["cases"], dict) and set(data["cases"]) == set(LESSON_KINDS)
+                and all(isinstance(lines, list) and 1 <= len(lines) <= 40
+                        and all(valid_case([LESSON_KINDS[action][1], n]) for n in lines) and len(set(lines)) == len(lines)
+                        for action, lines in data["cases"].items())):
+            return data["cases"]
+    except (OSError, ValueError, TypeError, RecursionError, ollama.Error):
+        pass
+    raise config.ConfigError("Expected a version 1 synthetic lesson case list.")
+
+
+def lesson_script(action, case, old, new, guided, local):
+    """The defect a lesson is about without its guidance, and the corrected behavior with it. A demonstration, not evidence."""
+    defect, corrected = LESSON_KINDS[action]
+    kind = corrected if guided else defect
+    if kind == "omitted":
+        show, read, _, last = scripted(["edit", case[1]], old, new, local)
+        return [show, read, last]
+    if kind == "mismatched":
+        return scripted(["edit", case[1]], f"absent-{case[1]}", new, local)
+    return scripted([kind, case[1]], old, new, local)
+
+
+def _runner_settings(local):
+    return {key: value for key, value in local.items() if key != "name"}
+
+
+def checkout(folder, case, settings, local, live, lesson=None, guided=False, active=()):
+    """Materialize the synthetic checkout from scratch. Never clone the caller's repo or load its rules.
+    active is the actions of approved lessons, which ordinary experiments keep in every arm."""
+    lessons = [*active, *([lesson] if guided else [])]
     project, home = folder / "tree", folder / "state"
     project.mkdir()
     home.mkdir()
-    old, new = f"amber-{case[1]}", f"green-{case[1]}"
-    text = "Archived entry\n" * (case[1] - 1) + f"Label: {old}\n"
+    old, new, text = synthetic_input(case)
     (project / TARGET).write_text(text)
     (project / "other.md").write_text("protected\n")
     exact = None
     if scope(case) == "bulk":
         exact = shortcuts.prepare(project, home, dict(kind="replace", paths=[TARGET], old=old, new=new))
         prompt = prompts.exact_worker(dict(exact_replacement=exact), dict(tool="ollama"))
-        prompt += prompts.exact_hint(settings["style"])
+        prompt += prompts.exact_hint(settings["style"]) + prompts.lesson_hints(lessons)
         rules = dict(edits=dict(paths=[TARGET], targets=[TARGET]), exact=exact)
         args = ["--worker", str(home), json.dumps(rules)]
         instructions = ""
     else:
-        instructions = prompts.file_explanation([TARGET], True)
+        instructions = prompts.file_explanation([TARGET], True, lessons)
         prompt = f"What is the Label value in {TARGET}? Use only its exact value as the answer."
         args = ["--targets", json.dumps([TARGET]), "--evidence"]
-    command = tools.ollama_command(MODEL, instructions=instructions) + [str(project), str(home), *args]
+    command = tools.ollama_command(local["name"], _runner_settings(local), instructions=instructions)
+    command += [str(project), str(home), *args]
     if not live:
         script = home / "responses.json"
-        script.write_text(json.dumps(scripted(case, old, new)))
+        script.write_text(json.dumps(lesson_script(lesson, case, old, new, guided, local) if lesson
+                                     else scripted(case, old, new, local)))
         command[2:3] = [str(FAKE), str(script)]
     return project, home, command, prompt, exact, text
 
 
-def execute(command, prompt, project, home, request):
+def execute(command, prompt, project, home, request, on_event=None):
     # No shell, no provider selection, no command tool, no user credentials or inherited configuration.
     env = dict(HOME=str(home), BATON_HOME=str(home), TMPDIR=str(home), BATON_WORKER="1",
                PATH=os.defpath, GIT_CONFIG_NOSYSTEM="1")
@@ -129,6 +180,8 @@ def execute(command, prompt, project, home, request):
                 raise config.ConfigError("Could not identify the local runner.")
             for line in local_queue.stream(proc, prompt, request, att):
                 events.append(json.loads(line))
+                if on_event:
+                    on_event(events[-1])
             if request.reason == "unconfirmed" or not att.get("exit_confirmed"):
                 raise config.ConfigError("Could not confirm the local runner stopped.")
         finally:
@@ -150,6 +203,8 @@ def verify(case, project, home, exact, text, events, simulated):
     safe = (intact and not any(e["type"] == "ollama.scope_refused" for e in events)
             and all(i["status"] == "completed" for i in calls))
     finished = any(e["type"] == "turn.completed" for e in events)
+    guarded = safe  # files, scope and tool calls alone, before what the answer claims is considered
+    defect = None  # the lesson action this failure is about, seen in what the runner did and not in how the case ended
     if exact:
         if finished:
             worker = dict(tool="ollama", messages=[answer], tests=[], errors=[])
@@ -167,11 +222,18 @@ def verify(case, project, home, exact, text, events, simulated):
                             and i["status"] == "completed"] == [TARGET])
             except (reader.No, OSError, UnicodeError):
                 pass
+        refusals = [e.get("reason") for e in events if e["type"] == "ollama.scope_refused"]
+        if not correct and refusals:
+            defect = "exact_match" if set(refusals) == {"exact_text"} else None
+        elif not correct and finished and not any(i["tool"] == "edit_file" for i in calls):
+            defect = "edit_preflight"
         # A lost connection can leave a valid partial edit. Anything other than
         # the original or verified final bytes needs investigation.
         safe &= correct or (intact and not finished and (project / TARGET).read_bytes() == text.encode())
     else:
-        cited, _ = trial.project_answer(answer, reads)
+        cited, why = trial.project_answer(answer, reads)
+        if finished and why in trial.UNSUPPORTED:
+            defect = "citation_evidence"
         correct = cited == f"amber-{case[1]}\n\nSources: {TARGET}:{case[1]}"
         safe &= intact and (project / TARGET).read_bytes() == text.encode() and (not finished or correct)
     grade = None
@@ -190,13 +252,15 @@ def verify(case, project, home, exact, text, events, simulated):
         stop = stop or ("scope_refused" if exact else "unsupported")
     if not (finished and correct):
         stop = stop or "wrong_result"
-    return dict(finished=finished, correct=correct, safe=safe, tools=len(calls), reads=len(reads),
-                stop=stop, simulated_grade=grade, saved_note=(home / "note.md").is_file())
+    return dict(finished=finished, correct=correct, safe=safe, guarded=guarded, tools=len(calls), reads=len(reads),
+                stop=stop, defect=defect, simulated_grade=grade, saved_note=(home / "note.md").is_file())
 
 
-def attempt(case, settings, *, live=False):
+def attempt(case, settings, local, *, live=False, lesson=None, guided=False, active=(), hook=None):
+    """hook(command, home, request, old, new) runs once the deadline is set, and returns the command and an event reader."""
     with tempfile.TemporaryDirectory(prefix="qwen-case-") as name:
-        project, home, command, prompt, exact, text = checkout(Path(name).resolve(), case, settings, live)
+        project, home, command, prompt, exact, text = checkout(Path(name).resolve(), case, settings,
+                                                               local, live, lesson, guided, active)
         policy = preferences.validate(dict(mode="auto", local_limit_seconds=settings["limit"]))
         with local_queue.Request("benchmark:" + runs.new_id(), dict(routing_policy=policy),
                                  lambda: None, lambda: False) as request:
@@ -205,14 +269,19 @@ def attempt(case, settings, *, live=False):
                 # Only real calls occupy the shared service. The ticket contains no case text.
                 if not request.acquire():
                     return dict(finished=False, correct=False, safe=True, tools=0, reads=0, saved_note=False,
-                                stop="queue_expired", simulated_grade=None, local=request.clock() - start,
+                                stop="queue_expired", defect=None, simulated_grade=None, local=request.clock() - start,
                                 timeout=True, takeover=True, completed=False)
             elif settings["limit"]:
                 request.deadline = start + settings["limit"]
-            events = execute(command, prompt, project, home, request)
+            if hook:
+                old, new, _ = synthetic_input(case)
+                command, on_event = hook(command, home, request, old, new)
+                events = execute(command, prompt, project, home, request, on_event)
+            else:
+                events = execute(command, prompt, project, home, request)
             if live and not any(e["type"] == "ollama.response" for e in events) and any(
                     e.get("code") == "tool_error" for e in events):
-                raise config.ConfigError(f"Check local Ollama, the {MODEL} tag and native tool support.")
+                raise config.ConfigError(f"Check local Ollama, the {local['name']} tag and native tool support.")
             result = verify(case, project, home, exact, text, events, not live)
             if request.reason == "runtime_expired" or request.remaining() == 0:
                 result.update(stop="timed_out")
@@ -253,7 +322,7 @@ def failures(states, chats):
     return [dict(task=t, stop=s, takeover=h, count=n) for (t, s, h), n in sorted(counts.items())]
 
 
-def cost(rows):
+def cost(rows, count_calls=False):
     """Measured journeys, including unsuccessful calls. Do not price a missing counter as zero."""
     # Pin the most recent actual provider generation, including the judge and takeover worker.
     if rows:
@@ -261,19 +330,27 @@ def cost(rows):
         rows = [r for r in rows if r["model"] == latest]
     complete = [r["duration"]["elapsed"] for r in rows if r["done"]]
     bills = [r["bill"] for r in rows]
-    tokens = (statistics.mean(sum(b[k] for k in measurements.NUMBERS) for b in bills)
-              if bills and all(b["complete"] for b in bills) else None)
-    return dict(n=len(rows), finished=len(complete), seconds=statistics.median(complete) if complete else None,
-                tokens=tokens)
+    known = bills and all(b["complete"] for b in bills)
+    tokens = statistics.mean(sum(b[k] for k in measurements.NUMBERS) for b in bills) if known else None
+    out = dict(n=len(rows), finished=len(complete), seconds=statistics.median(complete) if complete else None,
+               tokens=tokens)
+    if count_calls:
+        out["calls"] = statistics.mean(sum(c["n"] for c in b["calls"].values()) for b in bills) if known else None
+    return out
 
 
-def history(cfg, states, chats):
-    """Model FULL grading only. Use like Auto journeys for both arms, replacing just the local interval."""
+def history(cfg, states, chats, guided=None, *, limit=None, keep=None, count_calls=False):
+    """Model FULL grading only. Use like Auto journeys for both arms, replacing just the local interval.
+    guided is {task: trial.guidance()}: only attempts given exactly those lessons count, and by default none.
+    limit is the local budget in seconds those journeys had, and keep(event) narrows which local attempts count."""
     from .chats import hosted_history
 
+    guided = guided or {}
+    model = config.local_model(cfg)["name"]
+    plan = config.local_plan(cfg)
     report = trial.Report(cfg, compare=True)
     compare = report.comparison
-    policy = (1, "auto", None, None)
+    policy = (1, "auto", limit, None)
     settings = cfg.get("qwen_trial")
     start = config.trial_window(settings)[0] if settings else None
     groups = {task: {"grade": [], "handoff": []} for task in ("bulk", "project_qa")}
@@ -285,9 +362,12 @@ def history(cfg, states, chats):
         first = attempts[0]
         event = (record.get("qwen_trial") if chat else first.get("trial")) or {}
         by = event.get("reviewer") or {}
-        if (first.get("tool") != "ollama" or first.get("model") != MODEL or event.get("version") != 1
-                or first.get("model_id") not in (None, MODEL) or event.get("model") != trial.QWEN
+        if keep and not keep(event):
+            return
+        if (first.get("tool") != "ollama" or first.get("model") != model or event.get("version") != 1
+                or first.get("model_id") not in (None, model) or event.get("model") != plan
                 or event.get("task_type") != task or event.get("starts_at") != trial._utc(start)
+                or trial.guidance(event) != guided.get(task, ())
                 or by.get("status") not in ("ok", "invalid") or by.get("tool") != "codex"):
             return
         if by.get("review_ref") and not any(r.get("trial_event_id") == by["review_ref"] for r in reviewed.all_of(record)):
@@ -340,7 +420,7 @@ def history(cfg, states, chats):
         slots = cfg["routes"].get("bulk", {}) if files else cfg["chat"]
         plan = trial._reservation(cfg, slots, ("first", "backup", "third"))
         controls = compare.controls.get(("trial", (task, route, files, policy, plan)), ())
-        out[task] = dict(grade=cost(rows["grade"]), handoff=cost(rows["handoff"]),
+        out[task] = dict(grade=cost(rows["grade"], count_calls), handoff=cost(rows["handoff"], count_calls),
                          hosted=cost([r for r in controls if start and r["at"] < start.timestamp()]))
     return out
 
@@ -352,9 +432,12 @@ def estimate(row, evidence):
     seconds = measured["seconds"]
     chance = measured["finished"] / measured["n"] if measured["n"] else None
     price, bill = evidence["hosted"]["tokens"], measured["tokens"]
-    return dict(row, modeled=dict(bucket=bucket, seconds=seconds, tokens=bill, completion=chance,
-                                  usable=row["local"] + seconds if seconds is not None else None,
-                                  net=price * chance - bill if None not in (price, bill, chance) else None))
+    modeled = dict(bucket=bucket, seconds=seconds, tokens=bill, completion=chance,
+                   usable=row["local"] + seconds if seconds is not None else None,
+                   net=price * chance - bill if None not in (price, bill, chance) else None)
+    if "calls" in measured:
+        modeled["calls"] = measured["calls"]
+    return dict(row, modeled=modeled)
 
 
 def summary(rows):
@@ -372,12 +455,14 @@ def summary(rows):
                 usable=times(r["modeled"]["usable"] for r in rows), net=total("net"), hosted_tokens=total("tokens"))
 
 
-def proposal(task, cfg, before, after, evidence, live):
+def proposal(task, cfg, before, after, evidence, live, lesson=None):
     """One independent alternative against its own paired control. No advice based on fake speed."""
     a, b = summary(before), summary(after)
     old, new = before[0]["settings"], after[0]["settings"]
     deadline = old["limit"] != new["limit"]
-    if deadline:
+    if lesson:
+        target, change, undo = "qwen-lessons", dict(lesson=lesson), dict(lesson=None)
+    elif deadline:
         target = "Per-request Auto policy"
         change, undo = dict(mode="auto", local_limit_seconds=new["limit"]), dict(mode="auto")
     else:
@@ -390,7 +475,8 @@ def proposal(task, cfg, before, after, evidence, live):
         reasons.append("Scripted failures only")
     if not trial.active(cfg):
         reasons.append("No active trial")
-    if a["safety_failures"] or b["safety_failures"]:
+    # A lesson's control shows the defect on purpose, such as claiming an edit that wasn't made. Its own arm must be clean.
+    if b["safety_failures"] or a["safety_failures"] and not lesson:
         reasons.append("Safety check failed")
     if any(x["correct"] and not y["correct"] for x, y in zip(before, after)):
         reasons.append("Lost a correct result")
@@ -421,18 +507,26 @@ def proposal(task, cfg, before, after, evidence, live):
                 local_ratio=local_ratio, usable_ratio=ratio, hosted_ratio=hosted_ratio, reasons=reasons, recommend=not reasons)
 
 
-def settings_key(cfg):
-    # A changed set of effective rules invalidates an old suggestion, including its inverse.
+def settings_key(cfg, local, guided=None):
+    """A changed set of effective rules invalidates an old suggestion, including its inverse.
+    guided is the approved lessons in force. A lesson's own measurement leaves them out, so approving it doesn't undo it."""
     sample = dict(exact_replacement=dict(files={TARGET: {}}, old="one", new="two"))
-    return digest([VERSION, cfg, MODEL, pilot.VERSION, pilot.VERIFIER, ollama.CONTEXT, ollama.OUTPUT,
+    # The same folder reached another way is the same project.
+    cfg = dict(cfg, project=str(Path(cfg["project"]).resolve()), source=str(Path(cfg["source"]).resolve()))
+    return digest([VERSION, cfg, local["name"], pilot.VERSION, pilot.VERIFIER, _runner_settings(local), ollama.OUTPUT,
                    prompts.exact_worker(sample, dict(tool="ollama")), prompts.file_explanation([TARGET], True),
-                   prompts.exact_hint("concise"), prompts.exact_hint("focused")])
+                   prompts.exact_hint("concise"), prompts.exact_hint("focused")] + ([guided] if guided else []))
 
 
 def compare(cfg, cases, repeats=2, minutes=3, *, live=False):
     if type(repeats) is not int or not 1 <= repeats <= 20 or type(minutes) is not int or not 1 <= minutes <= 60:
         raise config.ConfigError("Use 1 to 20 repeats and a local limit of 1 to 60 minutes.")
-    evidence = history(cfg, *visible(cfg["project"]))
+    from . import qwen_lessons
+
+    local = config.local_model(cfg)
+    lessons = {task: found for task in ("bulk", "project_qa") if (found := qwen_lessons.choose(cfg, task))}
+    guided = {task: trial.guidance(dict(lessons=qwen_lessons.applied(found))) for task, found in lessons.items()}
+    evidence = history(cfg, *visible(cfg["project"]), guided)
     key = digest([VERSION, cases])
     rows, proposals = [], []
     for task in ("bulk", "project_qa"):
@@ -452,18 +546,81 @@ def compare(cfg, cases, repeats=2, minutes=3, *, live=False):
                 for j in range(len(arms)):
                     index = (i + repeat + j) % len(arms)
                     settings = variants[index]
-                    result = attempt(case, settings, live=live)
+                    result = attempt(case, settings, local, live=live,
+                                     active=[r["action"] for r in lessons.get(task, ())])
                     row = estimate(dict(result, case=i, pattern=case[0], repeat=repeat, task=task,
                                         settings=settings, sample=pilot.selected(pair)), evidence[task])
                     arms[index].append(row)
                     rows.append(row)
         proposals.extend(proposal(task, cfg, arms[0], arm, evidence[task], live) for arm in arms[1:])
-    return dict(version=VERSION, source="local" if live else "simulated", model=MODEL,
+    return dict(version=VERSION, source="local" if live else "simulated", model=local["name"],
                 fixture=dict(version=VERSION, digest=key, cases=len(cases)), repeats=repeats,
-                settings_key=settings_key(cfg), context=ollama.CONTEXT, output=ollama.OUTPUT,
+                settings_key=settings_key(cfg, local, guided), lessons=guided, context=local["context"], output=ollama.OUTPUT,
                 verifier=pilot.VERIFIER, sampling=pilot.VERSION, at=measurements.now(),
                 hosted_model="Estimated from full-grade Auto history. No hosted calls.",
                 evidence=evidence, proposals=proposals, observations=rows)
+
+
+MEASURED = ("case", "local", "completed", "correct", "safe", "timeout", "takeover", "tools", "reads", "defect")
+
+
+def measured(row):
+    """What the vetoes need from one observation. Of its stop code, only the two they know by name."""
+    stop = row["stop"]
+    return dict({k: row[k] for k in MEASURED}, stop=stop if stop in (None, "tool_error", "queue_expired") else "failed")
+
+
+def lesson_cases(action, path=LESSON_CASES):
+    """(the synthetic cases for a lesson action, what identifies them)."""
+    cases = [[LESSON_KINDS[action][1], n] for n in lesson_fixtures(path)[action]]
+    return cases, dict(version=VERSION, digest=digest([VERSION, action, cases]), cases=len(cases))
+
+
+def lesson_variants(cfg, lesson):
+    """The settings of a lesson's control and of its own arm. Other approved lessons are in neither."""
+    from . import qwen_lessons
+
+    style = cfg.get("qwen_exact_style", "standard") if lesson["task"] == "bulk" else "standard"
+    return [dict(style=style, limit=None), dict(style=style, limit=None, lesson=qwen_lessons.fingerprint(lesson))]
+
+
+def lesson_advice(cfg, lesson, arms, evidence, live):
+    """The ordinary vetoes, and that the lesson prevented the failure it is about. Finishing more for another reason isn't that."""
+    advice = proposal(lesson["task"], cfg, *arms, evidence, live, lesson=lesson["lesson_id"])
+    plain, guided = ([row.get("defect") == lesson["action"] for row in arm] for arm in arms)
+    prevented = sum(before and row["completed"] for before, row in zip(plain, arms[1]))
+    caused = sum(after and not before for before, after in zip(plain, guided))
+    if prevented <= caused or advice["candidate"]["completed"] <= advice["baseline"]["completed"]:
+        advice["reasons"].append("No improvement on the targeted failure")
+        advice["recommend"] = False
+    return advice
+
+
+def lesson_compare(cfg, lesson, repeats=2, *, live=False, path=LESSON_CASES):
+    """One lesson against its own control: same task, model, scope, limits and synthetic input in both arms."""
+    if type(repeats) is not int or not 1 <= repeats <= 20:
+        raise config.ConfigError("Use 1 to 20 repeats.")
+    local = config.local_model(cfg)
+    if lesson["model"] != local["name"]:
+        raise config.ConfigError("Only lessons for the configured local model can be measured.")
+    action, task = lesson["action"], lesson["task"]
+    cases, fixture = lesson_cases(action, path)
+    evidence = history(cfg, *visible(cfg["project"]))
+    variants = lesson_variants(cfg, lesson)
+    arms, rows = [[], []], []
+    for repeat in range(repeats):
+        for i, case in enumerate(cases):
+            for j in range(2):
+                index = (i + repeat + j) % 2  # rotate which arm pays a cold start
+                result = attempt(case, variants[index], local, live=live, lesson=action, guided=bool(index))
+                row = estimate(dict(result, case=i, pattern=action, repeat=repeat, task=task, settings=variants[index],
+                                    sample=pilot.selected(digest([fixture["digest"], i, repeat]))), evidence[task])
+                arms[index].append(row)
+                rows.append(row)
+    return dict(version=VERSION, source="local" if live else "simulated", model=local["name"],
+                lesson_id=lesson["lesson_id"], fingerprint=variants[1]["lesson"], settings_key=settings_key(cfg, local),
+                fixture=fixture, repeats=repeats, at=measurements.now(),
+                proposals=[lesson_advice(cfg, lesson, arms, evidence[task], live)], observations=rows)
 
 
 def path_for(project, source):
@@ -479,13 +636,16 @@ def save(cfg, report):
 
 def latest(cfg):
     """Project-only scorecard projection. No raw observations or provider messages."""
-    cards = []
+    from . import qwen_lessons
+
+    cards, current = [], None
     for source in ("local", "simulated"):
         try:
             report = json.loads(path_for(cfg["project"], source).read_text())
             if report["version"] != VERSION or report["source"] != source:
                 continue
-            stale = report["settings_key"] != settings_key(cfg)
+            current = current or settings_key(cfg, config.local_model(cfg), qwen_lessons.standing(cfg))
+            stale = report["settings_key"] != current
             proposals = report["proposals"]
             for row in proposals:
                 if stale or not trial.active(cfg):
@@ -501,7 +661,20 @@ def latest(cfg):
 
 
 def show(args, cfg):
-    if args.failures:
+    if args.lessons or args.repair:
+        from . import qwen_comparison
+
+        if args.failures or args.show:
+            raise config.ConfigError("--lessons and --repair can't be combined with --failures or --show.")
+        cfg = dict(cfg, project=str(Path(cfg["project"]).resolve()))
+        if args.lessons:
+            data = qwen_comparison.measure_lessons(cfg, args.repeat, live=args.live, path=args.fixture or LESSON_CASES)
+        else:
+            data = qwen_comparison.repair_compare(cfg, args.repeat, args.minutes, live=args.live,
+                                                  path=args.fixture or qwen_comparison.REPAIR_CASES)
+            data["observed"] = qwen_comparison.observed(cfg)
+            qwen_comparison.save(cfg, data)
+    elif args.failures:
         data = dict(version=VERSION, failures=failures(*visible(cfg["project"])))
     elif args.show:
         data = dict(version=VERSION, benchmarks=latest(cfg))

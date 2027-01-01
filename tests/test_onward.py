@@ -554,6 +554,13 @@ class Failing(Pretend):
         row = checklist.one(part, separate, found, self.watch)
         self.assertEqual((row["state"], row["job"]), ("failed", repair))
 
+    def test_missing_requirement_does_not_launch_a_repair(self):
+        self.says(parts("a") + job("a"))
+        self.ends("a", "not_finished", missing=["Postgres"], message="Missing Postgres")
+        self.tick()
+        self.assertEqual(self.started(), ["a"])
+        self.assertEqual(self.step("a")["why"], "Missing Postgres")
+
     def test_one_repair_with_what_went_wrong(self):
         self.says(parts("a", "b") + job("a") + job("b", after=["a"]))
         first = self.ends("a", "checks_failed", message="2 tests failed")

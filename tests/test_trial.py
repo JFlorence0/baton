@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from helpers import ROOT
+from helpers import LOCAL, ROOT
 from test_review import ReviewTest
 
 sys.path.insert(0, str(ROOT))
@@ -76,7 +76,7 @@ class Configuration(unittest.TestCase):
                     self.load(dict(SETTINGS, **{key: paths}))
 
     def test_hosted_choices_without_changing_legacy_slots(self):
-        local = trial.QWEN
+        local = LOCAL
         chat = dict(first=local, backup=local)
         routes = config.load(self.project)["routes"]
         routes["feature"].update(first=local, backup="stop")
@@ -181,14 +181,17 @@ class Judgments(ReviewTest):
         self.assertIsNone(by["review_ref"])
 
     def test_an_attempt_with_no_answer_can_never_be_usable(self):
-        claims = dict(GOOD, handoff_appropriate=True)
-        fair = dict(claims, usable_as_is=False, problem="completeness")
-        self.says(*(dict(do="says", text=json.dumps(score)) for score in (claims, claims, fair)))
-        for turn, answer, status in (("m1", None, "invalid"), ("m2", "", "invalid"), ("m3", None, "ok")):
+        for turn, answer in (("m1", None), ("m2", ""), ("m3", "   ")):
             event = trial.begin(self.cfg, "chat", "simple_chat", "chat-id", turn=turn, at=START)
-            trial.judge_chat(self.cfg, event, "question", answer, context=None, reads=[], cancelled=lambda: False)
-            self.assertEqual(event["reviewer"]["status"], status)
-            self.assertEqual(event["judgment"] is None, status == "invalid")
+            with mock.patch.object(trial, "judge") as judge:
+                trial.judge_chat(self.cfg, event, "question", answer, context=None, reads=[], cancelled=lambda: False)
+                judge.assert_not_called()
+            self.assertEqual(event["reviewer"]["status"], "failed")
+            self.assertIsNone(event["judgment"])
+            report = trial.Report(self.cfg)
+            row = report.event(event, "chat", {})
+            self.assertEqual((row["judged"], row["missing"], report.entries[0]["total"]), (1, 0, 0))
+            self.assertFalse(report.entries[0]["passed"])
 
     def test_combined_review_reference_and_handoff(self):
         event = trial.begin(self.cfg, "worker", "docs", "run", at=START, attempt=2)

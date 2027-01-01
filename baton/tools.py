@@ -218,18 +218,19 @@ def closed_to_workers():
 PROJECT_EDITS = object()  # ordinary worker. An explicit None is never a grant.
 
 
-def worker_command(plan, project, run_dir, cfg, session=None, shown=(), plan_only=False, *, worker_scope=PROJECT_EDITS, exact=None):
+def worker_command(plan, project, run_dir, cfg, session=None, shown=(), plan_only=False, *,
+                   worker_scope=PROJECT_EDITS, exact=None, repair=None):
     """The command for one worker step. The prompt goes in on stdin. shown is the picture files to give it now.
     plan_only is a job that writes a plan and can't change anything."""
     require_enabled(plan["tool"])
     model, effort = plan["model"], plan["effort"]
     if exact and plan["tool"] != "ollama":
-        return chat_command(plan, project, "Inspect the given files and report on the exact replacement request.",
+        return chat_command(plan, project, "Inspect the given files and report on the exact replacement request.", cfg,
                             targets=list(exact["files"]))
     if plan["tool"] == "ollama":
         if shown:
             raise ToolMissing(f"{model} can't see pictures")
-        cmd = ollama_command(model, project)
+        cmd = ollama_command(model, config.local_settings(cfg, model), project)
         if plan_only:
             return cmd  # only reader.py, without a run directory or write tools
         edits = "project"
@@ -244,6 +245,12 @@ def worker_command(plan, project, run_dir, cfg, session=None, shown=(), plan_onl
         rules = {"allow": cfg["claude_allowed_tools"], "deny": cfg["claude_denied_tools"], "edits": edits}
         if exact:
             rules["exact"] = exact
+        if repair is not None:
+            from . import qwen_repair
+            if (not isinstance(repair, qwen_repair.Policy) or not exact or not isinstance(worker_scope, dict)
+                    or worker_scope.get("task_type") != "bulk" or worker_scope.get("targets") != list(exact["files"])):
+                raise ValueError("Quick repair needs a scoped trial replacement")
+            rules["quick_repair"] = repair.rules()
         return cmd + ["--worker", str(run_dir), json.dumps(rules)]
     if plan["tool"] == "claude" and plan_only:
         return [binary("claude"), "-p", *CLAUDE_PICTURES[:2 * bool(shown)], "--output-format", "stream-json", "--verbose",
@@ -296,9 +303,9 @@ FILE_TOOLS = ("list_files", "read_file", "search")
 READER_TOOLS = (*FILE_TOOLS, "git_status", "git_log", "git_show", "git_diff", "git_branches")
 
 
-def ollama_command(model, project=None, instructions="", files_only=False):
+def ollama_command(model, settings, project=None, instructions="", files_only=False):
     """One local turn. Without an explicit project the runner has no tools."""
-    cmd = [sys.executable, "-I", str(READER.with_name("ollama.py")), model, instructions]
+    cmd = [sys.executable, "-I", str(READER.with_name("ollama.py")), json.dumps(settings), model, instructions]
     if project is not None:
         cmd += [os.path.realpath(project), os.path.realpath(baton_home())]
         if files_only:
@@ -306,7 +313,7 @@ def ollama_command(model, project=None, instructions="", files_only=False):
     return cmd
 
 
-def chat_command(plan, project, instructions, session=None, shown=(), files_only=False, *, targets=None, evidence=False):
+def chat_command(plan, project, instructions, cfg, session=None, shown=(), files_only=False, *, targets=None, evidence=False):
     """The command for one reply in `baton app`, and for a review. The message goes in on stdin, and shown is the pictures that go with it. It has no
     tools of its own: only reader.py, which reads files and git in this one project. Your settings, skills, hooks and connectors stay out.
     files_only takes the git tools away. When the project holds baton's home, or is in it, the reader is told to keep out of it."""
@@ -314,9 +321,11 @@ def chat_command(plan, project, instructions, session=None, shown=(), files_only
     if plan["tool"] == "ollama":
         if shown:
             raise ToolMissing("Ollama chat can't see pictures.")
+        model = plan["model"]
+        settings = config.local_settings(cfg, model)
         if targets is None:
-            return ollama_command(plan["model"], project, instructions, files_only=files_only)
-        return ollama_command(plan["model"], project, instructions) + ["--targets", json.dumps(targets)] + (["--evidence"] if evidence else [])
+            return ollama_command(model, settings, project, instructions, files_only=files_only)
+        return ollama_command(model, settings, project, instructions) + ["--targets", json.dumps(targets)] + (["--evidence"] if evidence else [])
     if targets is not None and plan["tool"] not in ("claude", "codex"):
         raise ToolMissing("This provider has no scoped read-only Baton runner.")
     home = os.path.realpath(baton_home())

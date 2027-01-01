@@ -10,7 +10,7 @@ from unittest import mock
 
 from app_helpers import wait_for
 from browser import Browser
-from helpers import BatonTest, FAKES, ROOT
+from helpers import BatonTest, FAKES, LOCAL, ROOT
 from sidebar_helpers import Made
 from test_dashboard import CHROME
 from test_ollama_chat import ChatPage, QUESTION
@@ -20,7 +20,6 @@ from test_review import ReviewTest
 
 from baton import app, balance, config, engine, reviewed, router, runs, tools
 
-LOCAL = "ollama:qwen3.8:27b default"
 
 
 class SwitchTest(Made, BatonTest):
@@ -280,7 +279,7 @@ for _ in range(3):
             with self.assertRaises(tools.ProviderOff):
                 tools.worker_command(p, self.project, self.tmp, cfg)
             with self.assertRaises(tools.ProviderOff):
-                tools.chat_command(p, self.project, "")
+                tools.chat_command(p, self.project, "", cfg)
         with self.assertRaises(tools.ProviderOff):
             tools.usage_check(config.plan(cfg["balance"]["claude_check"], cfg), cfg)
         self.switch("codex", True)

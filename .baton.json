@@ -1,18 +1,24 @@
 {
   "_about": "Baton's own settings for this repo. Everything not set here comes from baton.example.json.",
-  "simple_chat": "ollama:qwen3.8:27b default",
+  "simple_chat": "ollama:local default",
   "qwen_trial": {
     "starts_at": "2026-12-31T18:30:32Z",
     "writing_paths": ["README.md", "HOW-IT-WORKS.md"],
-    "frontend_paths": [],
-    "bulk_paths": ["README.md", "HOW-IT-WORKS.md"],
-    "code_paths": ["baton/dots.py", "baton/overview.py", "tests/test_dots.py"]
+    "frontend_paths": ["baton/app.html", "baton/dashboard.html"],
+    "bulk_paths": ["README.md", "HOW-IT-WORKS.md", "tests/"],
+    "code_paths": [
+      "baton/app.html", "baton/dashboard.html", "baton/card.py", "baton/checklist.py",
+      "baton/commands.py", "baton/dashboard.py", "baton/dots.py", "baton/gitcard.py",
+      "baton/overview.py", "baton/progress.py", "baton/sounds.py", "baton/terminals.py",
+      "baton/testruns.py", "tests/"
+    ]
   },
+  "codex_cant_run": "Suites that open the app on localhost: tests/test_app*.py, tests/test_background.py, tests/test_cards.py, tests/test_chats.py, tests/test_checklist.py, tests/test_commands.py, tests/test_compose.py, tests/test_deleting*.py, tests/test_dots.py, tests/test_footprint.py, tests/test_local_check.py, tests/test_onward_app.py, tests/test_picture*.py, tests/test_plan_parts.py, tests/test_review_jobs.py, tests/test_search.py, tests/test_signin.py, tests/test_sounds.py, tests/test_stop.py, tests/test_terminals.py, tests/test_undo.py, tests/test_update.py, tests/test_uploads.py, tests/test_voice.py. Suites that start real jobs, which need ps: tests/test_answers.py, tests/test_areas.py, tests/test_balance.py, tests/test_blocked_tests.py, tests/test_cleared.py, tests/test_continue.py, tests/test_counting.py, tests/test_dismiss.py, tests/test_errors.py, tests/test_grok.py, tests/test_not_finished.py, tests/test_ollama_workers.py, tests/test_plan_first.py, tests/test_refusals.py, tests/test_review.py, tests/test_routing.py, tests/test_runs.py, tests/test_safety.py, tests/test_savings.py, tests/test_usage.py. Suites that open Chrome: tests/test_*_page.py, tests/test_dashboard.py, tests/test_expiry.py, tests/test_pilot.py, tests/test_providers.py, tests/test_qwen.py, tests/test_suggested_tests.py, tests/test_trial_reporting.py, tests/test_trial_scorecard.py.",
   "routes": {
     "hard":    {"use_for": "sync, auth, payments, hard bugs, large features across several parts of the system", "first": "opus high",     "backup": "gpt-6.3-astra high", "cost": 5, "balance": "no"},
     "feature": {"use_for": "a normal new feature or a change to how something works; performance problems; bugs whose cause is unknown",                         "first": "sonnet medium", "backup": "gpt-6.2-sol medium", "cost": 3, "escalate": "opus medium", "balance": "yes"},
     "small":   {"use_for": "a scoped fix, a small change, writing or fixing tests",                            "first": "gpt-6.2-sol medium", "backup": "sonnet low",    "cost": 2, "balance": "yes"},
     "docs":    {"use_for": "README, comments and other writing",                                              "first": "sonnet low",    "backup": "gpt-6.2-sol low",    "cost": 2, "balance": "yes"},
-    "bulk":    {"use_for": "renames, bulk edits, finding files, mechanical text swaps",                        "first": "ollama:qwen3.8:27b default", "backup": "gpt-6-luna medium", "cost": 1, "escalate": "opus high", "balance": "no"}
+    "bulk":    {"use_for": "renames, bulk edits, finding files, mechanical text swaps",                        "first": "ollama:local default", "backup": "gpt-6-luna medium", "cost": 1, "escalate": "opus high", "balance": "no"}
   }
 }

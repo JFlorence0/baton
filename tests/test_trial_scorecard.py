@@ -4,12 +4,14 @@ import unittest
 from datetime import timedelta
 from unittest import mock
 
+from helpers import LOCAL_MODEL, OTHER_MODEL
+
 from browser import Browser
 from test_dashboard import CHROME
 from test_trial import GOOD, SETTINGS, START
 from test_trial_reporting import Records, tokens
 
-from baton import app, benchmark, cleared, config, measurements, runs, trial
+from baton import app, benchmark, cleared, config, measurements, qwen_comparison, qwen_log, runs, trial
 
 WEAK = dict(GOOD, usable_as_is=False, handoff_appropriate=True, problem="completeness")
 
@@ -82,7 +84,7 @@ class Scorecards(Records):
     def work(self, name, task="docs", to=None, status="done", tasks=None, project=None, ended="done", **changes):
         """A job with one attempt by Qwen, and one by the model that took over, which ended as `ended`."""
         event = self.event(name, task, 1, **(dict(outcome="handoff", handoff_to=to) if to else {}), **changes)
-        qwen = dict(plan="first", tool="ollama", model="qwen3.8:27b", effort="default", tokens=tokens(20, 0, 0), n=1, trial=event,
+        qwen = dict(plan="first", tool="ollama", model=LOCAL_MODEL, effort="default", tokens=tokens(20, 0, 0), n=1, trial=event,
                     started="2026-12-31T00:00:00", files=[], tests=[], messages=[], outcome="done", counted=True,
                     blocked=[], actions=[], errors=[], not_run=[], detail="", ended="2026-12-31T00:01:00")
         hosted = dict(qwen, n=2, tool="codex" if "codex" in (to or "") else "claude", model=(to or "").split(" ")[0], effort="medium", outcome=ended)
@@ -98,7 +100,7 @@ class Scorecards(Records):
                       waits=[dict(started=start, ended=start + 10, human=True)])
         if preparation:
             timing.update(chat=preparation + "-origin", turn="m1", preparation=preparation)
-        attempt = dict(n=1, tool="ollama" if local else "claude", model="qwen3.8:27b" if local else "sonnet",
+        attempt = dict(n=1, tool="ollama" if local else "claude", model=LOCAL_MODEL if local else "sonnet",
                        effort="default" if local else "medium", outcome="done", counted=counted, tokens=tokens(charge, 0, 0),
                        tests=[], files=[], actions=[], blocked=[], messages=[], errors=[], not_run=[], detail="",
                        started="2026-12-31T00:00:00", ended="2026-12-31T00:01:00")
@@ -116,7 +118,8 @@ class Scorecards(Records):
             attempts.append(dict(attempt, n=2, tool="codex", model="gpt-6.2-sol", effort="medium", tokens=tokens(takeover, 0, 0),
                                  outcome="error" if failed else "done", trial=None))
         self.make_run(name, "Shorten the guide", "done", attempts=attempts, reviews=reviews, touches=targets,
-                      timing=timing if measured else None, created=start, counted=runs.COUNTED, **extra)
+                      timing=timing if measured else None, created=start, counted=runs.COUNTED,
+                      **dict(dict(sorter_sensitive=False), **extra))
 
     def test_measured_recommendations_require_ten_per_side_and_match_file_count(self):
         for i in range(10):
@@ -165,6 +168,20 @@ class Scorecards(Records):
         self.assertEqual((rows[-1]["advice"], rows[-1]["time"]["n"], rows[-1]["net"]),
                          ("Historical results", 1, None))
 
+    def test_work_with_an_approved_lesson_is_compared_apart(self):
+        self.journey("plain", local=True)
+        # New evidence for the same wording is the same prompt. Other wording isn't, even under the same version.
+        for name, revision, wording in (("guided", "b", "c"), ("more-evidence", "d", "c"), ("reworded", "b", "e")):
+            self.journey(name, local=True)
+            path = self.home / "runs" / name / "state.json"
+            state = json.loads(path.read_text())
+            state["attempts"][0]["trial"]["lessons"] = [dict(id="a" * 64, revision=revision * 64, template_version=1, wording=wording * 64)]
+            path.write_text(json.dumps(state))
+        card = self.card()
+        self.assertCountEqual([(r.get("lessons"), r["attempts"]) for r in card["comparisons"]["rows"]],
+                              [(None, 1), (["a" * 64], 2), (["a" * 64], 1)])
+        self.assertEqual((card["top"]["graded"], card["top"]["passed"]), (4, 4))  # graded and counted like any other
+
     def test_hosted_chat_comparison_requires_unambiguous_visible_history(self):
         start = START.timestamp() - 120
         turn = dict(text="Where is the project guide?", timing=dict(measurements.submission(start), terminal=start + 60, outcome="reply"),
@@ -177,7 +194,7 @@ class Scorecards(Records):
         event = self.event("qwen")
         turn = dict(text="Where is the project guide?", qwen_trial=event,
                     timing=dict(measurements.submission(START.timestamp()), terminal=START.timestamp() + 40, outcome="reply"))
-        self.make_chat("qwen", "Local", says=[("you", turn), ("chat", dict(model=trial.QWEN, text="Here"))])
+        self.make_chat("qwen", "Local", says=[("you", turn), ("chat", dict(model=LOCAL_MODEL, text="Here"))])
         [row] = self.card()["comparisons"]["rows"]
         self.assertEqual((row["time"]["median"], row["hosted_time"]["median"], row["net"], row["baseline"]["n"]), (40, 60, 80, 1))
         self.assertEqual(len(self.page.delete({"chats": [{"id": "hosted"}]})["deleted"]), 1)
@@ -209,13 +226,112 @@ class Scorecards(Records):
         self.set_config(qwen_exact_style="concise")
         self.assertTrue(self.card()["benchmarks"][0]["stale"])
 
+    def project_results(self):
+        self.chat("failed", self.event("failed", judgment=trial.score(WEAK), outcome="handoff", handoff_to="sonnet medium"))
+        qwen_log.sync(self.project, initialize=True)
+        fixture = self.tmp / "repair.json"
+        fixture.write_text(json.dumps(dict(version=1, cases=[["recovered", 1]])))
+        report = qwen_comparison.repair_compare(self.cfg, repeats=1, path=fixture)
+        report["private"] = "private-sentinel"
+        report["control"]["calls"] = "private-sentinel"
+        report["proposals"][0]["warnings"].extend(["private-sentinel", qwen_comparison.TAIL_WARNING])
+        qwen_comparison.save(self.cfg, report)
+        self.state_of_page()
+        return self.page.improvements(dict(project=str(self.project)))
+
+    def test_private_results_require_current_project_and_exclude_history_text(self):
+        panel = self.project_results()
+        [case] = panel["log"]["cases"]
+        [simulation] = panel["repair"]["results"]
+        self.assertIsNone(simulation["control"]["calls"])
+        self.assertFalse(simulation["favorable"])
+        self.assertEqual((simulation["source"], simulation["eligible_pairs"]), ("simulated", 1))
+        self.assertIn(qwen_comparison.TAIL_WARNING, simulation["warnings"])
+        for text in ("private-sentinel", "private prompt", "Cites the script.", str(self.project), "sonnet medium"):
+            self.assertNotIn(text, json.dumps(panel))
+        self.assertNotIn(case["id"], json.dumps(self.page.scorecard({})))
+        self.assertNotIn(case["id"], json.dumps(self.card()))
+        here = dict(project=str(self.project))
+        for query in ({}, dict(project=str(self.other)), dict(here, path=str(self.other))):
+            with self.assertRaises(app.No):
+                self.page.improvements(query)
+        self.set_config(qwen_exact_style="concise")
+        self.assertIn("Settings changed", self.page.improvements(here)["repair"]["results"][0]["warnings"])
+        self.page.delete({"chats": [{"id": "failed"}]})
+        self.assertEqual(self.page.improvements(here)["log"]["cases"], [])
+        self.in_other()
+        self.page.select_project(str(self.other))
+        with self.assertRaises(app.No):
+            self.page.improvements(here)
+        other = self.page.improvements(dict(project=str(self.other)))
+        self.assertFalse(other["log"]["initialized"])
+        self.assertEqual(other["repair"]["results"], [])
+        self.assertFalse(qwen_log.directory(self.other).exists())
+
+    def test_damaged_measurement_cannot_support_favorable_advice(self):
+        self.project_results()
+        [saved] = qwen_comparison.latest(self.cfg)
+        saved.update(source="local", proposals=[dict(warnings=[], reasons=[], recommend=True)])
+        qwen_comparison.save(self.cfg, saved)
+        local, simulation = self.page.improvements(dict(project=str(self.project)))["repair"]["results"]
+        self.assertEqual((local["source"], simulation["source"]), ("local", "simulated"))
+        self.assertFalse(local["favorable"])
+        self.assertIn("Incomplete hosted evidence", local["warnings"])
+        self.assertIn("Insufficient evidence", local["warnings"])
+
+    @unittest.skipUnless(CHROME, "needs Chrome or Chromium")
+    def test_private_panel_wraps_ids_displays_text_and_drops_late_answers(self):
+        panel = self.project_results()
+        key = panel["log"]["cases"][0]["id"]
+        panel["log"].update(lesson_count=1, lessons=[dict(id="a" * 64, task="bulk", action="exact_match", model=OTHER_MODEL,
+            status="approved", approved=True, pairs={"local": 12}, support=3, reasons=[])])
+        panel["repair"]["results"][0]["warnings"].append("<img src=x onerror=alert(1)>")
+        html = self.tmp / "app.html"
+        html.write_text(app.page())
+        answers = {"api/state": self.state_of_page(), "api/scorecard": self.page.scorecard({}),
+                   "api/chat?id=failed": self.page.chat({"id": "failed"})}
+        before = f"const answers = {json.dumps(answers)}, results = {json.dumps(panel)};"
+        before += """
+        window.fetch = async path => {
+          const privateCard = path === 'api/scorecard/improvements?project=' + encodeURIComponent(answers['api/state'].project);
+          if (privateCard && window.hold) await new Promise(go => { window.release = go; });
+          return {ok:true, json:async () => structuredClone(privateCard ? results : answers[path])};
+        };
+        window.clickKey = key => document.querySelector('[data-k="' + key + '"]').click();
+        window.panelText = () => document.querySelector('#usage-more .trial-panel').innerText;
+        """
+        page = Browser(CHROME, self.tmp / "chrome", html.as_uri(), before)
+        self.addCleanup(page.close)
+        page.wait("!!document.querySelector('#usage .qwen')")
+        page.js("document.getElementById('usage').click(); clickKey('improvements')")
+        page.wait("panelText().includes('Simulation')")
+        for width in (1500, 390):
+            page.do("Emulation.setDeviceMetricsOverride", width=width, height=800, deviceScaleFactor=1, mobile=False)
+            page.wait("""(() => {
+              const box = document.getElementById('usage-more'), rect = box.getBoundingClientRect();
+              return rect.left >= 0 && rect.right <= innerWidth && box.scrollWidth <= box.clientWidth;
+            })()""")
+            body = page.js("panelText()")
+            for part in (key, LOCAL_MODEL, OTHER_MODEL, "baton qwen-failures preview", "baton qwen-lessons disable " + "a" * 64,
+                         "Quick repair", "Unknown calls", "Insufficient evidence", "Pilot warning", "<img src=x"):
+                self.assertIn(part, body)
+            self.assertFalse(page.js("!!document.querySelector('.improvements img, .improvements a')"))
+        page.js("window.hold = true; clickKey('refresh-improvements')")
+        page.wait("!!window.release")
+        page.js("clickKey('scorecard-all'); window.release()")
+        page.wait("!panelText().includes('Adding up')")
+        self.assertNotIn(key, page.js("panelText()"))
+        self.assertFalse(page.js("!!document.querySelector('.improvements')"))
+        page.js("clickKey('scorecard-here')")
+        self.assertNotIn(key, page.js("panelText()"))
+
     @unittest.skipUnless(CHROME, "needs Chrome or Chromium")
     def test_comparison_and_preview_fit_desktop_and_phone(self):
         benchmark.save(self.cfg, benchmark.compare(self.cfg, [["outside", 3]], 1))
         self.journey("qwen", local=True)
         self.journey("hosted")
-        self.make_run("qualifies", "Shorten docs/<example>.md", touches=["docs/" + "long-name-" * 15 + ".md"])
-        self.make_run("excluded", "Change sign-in", touches=["docs/sign-in.md"])
+        self.make_run("qualifies", "Shorten docs/<example>.md", touches=["docs/" + "long-name-" * 15 + ".md"], sorter_sensitive=False)
+        self.make_run("excluded", "Change sign-in", touches=["docs/sign-in.md"], sorter_sensitive=False)
         state = self.state_of_page()
         preview = self.page.eligible_jobs({})
         html = self.tmp / "app.html"

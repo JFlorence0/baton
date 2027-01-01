@@ -161,6 +161,9 @@ details[open] > :not(summary) { animation: appear .25s ease-out; }
 .scorecard-comparison dd { margin: 0; }
 .scorecard-preview ul { margin: 4px 0 10px; padding-inline-start: 20px; }
 .scorecard-preview li { padding-block: 3px; }
+.improvements { overflow-wrap: anywhere; }
+.improvements code { display: block; white-space: pre-wrap; user-select: all; }
+.improvements article { margin-top: 8px; }
 .benchmark { overflow-wrap: anywhere; margin-block: 10px; }
 .benchmark code { white-space: pre-wrap; }
 .scorecard-preview button.link { text-align: start; white-space: normal; overflow-wrap: anywhere; }
@@ -491,6 +494,12 @@ textarea.unsettled { position: relative; color: transparent; caret-color: var(--
 .shots .see { padding: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--track); min-width: 60px; height: 160px; max-width: 100%; }
 .shots img { display: block; margin: 0 auto; height: 158px; max-width: 100%; object-fit: contain; }
 .pic .see, .shots .see { cursor: zoom-in; }
+.upload-card { overflow-wrap: anywhere; }
+.upload-card .upload-file { display: flex; align-items: center; gap: 12px; }
+.upload-card img { flex: none; width: 96px; max-width: 32%; height: 80px; object-fit: contain; background: var(--track); border-radius: 8px; }
+.upload-card .upload-addresses { margin: 10px 0; }
+.upload-card .upload-addresses dt { font-size: 12.5px; color: var(--ink-2); }
+.upload-card .upload-addresses dd { margin: 0 0 5px; }
 #full { border: 0; padding: 0; background: none; max-width: 100vw; max-height: 100vh; margin: auto; overflow: auto; }
 #full::backdrop { background: rgba(0,0,0,.75); }
 #full img { display: block; max-width: 96vw; max-height: 94vh; background: #fff; cursor: zoom-in; } #full img.real { max-width: none; max-height: none; cursor: zoom-out; }
@@ -661,6 +670,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
 <div class="banner" id="blocked" role="alert"><div><div class="inner"><span id="blocked-says"></span></div></div></div>
 <div class="banner" id="update" role="status"><div><div class="inner"><span id="update-says"></span><button type="button" class="btn main" id="restart">Restart</button></div></div></div>
 <div class="banner" id="problem" role="alert"><div><div class="inner"><span id="problem-says"></span></div></div></div>
+<div class="banner" id="local" role="status"><div><div class="inner"><span id="local-says"></span></div></div></div>
 <div id="body">
   <nav id="side" aria-label="Chats and jobs">
     <div id="find">
@@ -1487,7 +1497,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     }
     card._draw = function (t) {
       data = t;
-      var going = t.can.indexOf("again") < 0, on = document.activeElement;
+      var going = t.can.indexOf("close") < 0, on = document.activeElement;
       if (light.getAttribute("data-kind") !== t.dot) { light.setAttribute("data-kind", t.dot); light.className = "dot " + t.dot; light.style.animationDelay = inStep().animationDelay; }
       say(name, t.name);
       say(line, t.line);
@@ -1510,7 +1520,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       if (!ask) choices.remove();
       stop.hidden = !canStop || ask;
       again.hidden = t.can.indexOf("again") < 0;
-      close.hidden = t.can.indexOf("close") < 0;
+      close.hidden = going;
       if ((actions.contains(on) && on.hidden) || (choices.contains(on) && !ask)) show.focus({ preventScroll: true });
       read();
     };
@@ -1829,7 +1839,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     if (shellSessions[s.mode] !== s) return;
     hangUp(s);
     endShell(s.mode, error.message || "Lost contact with the shell.");
-    if (s.mode === "test" && !s.id && !hasTestDraft) {
+    if (s.mode === "test" && !s.id && !hasTestDraft && !(s.link && s.link.message)) {
       draftCommand.value = s.command;
       draftLink = s.link;
       hasTestDraft = true;
@@ -1872,7 +1882,8 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     var body = Object.assign({ project: s.project, command: command }, s.size);
     if (link && link.project === s.project && command === link.command) {
       s.link = link;
-      body.job = link.job;
+      if (link.message) { body.chat = link.chat; body.message = link.message; }
+      else body.job = link.job;
     }
     s.size = null;
     call(mode === "test" ? "api/shell/test" : "api/shell/open", body).then(function (reply) {
@@ -2526,7 +2537,11 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
         p.total ? h("b", { text: round(percent) + "%" }) : null), bar),
       h("div", { class: "window-head" }, h("span", { text: replies }), h("span", { text: p.chat_rerouted + " rerouted" })),
       h("div", { class: "window-head" }, h("span", { text: plural(p.jobs_finished, "job") + " finished" }), h("span", { text: p.jobs_rerouted + " rerouted" })),
-      h("div", { class: "foot sub", text: "Each chat turn or job in this project counts once when Qwen (qwen3.8:27b) handles it or another model takes over. Planning, sorting and independent reviews are excluded." }),
+      (p.models || []).map(function (m) {
+        return h("div", { class: "sub", style: { overflowWrap: "anywhere" },
+          text: m.model + " · " + m.local + " local · " + m.rerouted + " rerouted" });
+      }),
+      h("div", { class: "foot sub", text: "Each chat turn or job counts once under the first local model selected. Planning, sorting and independent reviews are excluded." }),
       h("div", { class: "sub", text: "Chat fallbacks are tracked from this update. Earlier Qwen replies still count." }));
     return p.scorecard ? h("div", { class: "qwen-details" }, meterDetail, scorecard(p)) : meterDetail;
   }
@@ -2539,7 +2554,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     scope: "Didn't stick to the task", handoff: "Needed another model to finish" };
   var VERDICTS = { learning: ["Still learning", "dim"], trust: ["Trust it", "ok"], mixed: ["Mixed", "wait"], codex: ["Keep on Codex", "bad"] };
   var everywhere = { on: false, card: null, why: "", at: 0, asking: null }, tokensOpen = false, eligibility = null;
-  var benchmarkOpen = "";
+  var benchmarkOpen = "", improvements = null;
   function share(n, total) { return Math.round(100 * n / total) + "%"; }
   function tenth(x) { return Math.round(x * 10) / 10; }
   function num(n) { return n.toLocaleString(); }
@@ -2566,7 +2581,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     function pickScope(on, text) {
       return h("button", { type: "button", "data-k": "scorecard-" + (on ? "all" : "here"), "aria-pressed": on === all ? "true" : "false", text: text, click: function (ev) {
         ev.stopPropagation();  // this button is drawn anew, and a click on what's gone would close the panel
-        everywhere.on = on; eligibility = null;
+        everywhere.on = on; eligibility = improvements = null;
         freshEverywhere();
       } });
     }
@@ -2578,10 +2593,107 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       card ? scores(card, all) : everywhere.why ? null : sub("Adding up all projects…"),
       !all && card && card.pilot ? sampling(card.pilot) : null,
       !all && card && card.comparisons && card.comparisons.rows.length ? comparisons(card.comparisons) : null,
+      !all && S.project && !S.problem ? improvementPanel(S.project) : null,
       !all && card && card.benchmarks ? card.benchmarks.map(benchmarkReport) : null,
       !all && p.trials ? h("details", { open: tokensOpen ? "" : null }, h("summary", { "data-k": "scorecard-tokens", text: "Dates and token details", click: function (ev) {
         ev.preventDefault(); ev.stopPropagation(); tokensOpen = !tokensOpen; render();
       } }), p.trials.map(trialDetail)) : null);
+  }
+  function improvementPanel(project) {
+    var open = improvements && improvements.project === project, data = open && improvements.data;
+    function load(ev) {
+      ev.stopPropagation();
+      var request = improvements = { project: project };
+      render();
+      call("api/scorecard/improvements?project=" + encodeURIComponent(project)).then(function (card) {
+        if (improvements !== request || !currentProject(project)) return;
+        request.data = card; render();
+      }, function () {
+        if (improvements !== request || !currentProject(project)) return;
+        request.failed = true; render();
+      });
+    }
+    return h("section", { class: "scorecard-preview improvements", "aria-label": "Qwen improvements" },
+      h("div", { class: "window-head" },
+        h("button", { type: "button", "data-k": "improvements", "aria-expanded": String(!!open), "aria-controls": "improvement-results",
+          text: "Failures, lessons and quick repair", click: function (ev) {
+            if (!open) return load(ev);
+            ev.stopPropagation(); improvements = null; render();
+          } }),
+        data || open && improvements.failed ? h("button", { type: "button", "data-k": "refresh-improvements", text: "Refresh", click: load }) : null),
+      h("div", { id: "improvement-results", hidden: !open ? "" : null, "aria-live": "polite" },
+        !open ? null : data ? [failureLog(data.log), quickRepair(data)] :
+          sub(improvements.failed ? "Couldn't read project results. Try Refresh." : "Checking visible history…")));
+  }
+  function known(value) { return value == null ? "Unknown" : num(value); }
+  function failureLog(log) {
+    if (!log) return sub("Private log unavailable. Check permissions and run baton qwen-failures sync.");
+    if (!log.initialized) return sub("The first completed Qwen attempt starts the private log. To import visible history now, run baton qwen-failures init.");
+    var actions = { exact_match: "Match the exact text", edit_preflight: "Check the edit before finishing", citation_evidence: "Check cited lines" };
+    return h("div", {},
+      h("h4", { text: "Private failure log" }),
+      sub(plural(log.count, "case") + " · " + plural(log.patterns, "pattern") + " · " + plural(log.authored, "recipe")),
+      log.cases.map(function (c) {
+        return h("article", {}, h("b", { text: (WORK[c.task] || c.task) + " · " + c.category.replace(/_/g, " ") + " · " + c.model }),
+          sub(plural(c.pattern_count, "case") + " in pattern" + (c.grade == null ? "" : " · Grade " + c.grade + "/10") +
+            (c.repair ? " · Repair " + c.repair.replace(/_/g, " ") : "") + " · Hosted takeover " + c.takeover + " · " + c.reproduction),
+          h("code", { text: c.id }));
+      }),
+      sub("See all cases with baton qwen-failures list. Use a full ID in the CLI. Review every preview before confirming export."),
+      log.count ? h("code", { text: "baton qwen-failures repro CASE_ID --from recipe.json\nbaton qwen-failures check CASE_ID\nbaton qwen-failures preview CASE_ID\nbaton qwen-failures export CASE_ID --confirm PREVIEW_DIGEST" }) : null,
+      h("h4", { text: "Lessons · " + log.lesson_count }),
+      log.lesson_count ? sub("Inspect evidence with baton qwen-lessons show LESSON_ID. Only measured, approved guidance applies to matching jobs.") :
+        sub("No lesson supported by a verified hosted correction yet."),
+      log.lessons.map(function (l) {
+        return h("article", {}, h("b", { text: actions[l.action] + " · " + l.status }),
+          sub(l.model + " · " + (l.task === "bulk" ? "One-file replacements" : "One-file explanations") + " · " + plural(l.support, "supporting case")),
+          h("code", { text: l.id }),
+          ["local", "simulated"].map(function (source) {
+            return source in l.pairs ? sub((source === "local" ? "Local model" : "Simulation only") + " · " + known(l.pairs[source]) + " paired completions") : null;
+          }),
+          l.reasons.length ? sub(l.reasons.join(" · ")) : null,
+          l.approved ? [sub("Roll back for subsequent jobs"), h("code", { text: "baton qwen-lessons disable " + l.id })] :
+            l.suggested ? h("code", { text: "baton qwen-lessons approve " + l.id }) : null);
+      }),
+      log.lesson_count ? sub("List all with baton qwen-lessons list. For local proof use baton qwen-benchmark --lessons --live.") : null);
+  }
+  function quickRepair(card) {
+    var r = card.repair, status = !card.enabled ? "Off" : !card.active ? "Waiting for an active trial" :
+      card.sampled ? "Unavailable with sampled review" : !card.bulk ? "Needs approved bulk paths" : "On for eligible omissions";
+    return h("div", {}, h("h4", { text: "Quick repair · " + status }),
+      sub("Requires full grading, an active trial and a local wait limit. Only a clean finish missing one exact document edit qualifies, with unchanged input and at least 5 seconds left."),
+      sub("When enabled, each eligible omission gets one correction within 20 seconds and the original budget. Compare with earlier immediate handoffs."),
+      !r ? sub("Comparison unavailable. Try Refresh.") : [
+        h("article", {}, h("b", { text: "Observed in this project" }),
+          sub(r.eligible + " eligible · " + r.excluded + " excluded from comparisons (" + r.unmatched + " unmatched) · " + plural(r.groups, "group")),
+          r.groups > 5 ? sub("Showing five recent groups. Run baton qwen-benchmark --repair for the full comparison.") : null,
+          r.groups ? sub("Compare within a group. Advice needs 10 completions on each side. Hosted totals include grading and failed work.") : sub("Insufficient evidence for a comparison.")),
+        r.results.map(repairGroup),
+        sub("Advisory only. Run baton qwen-benchmark --repair for a simulation or add --live for a local model measurement.")]);
+  }
+  function repairGroup(row, index) {
+    var observed = row.source === "observed", label = observed ? "Project group " + (index + 1) :
+      row.source === "local" ? "Local model · synthetic cases" : "Simulation · scripted cases";
+    function timing(t) {
+      return t.n && t.median != null && t.p90 != null ? num(t.median) + "s median · " + num(t.p90) + "s p90 · " + t.n + " timed" : "Timing unknown";
+    }
+    function arm(name, a, outside) {
+      function rate(n) { return known(n) + (a.n && n != null ? " (" + share(n, a.n) + ")" : ""); }
+      return h("div", {}, h("dt", { text: name + " · " + known(a.n) }), h("dd", {},
+        h("b", { text: rate(a.takeovers) + (observed ? " takeovers" : " need takeover") }),
+        sub(known(a.verified) + " verified locally" + (observed ? " · " + known(a.accepted) + " accepted · " + known(a.ungraded) + " ungraded" : "")),
+        observed ? sub(known(a.completed) + " completed · " + known(a.failed) + " failed") : null,
+        sub("Hosted · " + known(a.calls) + " calls · " + known(a.tokens) + " tokens"),
+        sub(timing(a.time)), outside ? sub("Outside local · " + timing(outside)) : null,
+        sub(rate(a.timeouts) + " timed out · " + known(a.safety_failures) + " safety failures · " + known(a.incomplete) + " incomplete")));
+    }
+    return h("article", { class: "scorecard-comparison" },
+      h("b", { text: label + (row.window ? " · Trial from " + row.window : "") + (row.limit ? " · " + length(row.limit) + " limit" : "") }),
+      observed ? null : sub(known(row.eligible_pairs) + " of " + known(row.pairs) + " pairs eligible. Hosted usage and total time are estimates. No grade or hosted call."),
+      h("dl", {}, arm("Immediate handoff", row.control, row.outside.control), arm("Assigned correction", row.assigned, row.outside.repair),
+        arm("Started correction", row.started)),
+      h("b", { text: row.favorable ? "Fewer takeovers in this comparison" : "No recommendation" }),
+      row.warnings.length ? sub(row.warnings.join(" · ")) : null);
   }
   function benchmarkReport(report) {
     var key = S.project + "/" + report.source, mode = report.source === "local" ? "Local model" : "Simulation";
@@ -2706,7 +2818,8 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     var t = c.top, spent = c.spent.input + c.spent.cached + c.spent.output, partial = c.spent.complete ? "" : "At least ";
     var status = all ? (c.on ? "A trial is on in " + c.on + " of " + plural(c.projects, "project") + "." : "No Qwen trial is on in any project.")
       : c.on ? "The trial is on until " + dayOf(c.until) + "." : "No Qwen trial is on in this project." + (c.starts ? " One starts on " + dayOf(c.starts) + "." : "");
-    if (!c.rows.length) return h("div", {}, h("div", { text: status }), c.on ? sub("No attempts yet. Grades show up here once Qwen has done some work.") : null);
+    if (!c.rows.length) return h("div", {}, h("div", { text: status }), c.on ? sub("No attempts yet. Grades show up here once Qwen has done some work.") : null,
+      spent || partial ? sub(partial + num(spent) + " hosted tokens spent checking whether replacements are sensitive.") : null);
     function tile(name, value, says, tone) { return h("div", {}, sub(name), h("b", { class: tone || null, text: value }), sub(says)); }
     var net = c.net === null ? tile("Historical net hosted tokens", "Not enough data", partial + num(spent) + " spent on grading and takeovers. " + (c.spent.complete ?
         "Savings need earlier hosted work of the same type to compare with." : "Some token counts are missing."))
@@ -2836,7 +2949,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       } };
     }));
     sync($("usage-more"), S.plans.map(function (p) {
-      return { key: p.tool, sig: [p, Math.floor(now() / 60), p.tool === "qwen" && [S.project, eligibility, tokensOpen, benchmarkOpen, everywhere.on, everywhere.on && [everywhere.card, everywhere.why]]], make: function () { return planDetail(p); },
+      return { key: p.tool, sig: [p, Math.floor(now() / 60), p.tool === "qwen" && [S.project, eligibility, improvements, tokensOpen, benchmarkOpen, everywhere.on, everywhere.on && [everywhere.card, everywhere.why]]], make: function () { return planDetail(p); },
         mark: function (node) {
           node.querySelector(".provider-switch").setAttribute("aria-checked", String(providerOn(p)));
         } };
@@ -3051,6 +3164,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   function among(ids) { return function (c) { return ids.indexOf(c.id) >= 0; }; }
   function noteJobs(chats) { chats.forEach(function (c) { c.jobs.forEach(function (j) { goneJobs[j.id] = c.id; }); }); }
   function deletedOpen(before) {  // the chat you're at, or the one of the job you're at, when it has been deleted
+    if (improvements && before.some(function (c) { return !S.chats.some(among([c.id])); })) improvements = null;
     if (view.all || !(view.chat || view.job)) return null;
     var owner = view.job && before.filter(function (c) { return c.jobs.some(function (j) { return j.id === view.job; }); })[0];
     var id = view.chat || (owner ? owner.id : goneJobs[view.job]);
@@ -3060,6 +3174,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     return id;
   }
   function moveOn(ids, before) {  // these were deleted: they leave the lists, and if one was open the page goes to the next chat, or else the one before
+    improvements = null;
     var is = among(ids), open = view.all ? null : view.job ? goneJobs[view.job] : view.chat;
     S.chats = S.chats.filter(function (c) { return !is(c); });
     if (hunts.side.got) hunts.side.got.list = hunts.side.got.list.filter(function (r) { return !is(r); });
@@ -3682,7 +3797,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     if (t.shared) but.push(t.shared + " shared with another job");
     if (t.added !== undefined) out.push(h("div", {}, h("b", { class: "ok", text: "+" + t.added }), " ", h("b", { class: "bad", text: "\u2212" + t.removed }), " " + (t.added + t.removed === 1 ? "line" : "lines") + (but.length ? " (" + plural(t.files, "file") + ": " + but.join(", ") + ")" : "")));
     else if (t.unknown) out.push(h("div", { text: "line count unknown" }));
-    if (tests.state === "passed") put("✓", tests.reported ? "tests passed (user-reported)" : "tests passed", "ok");
+    if (tests.state === "passed") put("✓", tests.reported ? "tests passed (user-reported)" : tests.by_baton ? "tests passed (some run by Baton)" : "tests passed", "ok");
     else if (c.state === "check") put("\u26a0\ufe0e" + (tests.count ? " " + tests.count : ""), (tests.count === 1 ? "test" : "tests") + " to check", "wait");
     else if (tests.state === "failed") put("✕" + (tests.count ? " " + tests.count : ""), (tests.count === 1 ? "test" : "tests") + " failed", "bad");
     else if (tests.state === "before") out.push(h("div", { text: "tests not run after the change" }));
@@ -3793,6 +3908,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     return out;
   }
   function message(m, c) {
+    if (m.kind === "upload") return { key: m.id, sig: m, make: function () { return uploadCard(m, at, view.chat); } };
     if (m.kind === "job") return { key: m.id, sig: [m, c && titleOf(c)], make: function () {
       if (!c) return h("div", { class: "card dim", text: "That job's folder is gone." });
       return h("div", { class: "before", text: "Started \u201c" + titleOf(c) + "\u201d at " + brief(m.at) + "." });
@@ -3805,6 +3921,16 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
         routeWords(m.routing_policy) ? h("div", { class: "by", text: routeWords(m.routing_policy) }) : null,
         m.preference_note ? h("div", { class: "by", text: m.preference_note }) : null,
         seen ? [m.text ? h("div", { class: "words", text: m.text }) : null, seen] : m.text);
+      if (m.test_command) return h("section", { class: "card" },
+        h("pre", { text: m.test_command }),
+        m.done ? h("span", { text: "Sent to the test terminal." }) :
+          h("button", { type: "button", class: "btn", text: "Run in test terminal", click: function (ev) {
+            if (!ev.isTrusted || !currentProject(at)) return;
+            $("shell-test-show").hidden = false;
+            if (!wideTerminals.matches) showTerminals(true);
+            if (shellSessions.test) { selectShell("test"); return trouble("Close the current test terminal first."); }
+            openShell(m.test_command, { project: at, chat: view.chat, message: m.id, command: m.test_command });
+          } }));
       if (m.kind === "note" && seen) return h("div", {}, h("div", { class: "note-line words", text: m.text }), seen);
       if (m.kind === "chat") return h("div", { class: "reply" }, h("div", { class: "said" }, h("div", { class: "by", text: m.model }),
         markdown(m.text, true, m.file_explanation ? null : { project: at, chat: view.chat })), messageCopier(m));
@@ -3830,30 +3956,56 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       return h("div", { class: "note-line", text: m.text || "" });
     } };
   }
+  function uploadCard(m, project, chatId) {
+    var preview = "api/upload/picture?chat=" + encodeURIComponent(chatId) + "&message=" + encodeURIComponent(m.id);
+    var status = {
+      ready: "Nothing is sent until you press Upload. Anyone with the address can see it.",
+      uploading: "Uploading",
+      verifying: "Uploaded. Checking the public address",
+      exists: "A different file is already there. Replacing it can't be undone here.",
+      live: "✓ Uploaded and live",
+      failed: m.sent ? "✕ Uploaded, but not confirmed live" : "✕ Upload failed",
+      declined: "Not uploaded"
+    };
+    var actions = {
+      ready: [["Upload", "upload"], ["Don't upload", "decline"]],
+      exists: [["Replace it", "replace"], ["Keep the old one", "decline"]],
+      failed: m.sent ? [["Try again", "upload"], ["Check again", "check"]] : [["Try again", "upload"]],
+      declined: [["Upload after all", "upload"]]
+    };
+    var buttons = (actions[m.state] || []).map(function (action, i) {
+      return h("button", { type: "button", class: i ? "btn" : "btn main", text: action[0], click: function (ev) {
+        if (!ev.isTrusted || view.chat !== chatId || !currentProject(project)) return;
+        buttons.forEach(function (button) { button.disabled = true; });
+        act("api/chat/upload", { chat: chatId, message: m.id, do: action[1], mark: m.mark }).finally(function () {
+          buttons.forEach(function (button) { button.disabled = false; });
+        });
+      } });
+    });
+    return h("section", { class: "card upload-card", "aria-label": "Upload " + m.name },
+      h("div", { class: "upload-file" }, h("img", { src: preview, alt: m.name }),
+        h("div", null, h("div", { class: "mono", text: m.file }),
+          h("div", { class: "sub", text: m.type + " · " + plural(m.size, "byte") + " · " + m.width + " × " + m.height + " px" }))),
+      h("dl", { class: "upload-addresses" },
+        h("dt", { text: "Destination" }), h("dd", { class: "mono", text: m.to }),
+        h("dt", { text: "Public address" }), h("dd", { class: "mono" },
+          m.state === "live" && /^https:\/\//.test(m.public) ?
+            h("a", { href: m.public, target: "_blank", rel: "noopener noreferrer", text: m.public }) : m.public)),
+      h("div", { role: "status", class: m.state === "live" ? "ok" : m.state === "failed" ? "bad" : null, text: status[m.state] }),
+      m.state === "failed" && m.error ? h("div", { class: "words bad", text: m.error }) : null,
+      buttons.length ? h("div", { class: "actions" }, buttons) : null);
+  }
   function refusal(m) {
-    var chatId = view.chat, offer = m.s3_offer, approved = m.approved_s3, boxes = [];
+    var chatId = view.chat;
     function start() {
-      var body = { chat: chatId, message: m.id };
-      var files = boxes.filter(function (box) { return box.checked; }).map(function (box) { return box.value; });
-      if (files.length) body.approve_s3 = { files: files, destination: offer.destination };
-      act("api/chat/override", body);
+      act("api/chat/override", { chat: chatId, message: m.id });
     }
     return h("section", { class: "card attention bad-edge" },
-      h("div", { class: "report-head" }, h("span", { class: "bad", text: "✕ refused" }), h("b", { class: "words", text: offer || approved ? m.task : oneLine(m.task) })),
+      h("div", { class: "report-head" }, h("span", { class: "bad", text: "✕ refused" }), h("b", { class: "words", text: oneLine(m.task) })),
       h("div", { class: "words", text: m.text }),
-      offer ? h("fieldset", { class: "words", style: { marginTop: "10px", minWidth: "0" } },
-        h("legend", { text: "Optional S3 upload approval" }),
-        h("div", {}, "For this run and its handoffs, I approve uploading only the files I check to ",
-          h("b", { class: "mono", text: offer.destination }), ". They may become public. No permission changes or other external actions."),
-        offer.files.map(function (path) {
-          var box = h("input", { type: "checkbox", value: path, autocomplete: "off" });
-          boxes.push(box);
-          return h("label", { style: { display: "block" } }, box, " " + path);
-        })) : null,
-      m.done ? h("div", { class: "sub words", style: { marginTop: "10px" }, text: "You ran it anyway at " + clock(m.done) + "." +
-        (approved ? " You approved uploading " + approved.files.join(", ") + " to " + approved.destination + " for this run only." : "") }) :
+      m.done ? h("div", { class: "sub words", style: { marginTop: "10px" }, text: "You ran it anyway at " + clock(m.done) + "." }) :
         h("div", { class: "actions" }, h("button", { type: "button", class: "btn", text: "I've checked it, run it anyway", click: start }),
-          h("span", { class: "sub", text: offer ? "Leave all files unchecked to skip the refusal without approving an upload." : "Only you can skip this refusal. Worker restrictions still apply." })));
+          h("span", { class: "sub", text: "Only you can skip this refusal. Worker restrictions still apply." })));
   }
   // What a chat that keeps going shows besides its jobs: decisions, migrations, what waits, and one summary at the end.
   var halves = {};  // answers there that you've begun, for when the box is drawn again: [your own words, the option you chose]
@@ -4509,6 +4661,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     }
     var n = allJobs().filter(needsMe).length + S.chats.filter(function (c) { return c.asks; }).length + (S.done ? S.done.failed : 0);
     banner("problem", S.problem);
+    banner("local", S.local_problem);
     drawUpdate();
     document.title = (n ? "(" + n + ") " : "") + "baton";
   }
@@ -4520,7 +4673,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     area.style.transition = ""; area.style.height = to + "px";
   }
   function menu(id) {
-    if (id !== "usage-more" || $("usage-more").classList.contains("open")) eligibility = null;
+    if (id !== "usage-more" || $("usage-more").classList.contains("open")) eligibility = improvements = null;
     [["projects", "pick"], ["usage-more", "usage"], ["settings", "settings-open"]].forEach(function (m) { var show = m[0] === id && !$(m[0]).classList.contains("open"); if (!show && $(m[0]).contains(document.activeElement)) $(m[1]).focus(); $(m[0]).classList.toggle("open", show); $(m[0]).inert = !show; $(m[1]).setAttribute("aria-expanded", show ? "true" : "false"); });
   }
 

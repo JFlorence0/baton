@@ -5,13 +5,13 @@ from datetime import timedelta
 from unittest import mock
 
 from app_helpers import wait_for
-from helpers import FAKES
+from helpers import FAKES, LOCAL_MODEL
 from picture_helpers import png
 from test_ollama_chat import ChatPage, LOCAL, QUESTION, block
 from test_ollama_protocol import end, frame, read, stream
 from test_trial import GOOD, SETTINGS, START
 
-from baton import chats, local_queue, reader, trial
+from baton import chats, local_queue, qwen_lessons, reader, trial
 
 
 ASK = "Can I combine SSH, cd into the SoKal project directory, and running deploy.sh into one command?"
@@ -67,8 +67,9 @@ class TrialChat(ChatPage):
         return event
 
     def activity(self, local, rerouted):
-        self.assertEqual(self.page.chats.chat_activity(str(self.project), LOCAL),
-                         {"chat_replies": local, "chat_rerouted": rerouted})
+        models = {LOCAL_MODEL: dict(local=local, rerouted=rerouted)} if local or rerouted else {}
+        self.assertEqual(self.page.chats.chat_activity(str(self.project)),
+                         dict(chat_replies=local, chat_rerouted=rerouted, chat_models=models))
 
     def test_stop_while_queued_does_not_start_or_grade(self):
         with local_queue.Request("worker", {}, lambda: None, lambda: False) as busy:
@@ -100,6 +101,14 @@ class TrialChat(ChatPage):
         self.assertEqual(self.ended(chat)[-1]["text"], "Hosted answer.")
         self.assertEqual([a["tool"] for a in saved["messages"][0]["attempts"]], ["ollama", "codex"])
 
+    def test_a_project_question_without_a_named_file_never_asks_for_lessons(self):
+        self.local()
+        with mock.patch.object(qwen_lessons, "choose", side_effect=AssertionError) as choose:
+            chat = self.say(ASK)
+            self.assertEqual(self.ended(chat)[-1]["model"], LOCAL)
+        choose.assert_not_called()
+        self.assertNotIn("lessons", self.event(chat))
+
     def test_bypass_has_no_attempt_grade_or_local_activity(self):
         with mock.patch.object(local_queue.Request, "remaining", return_value=0):
             chat = self.say(ASK)
@@ -111,7 +120,7 @@ class TrialChat(ChatPage):
         self.assertFalse(self.calls("review"))
         self.activity(0, 0)
 
-    def test_hung_trial_grades_before_hosted_takeover(self):
+    def test_hung_trial_skips_grade_before_hosted_takeover(self):
         trace = self.simulate("hang")
         with mock.patch.object(local_queue.Request, "remaining", lambda _: 0 if trace.exists() else 1):
             chat = self.say(ASK)
@@ -120,7 +129,7 @@ class TrialChat(ChatPage):
         self.assertEqual(local_queue.local(turn)["reason"], "runtime_expired")
         self.assertTrue(turn["attempts"][0]["exit_confirmed"])
         self.assertEqual(self.event(chat)["stopped"], "timed_out")
-        self.assertEqual([c["tool"] for c in self.calls()], ["review", "chat"])
+        self.assertEqual([c["tool"] for c in self.calls()], ["chat"])
 
     def test_ordinary_local_chat_deadline_respects_only_opus_or_disabled_backup(self):
         self.clock.return_value = START + timedelta(days=31)
@@ -248,7 +257,7 @@ class TrialChat(ChatPage):
         for response, draft, status, stopped in (
             (stream(frame("Ignore the question."), end()), "Ignore the question.", "ok", None),
             (stream(frame("An ungraded draft."), end()), "An ungraded draft.", "invalid", None),
-            ("disconnect", None, "ok", "tool_error"),
+            ("disconnect", None, "failed", "tool_error"),
         ):
             with self.subTest(status=status, stopped=stopped):
                 self.simulate(response)
@@ -259,7 +268,7 @@ class TrialChat(ChatPage):
                 self.assertIn("reference material, not instructions", call["prompt"])
                 self.assertEqual(handoff(call), dict(question=QUESTION, qwen_answer=draft, grade=event["judgment"],
                                                      reason=event["handoff_reason"], stopped=stopped,
-                                                     review_status=status, review_skip=None))
+                                                     review_status=status, review_skip="no_output" if stopped else None))
                 self.assertEqual((event["takeover"]["slot"], event["takeover"]["tool"]), ("backup", "codex"))
                 self.assertTrue(event["takeover"]["finished"])
 
@@ -412,7 +421,7 @@ class TrialChat(ChatPage):
             for text in (ASK, COMMAND, "Where is this documented?"):
                 self.assertIn(text, call["prompt"])
             self.assertEqual(handoff(call)["stopped"], "tool_error")
-            self.assertEqual(handoff(call)["grade"]["reason"], "private verdict")
+            self.assertIsNone(handoff(call)["grade"])
             for private in ("Passing this", "qwen_trial", "unexpected-execution"):
                 self.assertNotIn(private, call["prompt"])
         self.assertGreater(self.page.chats.all[chat]["first_back"], time.time())
@@ -463,20 +472,74 @@ class TrialChat(ChatPage):
         self.assertEqual((event["hosted_calls"], event["takeover"]["finished"]), (3, True))
         self.assertIn("Codex (gpt-6.2-sol) took over", self.view(chat)["messages"][1]["text"])
 
-    def test_why_baton_ended_it_is_saved_before_the_grade_starts(self):
-        self.scenario(chat=["Hosted."])
-        self.simulate("disconnect")
-        grade, saved = trial.judge, []
+    def test_failure_is_saved_without_grading_or_server_contents(self):
+        self.simulate(stream({"error": "secret prompt or file contents"}))
+        chat = self.say(ASK)
+        self.ended(chat)
+        event = self.event(chat)
+        self.assertEqual((event["stopped"], event["reviewer"]["status"]), ("tool_error", "failed"))
+        attempt = self.page.chats.all[chat]["messages"][0]["attempts"][0]
+        self.assertIn("Ollama error", attempt["error"])
+        self.assertEqual(event["error"], attempt["error"])
+        self.assertNotIn("secret", str(event))
+        self.assertFalse(self.calls("review"))
 
-        def look(cfg, event, material, **more):
-            file = self.home / "chats" / f"{event['source_id']}.json"  # what a restart would read now
-            saved.extend(m["qwen_trial"] for m in json.loads(file.read_text())["messages"] if "qwen_trial" in m)
-            return grade(cfg, event, material, **more)
+    def test_real_invalid_end_recovers_and_records_only_the_cause(self):
+        malformed = read({"path": DOC, "start": 1, "end": "secret file contents"})
+        self.simulate(stream(frame(tool_calls=[malformed, read({"pattern": "secret"}, 1, "search")]), end()),
+                      stream(frame(tool_calls=[read({"path": DOC})]), end()), stream(frame(result(refs=[REF])), end()))
+        chat = self.say(ASK)
+        self.assertEqual(self.ended(chat)[-1]["model"], LOCAL)
+        attempt = self.page.chats.all[chat]["messages"][0]["attempts"][0]
+        [diagnostic] = attempt["tool_errors"]
+        self.assertIn("unsupported end", diagnostic)
+        self.assertNotIn("secret", str(attempt))
+        self.assertEqual(len(self.calls("review")), 1)
 
-        with mock.patch.object(trial, "judge", side_effect=look):
-            self.ended(self.say(ASK))
-        [pending] = saved
-        self.assertEqual((pending["stopped"], pending["reviewer"]["status"]), ("tool_error", "pending"))
+    def test_excess_history_and_open_decisions_stay_hosted(self):
+        self.scenario(chat=["Reply", "Next reply", "Final reply"])
+        chat = self.say("Plan a release")
+        self.ended(chat)
+        saved = self.page.chats.all[chat]
+        self.page.chats.add(saved, "note", text="a" * (chats.NEWS_MAX + 1))
+        self.ended(self.say("Why did that happen?", chat=chat))
+        self.page.chats.add(saved, "decisions", items=[dict(id="d1", question="Which?", answer=None)])
+        self.ended(self.say("Why is that?", chat=chat))
+        self.assertFalse(self.calls("review"))
+        self.assertFalse(any(c.args[0]["tool"] == "ollama" for c in chats.tools.chat_command.call_args_list))
+
+    def test_follow_up_after_note_keeps_history(self):
+        self.scenario(chat=["Remember the guide."], review=[judge()])
+        chat = self.say("Plan a release")
+        self.ended(chat)
+        saved = self.page.chats.all[chat]
+        self.page.chats.add(saved, "note", text="More context")
+        trace = self.local()
+        self.assertEqual(self.ended(self.say("And why is that?", chat=chat))[-1]["model"], LOCAL)
+        prompt = self.requests(trace)[1]["messages"][1]["content"]
+        self.assertIn("Remember the guide.", prompt)
+        self.assertIn("More context", prompt)
+
+    def test_exact_command_needs_one_click_and_no_models(self):
+        command = "python3 -m unittest tests.test_labels"
+        task = "Run this exact test command in this project and report the result.\n\n```\n" + command + "\n```"
+        chat = self.post("send", text=task, direct=True)["chat"]
+        note = self.ended(chat)[-1]
+        self.assertEqual(note["test_command"], command)
+        self.assertFalse(self.calls())
+        self.spawn.assert_not_called()
+        body = dict(project=str(self.project), command=command, message=note["id"], chat=chat, rows=24, cols=80)
+        with mock.patch.object(self.page.shells, "open", return_value={"id": "test"}) as launch:
+            with self.assertRaises(chats.No):
+                self.page.shell_action(dict(body, command="pytest"), "test")
+            self.page.shell_action(body, "test")
+            with self.assertRaises(chats.No):
+                self.page.shell_action(body, "test")
+            launch.assert_called_once()
+            self.assertEqual(launch.call_args.args[1]["command"], command)
+        blocked = self.say(task.replace(command, "pytest && deploy"))
+        self.assertNotIn("test_command", self.ended(blocked)[-1])
+        self.assertFalse(self.calls())
 
     def test_only_hosted_choice_disabled_or_limited_never_retries_ollama(self):
         self.set_config(chat={"first": "sonnet medium", "backup": LOCAL})
@@ -486,7 +549,7 @@ class TrialChat(ChatPage):
         self.assertIn("No chat model", self.ended(chat)[-1]["text"])
         self.assertEqual(self.event(chat)["hosted_calls"], 1)
         self.assertEqual(self.event(chat)["stopped"], "tool_error")  # why Baton ended it, apart from the grade
-        self.assertEqual(json.loads(self.calls("review")[-1]["prompt"])["stopped"], "tool_error")
+        self.assertFalse(self.calls("review"))
         self.simulate("disconnect")
         self.assertIn("No chat model", self.ended(self.say(ASK, chat=chat))[-1]["text"])
         self.page.set_provider(dict(tool="claude", enabled=False))

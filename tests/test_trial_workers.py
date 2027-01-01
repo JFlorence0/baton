@@ -4,11 +4,11 @@ import subprocess
 from datetime import timedelta
 from unittest import mock
 
-from helpers import BatonTest, FAKES, PROJECT_CONFIG
+from helpers import BatonTest, FAKES, LOCAL, LOCAL_MODEL, PROJECT_CONFIG
 from test_ollama_workers import SHOW, calls, done
 from test_trial import GOOD, SETTINGS, START
 
-from baton import config, engine, jobs, local_queue, review, router, runs, tools, trial, watch
+from baton import config, engine, jobs, local_queue, qwen_lessons, review, router, runs, test_commands, tools, trial, watch
 
 # A test run baton saw, to follow into what each grader is handed
 RAN = dict(command="npm test -- graded.test.ts", failed=False, blocked=None, output="7 passed in graded.test.ts")
@@ -53,6 +53,7 @@ class TrialWorkers(BatonTest):
         cfg = config.load(self.project)
         choice = router.choose(task, cfg, "feature")
         self.assertFalse(choice["refuse"])
+        choice["sorter_sensitive"] = False
         choice["touches"] = [TARGET] if targets is None else targets
         return engine.start(cfg, self.project, choice, balanced=balanced, plan_text=plan_text)
 
@@ -82,7 +83,7 @@ class TrialWorkers(BatonTest):
         titles = [s["title"] for s in self.card()["journey"]["steps"]]
         self.assertEqual(sum(t.startswith("Graded by") for t in titles), 1, titles)
         [choice] = self.card()["worker_choices"]
-        self.assertEqual(choice["model"], "Qwen via Ollama (qwen3.8:27b) · default effort")
+        self.assertEqual(choice["model"], f"Qwen via Ollama ({LOCAL_MODEL}) · default effort")
         self.assertEqual(choice["reason"], "This one-file documentation edit qualified for the Qwen trial.")
         self.assertEqual(att["trial"]["reviewer"]["tokens"], dict(input=10, cached=20, output=40))
         self.assertEqual(att["trial"]["judgment"]["total"], 9)
@@ -95,6 +96,15 @@ class TrialWorkers(BatonTest):
         self.assertIn("+A clear introduction.", material["diff"])
         self.assertEqual(material["tests"], [RAN])
 
+    def test_an_ordinary_trial_edit_never_asks_for_lessons(self):
+        self.local.append(self.step())
+        self.scenario(review=[self.score()])
+        with mock.patch.object(qwen_lessons, "choose", side_effect=AssertionError) as choose:
+            self.assertEqual(self.job(), 0)
+        choose.assert_not_called()
+        self.assertNotIn("lessons", self.state()["attempts"][0]["trial"])
+        self.assertNotIn("rules_version", self.state()["attempts"][0]["trial"])
+
     def scorecard(self):
         report = trial.Report(config.load(self.project))
         report.jobs([runs.Run(self.runs()[-1])])
@@ -103,7 +113,7 @@ class TrialWorkers(BatonTest):
     def limited(self):
         cfg = config.load(self.project)
         choice = router.choose(TASK, cfg, "feature")
-        choice.update(touches=[TARGET], routing_policy=dict(mode="auto", local_limit_seconds=60))
+        choice.update(sorter_sensitive=False, touches=[TARGET], routing_policy=dict(mode="auto", local_limit_seconds=60))
         return engine.start(cfg, self.project, choice)
 
     def test_queue_timeout_bypasses_trial_and_uses_only_an_eligible_successor(self):
@@ -183,13 +193,13 @@ class TrialWorkers(BatonTest):
         self.scenario(claude=["ok", "ok"])
         with mock.patch.object(local_queue, "writer", wraps=local_queue.writer) as writer:
             self.assertEqual(self.job("Add a timer", targets=[]), 0)
-            route = dict(PROJECT_CONFIG["routes"]["feature"], backup=trial.QWEN)
+            route = dict(PROJECT_CONFIG["routes"]["feature"], backup=LOCAL)
             self.set_config(qwen_trial=None, routes=dict(PROJECT_CONFIG["routes"], feature=route))
             self.assertEqual(self.job("Add a timer", targets=[]), 0)
         self.assertEqual([call.args[1] for call in writer.call_args_list], [False, False])
 
     def test_actual_local_backup_upgrades_writer_reservation(self):
-        route = dict(PROJECT_CONFIG["routes"]["feature"], backup=trial.QWEN)
+        route = dict(PROJECT_CONFIG["routes"]["feature"], backup=LOCAL)
         self.set_config(qwen_trial=None, routes=dict(PROJECT_CONFIG["routes"], feature=route))
         self.local.append(self.step())
         self.scenario(claude=["limit"])
@@ -235,10 +245,10 @@ class TrialWorkers(BatonTest):
         self.scenario(review=[self.score()], codex=["ok"])
         self.assertEqual(engine.resume(config.load(self.project), runs.Run(self.runs()[-1])), 0)
         self.assertEqual(self.launches, 1)
-        self.assertEqual([call["tool"] for call in self.calls()], ["review", "codex"])
+        self.assertEqual([call["tool"] for call in self.calls()], ["codex"])
 
     def test_ordinary_worker_deadline_after_edit_uses_claude_when_codex_is_out(self):
-        route = dict(PROJECT_CONFIG["routes"]["feature"], first=trial.QWEN, third="sonnet medium")
+        route = dict(PROJECT_CONFIG["routes"]["feature"], first=LOCAL, third="sonnet medium")
         self.set_config(qwen_trial=None, routes=dict(PROJECT_CONFIG["routes"], feature=route))
         self.local.append([*self.step()[:2], "hang"])
         self.scenario(claude=["ok"])
@@ -272,7 +282,7 @@ class TrialWorkers(BatonTest):
         self.assertEqual(self.job(), 0)
         live = [c["progress"] for c in cards]
         self.assertIn("choosing the best model", live[0])
-        self.assertTrue(any("Qwen via Ollama (qwen3.8:27b)" in line for line in live))
+        self.assertTrue(any(f"Qwen via Ollama ({LOCAL_MODEL})" in line for line in live))
         self.assertIn("Codex is grading Qwen’s work", live)
         self.assertTrue(any("7.5/10" in c["trial_result"] and "Sending it to Codex (gpt-6.2-sol)" in c["progress"] for c in cards))
         self.assertEqual(self.card()["trial_result"], "Codex scored Qwen’s work 7.5/10. Codex (gpt-6.2-sol) took over.")
@@ -318,7 +328,7 @@ class TrialWorkers(BatonTest):
 
     def test_excluded_legacy_ollama_slot_uses_configured_hosted_choice(self):
         cards = self.live_cards()
-        routes = dict(PROJECT_CONFIG["routes"], feature=dict(PROJECT_CONFIG["routes"]["feature"], first=trial.QWEN))
+        routes = dict(PROJECT_CONFIG["routes"], feature=dict(PROJECT_CONFIG["routes"]["feature"], first=LOCAL))
         self.set_config(routes=routes)
         self.scenario(codex=["ok"])
         self.assertEqual(self.job(plan_text="Also change the billing page."), 0)
@@ -331,7 +341,7 @@ class TrialWorkers(BatonTest):
         self.assertEqual(self.card()["provider"], "Codex")
         self.assertIn("Qwen trial skipped because the job touches sign-in, payments, privacy, stored data or migrations",
                       self.card()["worker_choices"][0]["reason"])
-        self.assertEqual(config.load(self.project)["routes"]["feature"]["first"], trial.QWEN)
+        self.assertEqual(config.load(self.project)["routes"]["feature"]["first"], LOCAL)
 
     def test_ordinary_hosted_card_keeps_the_saved_route_after_config_changes(self):
         self.set_config(qwen_trial=None)
@@ -419,10 +429,10 @@ class TrialWorkers(BatonTest):
                 engine.start(cfg, self.project, dict(choice, sorter_sensitive=answer) if asked else choice)
             state = drive.call_args.args[0].state
             self.assertEqual((state["sensitive"], state["sorter_sensitive"]), (True, answer))
-            self.assertEqual(trial.worker_scope(cfg, state)[1], "sensitive" if answer else None)
+            self.assertEqual(trial.worker_scope(cfg, state)[1], None if answer is False else "sensitive")
 
     def test_manual_switch_cannot_use_a_legacy_slot_until_expiry(self):
-        routes = dict(PROJECT_CONFIG["routes"], feature=dict(PROJECT_CONFIG["routes"]["feature"], first=trial.QWEN))
+        routes = dict(PROJECT_CONFIG["routes"], feature=dict(PROJECT_CONFIG["routes"]["feature"], first=LOCAL))
         self.set_config(routes=routes)
         self.scenario(codex=["error"])
         self.assertEqual(self.job(plan_text="Also change the billing page."), 1)
@@ -504,7 +514,7 @@ class TrialWorkers(BatonTest):
 
     def test_stronger_is_not_opus_straight_after_qwen_but_is_after_a_hosted_attempt(self):
         cfg = config.load(self.project)
-        qwen = dict(tool="ollama", model="qwen3.8:27b", effort="default", plan="trial")
+        qwen = dict(tool="ollama", model=LOCAL_MODEL, effort="default", plan="trial")
         state = dict(route="feature", current="first", out=[], attempts=[qwen])
         self.assertIsNone(engine.stronger_plan(cfg, state))
         state["attempts"].append(dict(tool="codex", model="gpt-6.2-sol", effort="medium", plan="backup"))
@@ -554,7 +564,7 @@ class TrialWorkers(BatonTest):
         self.assertEqual(self.launches, 1)
 
     def test_ordinary_connection_failure_before_edits_goes_to_codex(self):
-        route = dict(PROJECT_CONFIG["routes"]["feature"], first=trial.QWEN)
+        route = dict(PROJECT_CONFIG["routes"]["feature"], first=LOCAL)
         self.set_config(qwen_trial=None, routes=dict(PROJECT_CONFIG["routes"], feature=route))
         self.local.append(["disconnect"])
         self.scenario(codex=["ok"])
@@ -564,7 +574,7 @@ class TrialWorkers(BatonTest):
         self.assertIn("connection failed", self.calls("codex")[0]["prompt"])
 
     def test_ordinary_bulk_route_goes_to_codex_before_opus_without_a_retry(self):
-        bulk = dict(use_for="renames", first=trial.QWEN, backup="gpt-6-luna medium", cost=1, escalate="opus high")
+        bulk = dict(use_for="renames", first=LOCAL, backup="gpt-6-luna medium", cost=1, escalate="opus high")
         self.set_config(qwen_trial=None, routes=dict(PROJECT_CONFIG["routes"], bulk=bulk))
         self.local.append(self.step(tail="CHECKS: fail"))
         self.scenario(codex=["ok"])
@@ -576,7 +586,7 @@ class TrialWorkers(BatonTest):
         self.assertNotIn("trial", local)
 
     def test_connection_lost_after_an_edit_is_unfinished_work_for_codex(self):
-        bulk = dict(use_for="renames", first=trial.QWEN, backup="gpt-6-luna medium", cost=1, escalate="opus high")
+        bulk = dict(use_for="renames", first=LOCAL, backup="gpt-6-luna medium", cost=1, escalate="opus high")
         self.set_config(qwen_trial=None, routes=dict(PROJECT_CONFIG["routes"], bulk=bulk))
         self.local.append([*self.step()[:2], "disconnect"])
         self.scenario(codex=["ok"])
@@ -635,6 +645,39 @@ class TrialWorkers(BatonTest):
         self.assertEqual(state["status"], "stopped")
         saved = state["attempts"][0]["trial"]["takeover"]
         self.assertEqual((saved["tool"], saved["finished"]), ("codex", False))
+
+    def test_covering_check_uses_project_commands_only(self):
+        cfg = dict(claude_allowed_tools=["Bash(./check *)", "Bash(npm run test:people *)"],
+                   claude_denied_tools=[], test_command_pattern=r"\btest\b", refuse=[])
+        state = dict(task="Fix a label", areas=[dict(tests=["./check mobile-test labels.test.ts", "pytest"])])
+        self.assertEqual(list(test_commands.covering(state, cfg)), ["./check mobile-test labels.test.ts"])
+        state["task"] += "\n## Acceptance checks\n- `npm run test:people` should pass"
+        self.assertEqual(list(test_commands.covering(state, cfg)), ["npm run test:people"])
+
+    def test_project_check_after_edit_reaches_grader(self):
+        script = self.project / "check"
+        script.write_text("#!/bin/sh\necho checked-$1\n")
+        script.chmod(0o755)
+        self.set_config(qwen_trial=SETTINGS, claude_allowed_tools=["Bash(./check *)"],
+                        claude_denied_tools=["Bash(./check blocked-test *)"])
+        self.local.append(self.step())
+        self.scenario(review=[self.score()])
+        task = TASK + ". Acceptance checks: `./check web-test`, `./check blocked-test`, `npm test`"
+        self.assertEqual(self.job(task), 0)
+        [observed] = json.loads(self.calls("review")[0]["prompt"])["material"]["tests"]
+        self.assertEqual(observed["command"], "./check web-test")
+        self.assertEqual(observed["output"], "checked-web-test")
+        self.assertFalse(observed["failed"])
+
+    def test_no_product_skips_grader(self):
+        self.local.append([SHOW, "disconnect"])
+        self.scenario(codex=["ok"])
+        self.assertEqual(self.job(), 0)
+        local, hosted = self.state()["attempts"]
+        self.assertEqual(hosted["tool"], "codex")
+        self.assertEqual(local["trial"]["reviewer"]["skip"], "no_output")
+        self.assertEqual(local["trial"]["stopped"], "tool_error")
+        self.assertFalse(self.calls("review"))
 
     def test_no_diff_still_scores_and_invalid_judgment_hands_off(self):
         self.local.append([SHOW, done()])

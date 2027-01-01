@@ -3,7 +3,8 @@
 Outcomes: done, not_finished, checks_failed, needs_decision, limit, error, interrupted, and for Grok also
 too_many_requests (asked too often, which passes; never a used-up plan) and refused_command (which ends its turn).
 With pictures there is one more: cant_see, when the worker couldn't look at them all.
-And missing: it couldn't finish because a tool, browser, database or permission isn't there.
+And missing: it couldn't finish because a tool, browser, database or permission isn't there. When all that is left is tests that
+Codex's sandbox stopped, blocked.py makes that done, and baton runs them itself.
 """
 import glob
 import json
@@ -13,7 +14,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import chatsize, footprint, jobs, limits, local_queue, measurements, ollama_worker, qwen_log, reader, runs, shortcuts, testruns, tools
+from . import chatsize, footprint, jobs, limits, local_log, local_queue, measurements, ollama_worker, qwen_log, qwen_repair, reader, runs, shortcuts, testruns, tools
 
 CANT_SEE = re.compile(r"^[\s*_`]*CANT_SEE_PICTURES\b[\s*_`:]*(.*)$", re.M)
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -31,7 +32,7 @@ class UnsafeTransfer(Exception):
 
 
 def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None, fixes=False, *,
-            worker_scope=tools.PROJECT_EDITS, trial_event=None, dispatch_reason="", request=None):
+            worker_scope=tools.PROJECT_EDITS, trial_event=None, dispatch_reason="", request=None, repair=None):
     """shown is the names of the run's pictures to give it now. live counts what changed meanwhile (changes.Live). fixes is for
     a turn on what the review found."""
     project = Path(run.state["project"])
@@ -42,7 +43,7 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
         session = None
     files = [run.picture(name) for name in shown]
     cmd = tools.worker_command(plan, project, run.dir, cfg, session, files, bool(s.get("plan_only")), worker_scope=worker_scope,
-                               **({"exact": exact} if exact else {}))
+                               **({"exact": exact} if exact else {}), **({"repair": repair} if repair else {}))
     att = {"n": len(s["attempts"]) + 1, "plan": key, "tool": plan["tool"], "model": plan["model"],
            "effort": plan["effort"], "model_id": None, "started": runs.now(), "session": session,
            "tokens": {"input": 0, "output": 0, "cached": 0}, "files": [], "tests": [], "messages": [], "said_at": [],
@@ -62,6 +63,7 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
         att.update(trial=trial_event, trial_targets=list(worker_scope["targets"]))
     if plan["tool"] == "ollama":
         att["stopped"] = None  # a stop code, when the runner couldn't go on
+        att["local_run"] = local_log.start(plan, cfg)
         s.setdefault("timing", {"version": 1}).setdefault("local_ready", measurements.now())
     if (run.dir / "stop").exists() or request and request.cancelled():
         raise KeyboardInterrupt
@@ -115,6 +117,7 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
             att.update(outcome="error", detail=f"the local worker could not start ({e.strerror or type(e).__name__})",
                        ended=runs.now(), counted=True, stopped="tool_error")
             trial_event["stopped"] = att["stopped"]
+            local_log.finish(att)
             run.save()
             return att
         measurements.begin(att, started)
@@ -125,6 +128,8 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
             att["local_session"] = request.launched(proc.pid, started)
             att["timing"]["remaining"] = request.info["remaining_at_start"]
         att["pid"], att["pid_started"] = proc.pid, runs.started_at(proc.pid)  # so `baton stop` only ever stops this one
+        if plan["tool"] != "ollama":
+            local_log.took_over(s, plan)
         run.write_state()  # even a silent worker is an attempt
         if previous and plan["tool"] != "ollama":
             qwen_log.capture(s)
@@ -146,6 +151,8 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
                     continue
                 if not isinstance(event, dict):
                     continue
+                if repair and event.get("type") == "ollama.repair":
+                    qwen_repair.receive(trial_event, event, request)
                 before = len(att["actions"])
                 events.feed(event)
                 if readonly and (att["actions"] or more_than_reading(event, ("read_file",))):
@@ -181,6 +188,8 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
                 run.collect_note(done=True)
             att["outcome"], att["detail"], att["ended"] = "interrupted", "stopped before it finished", runs.now()
             att["counted"] = events.totals
+            qwen_repair.finish(run, att)
+            local_log.finish(att)
             run.save()
             qwen_log.capture(s)
             raise
@@ -205,6 +214,8 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
             att.update(outcome="interrupted", stopped=request.reason, detail="Local work was interrupted")
         if trial_event is not None:
             trial_event["stopped"] = att["stopped"]
+        qwen_repair.finish(run, att)
+        local_log.finish(att)
         run.save()
         return att
     if plan["tool"] == "ollama" and not events.complete:
@@ -237,6 +248,8 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
     if run.state.get("pictures"):
         look_at_sight(att, events.unseen)
     att["ended"] = runs.now()
+    qwen_repair.finish(run, att)
+    local_log.finish(att)
     run.save()
     if not request:  # supervised local attempts are finalized after releasing the queue
         qwen_log.capture(s)
@@ -300,6 +313,9 @@ def used_before(earlier, session):
     return same[-1].get("session_usage") if same else {}
 
 
+RESULT = re.compile(r"^[\s*_`]*RESULT:[\s*_`]*(finished|not[ _]finished)\b[\s*_`]*[:.,-]?[ \t]*(.*)$", re.M | re.I)
+
+
 def judge(att, exit_code, stderr, cfg):
     """Decide how the attempt ended. Limits are looked for only in error output, never in the model's text."""
     if att["tool"] == "grok" and stopped_early(att, exit_code, stderr):
@@ -330,7 +346,7 @@ def judge(att, exit_code, stderr, cfg):
     att["outcome"], att["detail"] = checks(att, final)
     if att["outcome"] == "done" and att.get("scope_refused"):
         att["outcome"], att["detail"] = "not_finished", "attempted an edit outside the approved files"
-    gave_up = re.findall(r"^[\s*_`]*RESULT:[\s*_`]*(finished|not[ _]finished)\b[\s*_`]*[:.,-]?[ \t]*(.*)$", final, re.M | re.I)
+    gave_up = RESULT.findall(final)
     if att["outcome"] == "done" and gave_up and gave_up[-1][0].lower() != "finished":
         att["outcome"], att["detail"] = "not_finished", gave_up[-1][1].strip()[:300] or "it didn't say why"
     if att["outcome"] != "done" or not gave_up:  # one that says it finished, with nothing failing, did
@@ -783,18 +799,43 @@ class OllamaEvents(CodexEvents):
     complete = False
     request_size = None
 
+    def __init__(self, att, project, run_dir, cfg):
+        super().__init__(att, project, run_dir, cfg)
+        self.speed()
+
+    def speed(self):
+        """What all of this attempt's responses generated, and how fast. Unknown if any of them didn't say."""
+        responses = self.att.get("responses", ())
+        tokens = seconds = rate = None
+        if responses and all(type(r.get(k)) is int and r[k] >= 0
+                             for r in responses for k in ("eval_count", "eval_duration")):
+            try:
+                tokens = sum(r["eval_count"] for r in responses)
+                duration = sum(r["eval_duration"] for r in responses)
+                seconds = duration / 1_000_000_000
+                rate = round(tokens * 1_000_000_000 / duration, 1) if duration else None
+            except OverflowError:  # An out-of-range duration or rate cannot be saved as a JSON number.
+                pass
+        self.att["generation"] = dict(tokens=tokens, seconds=seconds, tokens_per_second=rate)
+
     def feed(self, e):
         kind, item = e.get("type"), e.get("item") or {}
         if kind == "error":
             self.att["stopped"] = e.get("code") or "tool_error"
+            if e.get("diagnostic"):
+                self.att["diagnostic"] = e["diagnostic"]
         if kind == "ollama.response":
             self.att["model_id"] = e["model"]
             qwen_log.response(self.att, e)
             self.att.setdefault("responses", []).append(e)
+            self.speed()
+        elif kind == "ollama.context":
+            local_log.room(self.att, e)
         elif kind == "ollama.usage":
             self.use(e["usage"])
         elif kind == "ollama.scope_refused":
             self.att["scope_refused"] = True
+            self.att.setdefault("refusals", []).append("exact_text" if e.get("reason") == "exact_text" else "scope")
         elif kind == "ollama.command":
             command = e["command"]
             if e["blocked"] and (not command.strip() or not re.fullmatch(r"[\w./:= -]+", command)):

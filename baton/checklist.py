@@ -134,6 +134,8 @@ def waits(part, key, chat):
     if not mine or part["set"]:
         return {}
     s = next((s for s in mine if s["state"] != "done"), mine[-1])
+    if s["state"] == "done" and s.get("only_upload"):  # it never had a job to read that from
+        return {"state": "done", "note": ""}
     if s["state"] in ("waiting", "out", "cut", "held") or (s["state"] == "asking" and s.get("answer")):
         return {"state": "open", "note": ("you answered; " if s["state"] == "asking" else "") + s["why"]}
     if s["state"] in ("starting", "resuming"):

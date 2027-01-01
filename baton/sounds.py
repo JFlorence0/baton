@@ -29,6 +29,7 @@ TITLES = {"done": "Job finished", "needs_decision": "A job is waiting for you", 
           "reply": "The chat replied", "no_reply": "The chat couldn't answer",
           # a chat that keeps going: only when it needs you, and once at the end
           "decisions": "A decision is waiting for you", "migration": "A migration is waiting for you", "halted": "Everything stopped: three parts in a row failed",
+          "upload": "A picture is waiting for you",
           "finished": "Everything is finished", "leftover": "Finished, but not everything worked",
           # a chat you wanted gone and that is still there
           "kept": "A chat wasn't deleted", "undo_left": "An undo needs a look"}
@@ -163,7 +164,7 @@ class Bell:
             going = self.chats.still_going(chat, found, stopped)
             if going:
                 lines.append(f"{going} job{'' if going == 1 else 's'} still running in this chat")
-            elif e["what"] not in ("reply", "no_reply", "decisions", "migration", "halted", "finished", "leftover", "kept", "undo_left"):
+            elif e["what"] not in ("reply", "no_reply", "decisions", "migration", "upload", "halted", "finished", "leftover", "kept", "undo_left"):
                 needy = kind_of(e["what"]) == "needs" or self.chats.needing(chat, found)
                 lines.append("No other jobs in this chat are running" if needy else "All jobs in this chat are finished")
         else:

@@ -60,6 +60,7 @@ class SuggestionPage(unittest.TestCase):
 const summary = {id: 'example', title: 'Example', updated: 1, jobs: []};
 state.chats = [summary];
 const reply = {...summary, model: 'Test model', cards: {job: JOB_CARD}, messages: [
+  {id: 'ready', kind: 'note', test_command: 'pytest tests/test_card.py', text: 'pytest tests/test_card.py'},
   {id: 'report', kind: 'report', at: 2, job: 'job', text: 'Done'},
   {id: 'reply', kind: 'chat', model: 'Test model', text: REPLY_TEXT}
 ]};
@@ -101,6 +102,24 @@ window.action = (selector, label) => [...document.querySelectorAll(selector + ' 
 
     def click(self, selector, label):
         self.page.js(f"action({json.dumps(selector)}, {json.dumps(label)}).click()")
+
+    def test_exact_command_waits_for_a_real_click(self):
+        page = self.page
+        page.js("action('section.card', 'Run in test terminal').click()")
+        self.assertEqual(page.js("[testOpens, workerRequests]"), [[], []])
+        x, y = page.js("""(() => {
+          const b = action('section.card', 'Run in test terminal');
+          b.scrollIntoView({block:'center'});
+          const r = b.getBoundingClientRect();
+          return [r.left+r.width/2, r.top+r.height/2];
+        })()""")
+        for kind in ("mousePressed", "mouseReleased"):
+            page.do("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+        self.assertEqual(page.js("errors"), [])
+        page.wait("testOpens.length === 1")
+        self.assertEqual(page.js("testOpens.map(b => [b.chat, b.message, b.command])"),
+                         [["example", "ready", "pytest tests/test_card.py"]])
+        self.assertEqual(page.js("[workerRequests, errors]"), [[], []])
 
     def test_narrow_drawer_shows_whole_example_and_next_test_waits_for_another_enter(self):
         page = self.page

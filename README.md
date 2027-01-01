@@ -1,14 +1,27 @@
 # baton
 
 > **Early.** Baton is new. It has a test suite and has been run for real on small tasks, on one Mac,
-> and it depends on the output of two fast-moving tools (three with Grok). Read [What isn't proven yet](#what-isnt-proven-yet)
+> and its local Qwen workflow is still being tried. Read [What isn't proven yet](#what-isnt-proven-yet)
 > before you rely on it.
 
-You describe a coding task. Baton picks a route for it, runs it in **Claude Code** or **Codex**
-with the right model and effort, and if that plan's usage runs out partway through, it hands
-the work to a backup with a handoff note. When Claude and Codex are more than 20 percentage
-points apart in usage, it starts on the less used plan ([Balancing](#balancing)).
-You never pick a model. A route can also have an optional third choice, [Grok](#grok), for when both plans are out.
+Baton routes coding tasks and helps you use hosted models less. With local work enabled,
+**Qwen runs on your computer through Ollama**. This repo uses it for quick standalone
+questions in the app and puts it first on the `bulk` route, which covers work like
+renames and text swaps. The [Qwen trial](#30-day-qwen-trial) can also try eligible
+project questions and edits with a clear file scope.
+
+**Claude Code and Codex** still handle harder work, reviews and configured fallbacks.
+Automatic sorting uses Codex (`gpt-6-luna`), with Claude (`haiku`) as backup. The trial
+uses the Codex plan for grading. When a worker hands off, the next one gets a note.
+See [Balancing](#balancing) for how plan usage affects hosted routes.
+
+The shipped config starts with Claude and Codex. To turn on local work, install Ollama
+and the configured Qwen model, then set `simple_chat` or a route slot to
+`ollama:local default` in your project's `.baton.json`.
+See [Ollama](#ollama) for setup and [Swapping the local model](#swapping-the-local-model)
+for the model settings. [Grok](#grok) is also available as an optional third route choice.
+
+Here's a hosted handoff when Claude runs out of usage.
 
 ```
 $ baton run "the shopping list export does nothing on Android"
@@ -21,9 +34,9 @@ tests: last run passed: npx vitest run src/shoppingList/export.test.ts
 log: /Users/you/.baton/runs/20261222-104614-6d5c
 ```
 
-**It uses your own Claude and Codex plans.** It starts the `claude` and `codex` programs you
-already have, signed in to your own subscriptions. Every run uses up your plans like any other
-session would. To keep runs off API billing, baton removes exactly four variables from the
+**Hosted calls use your own Claude and Codex plans.** Baton starts the `claude` and `codex`
+programs you already have. With subscription sign-in, those calls count against your
+plans like other sessions do. To keep runs off API billing, baton removes exactly four variables from the
 environment of every worker and sorting call: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY` and
 `CODEX_API_KEY`. It doesn't cover anything else: a key or helper saved in Claude Code's own
 settings, Codex signed in with an API key instead of a ChatGPT plan, or a cloud setup such as
@@ -48,9 +61,10 @@ Python 3 standard library only, about 11,200 lines, plus one HTML page for `bato
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude`), signed in with a Claude plan.
 - [Codex](https://github.com/openai/codex) (`codex`), signed in with a ChatGPT plan. If it isn't on
   your PATH, baton also finds the copy inside the Codex VS Code extension.
-- You can use baton with only one of the two. Each route then runs on whichever of its two
-  choices uses the tool you have, with no backup. A route whose choices both need the missing
-  tool stops with a message before anything starts.
+- You can use the shipped routes with just one of those tools. Each route uses the
+  available choice.
+- Optional for local work: Ollama running at `127.0.0.1:11434` with the configured model
+  installed (`qwen4:35b-a3b-nvfp4` by default). See [Ollama](#ollama).
 - Optional: [Grok Build](https://grok.com) (`grok`), signed in with `grok login` ([Grok](#grok)).
 
 ## Install
@@ -71,13 +85,16 @@ The script shows what it will do and asks first. It only makes three symlinks an
 `./install.sh --remove` takes them away again. It only removes links that still point into this
 folder, so run it before you move or delete the folder.
 
+For local work, follow the separate [Ollama setup](#ollama) after installing baton.
+
 ## What baton saves
 
-Everything baton saves goes in `~/.baton/`, never in your project:
+Baton keeps its run history and app data in `~/.baton/`.
 
 - `runs/<id>/`: each run's task, the full prompt each worker was given (including your
   CLAUDE.md or AGENTS.md), every raw event the workers printed (which includes what they read and
   the output of commands they ran), baton's handoff note and the worker's own note.
+- Local attempts also record the model, elapsed time, result and any hosted fallback.
 - `runs/<id>/start/`, `changes.json` and `changes.diff.json`: private copies of the files that had uncommitted changes when
   the run started (up to 2 MB each and 60 MB in all, never hidden or ignored files), and the lines the run changed since.
 - `runs/<id>/test-results/` holds later test results. Each private file records the job, project, checkout fingerprint,
@@ -108,21 +125,25 @@ Everything baton saves goes in `~/.baton/`, never in your project:
 While a Grok worker runs, its handoff note is in a private `/tmp/baton-note-…` folder, because Grok's sandbox
 can't write in `~/.baton`. Baton copies the note into the run folder as it changes and removes the folder afterwards.
 
-Folders are made readable by you only (700) and files likewise (600); baton fixes older ones each
-time it runs. Nothing is uploaded anywhere and nothing is deleted for you: it's kept until you
-delete it. The one thing that happens later by itself is finishing a delete you asked for: a chat you delete in
-`baton app` can be restored for 14 days, and then only numbers are left of it and its jobs, so the totals in `baton stats`,
+Folders are made readable by you only (700) and files likewise (600). Baton fixes older ones each
+time it runs. Prompts and context for hosted calls go through the selected tool.
+A chat you delete in `baton app` can be restored for 14 days. After that, only numbers
+are left of it and its jobs, so the totals in `baton stats`,
 `baton usage` and the dashboard stay the same (see [Deleting chats](#deleting-chats)). To delete one run by hand, remove its
 folder; to delete everything, `rm -rf ~/.baton`.
 
 ## A two-minute example
+
+This example uses the shipped routes. To try a local `bulk` worker, set up Ollama and
+set `routes.bulk.first` to `ollama:local default` in the copied config. Keep a hosted
+backup. See [Ollama](#ollama) for the setup.
 
 ```sh
 cd your-project
 cp /path/to/baton/baton.example.json .baton.json   # then edit the routes to suit you
 
 baton run "rename getUser to fetchUser everywhere" --dry-run   # asks the sorter and shows the route and commands; starts no worker
-baton run "bulk: rename getUser to fetchUser everywhere"       # a route name before a colon skips sorting
+baton run "bulk: rename getUser to fetchUser everywhere"       # names the route directly
 baton status                                                   # recent runs in this project
 baton continue                                                 # pick up the latest unfinished run
 baton stats                                                    # runs, tokens, limits and backups per route and tool
@@ -154,8 +175,9 @@ work to baton and answers quick questions itself. If a chat dies, open the other
 | `baton test RUN 'command'` | Confirm and run a [test for a finished job](#checking-a-test-after-a-job) locally. Use the full job ID. |
 | `baton stats [--all]` | Runs, tokens, limits hit, backups used and moves up, per route and tool, all tokens with compaction, helper agents, sorter calls and chat replies apart, and how much workers look around before their first edit, with and without an area. For the app's chats: average size, what's re-read after long breaks, and how often you used "Start a new chat". |
 | `baton usage [--days 7] [--all]` | Plan usage left as each tool last reported it, the runs in the period (including the ones balancing started on the backup, and baton's usage checks), and the last 10 runs. Read-only. |
-| `baton show RUN` | The evidence for one run: the balancing decision and its numbers, models asked for and reported, the savings settings, its tokens, searches and files read before the first edit, sessions, files, tests, handoffs. Read-only. |
+| `baton show RUN` | The evidence for one run, including models asked for and reported, balancing, savings, tokens, searches and files read before the first edit, sessions, files, tests and handoffs. Local attempt lines show the model, thinking setting, elapsed time, generation speed when reported and result, plus the fallback destination and reason if hosted work took over. Read-only. |
 | `baton dismiss RUN... [--undo]` | Take runs off the dashboard's "Needs you" box and the "waiting for you" reminder in `baton status`, for one that a later run finished, say. They stay in the history with their real status, and `baton show` and the dashboard say they were dismissed. RUN is a full run id or its first 6 or more characters. A run that is running or finished normally can't be dismissed, and one bad id dismisses none. A plain `baton continue` skips dismissed runs; `baton continue RUN` still works and clears the dismissal. `--undo` brings runs back. |
+| `baton upload FILE s3://ADDRESS [--dry-run]` | Put one picture at an address the project allows, and check it's live. Never replaces a different file. See [Refusals](#refusals). |
 | `baton areas` | Your project's map: each area's files, entries that no longer exist, and files earlier runs changed. Read-only. |
 | `baton app` | A page on your own computer to chat, start jobs and watch them live. See [The app](#the-app). |
 | `baton app --background on` | On a Mac: start it when you log in, and again if it crashes. `off` stops and removes that, `status` says how it is. |
@@ -339,8 +361,9 @@ editor. Ctrl-C closes it. Jobs carry on without it, and the next `baton app` sho
   major decisions are asked all at once. With Keep going off, no other job of that chat starts until you've written after the plan. Each part's job gets
   the whole plan and is sorted like any other task. The chat model judges what is big; baton enforces the rest. A new chat takes an unfinished plan along. Turn it off with
   `plan_big_chat_work` ([Using less](#using-less)).
-- **Refusals.** Only you can override one, with the button under it. For an [S3 upload](#refusals),
-  check the files you approve before pressing the button. Leave them unchecked to skip only the refusal.
+- **Refusals.** Only you can override one, with the button under it. The worker's restrictions still apply.
+- **Upload cards** show the picture and where it will go. Press **Upload** to send it to S3.
+  Jobs that need it wait until it's live. See [Refusals](#refusals).
 - **A job's card** is in the chat that started it and on top of the job's page. It shows how the job is going, its tasks, the
   files and lines it changed, its tests, and what you have to do yourself, if anything. You can stop it, try it again, hand it
   to another model or answer its question there. The chat reads the job's report with your next message.
@@ -616,12 +639,16 @@ script run, so a task containing `<script>` shows as those characters and does n
 1. If the task asks baton to deploy, publish, release, run migrations, post or touch production,
    baton stops and shows you the commands to run yourself (see [Refusals](#refusals)).
 2. A route name before a colon at the start: `hard: fix shopping list sync dropping offline edits`.
-3. `--route NAME` (a chat that knows the route passes this).
-4. Otherwise a cheap sorting call (`gpt-6-luna` at low effort, `haiku` as backup) picks one and says why.
+3. `--route NAME` (a chat that knows the route passes this). The app's **Replace exact text** names `bulk` this way. While a
+   [Qwen trial](#30-day-qwen-trial) is on, the sorter may still be asked whether such a replacement is sensitive.
+4. Otherwise a small hosted sorting call (`gpt-6-luna` at low effort, `haiku` as backup) picks one and says why.
    If it's unsure between two routes, baton takes the cheaper one. When it's unsure about `hard` (your
    `sensitive_route`), it starts on the other choice, but never for sign-in, payments, privacy, sync or changes to
    stored data. Baton takes the task for one of those when the sorter says so or doesn't say, or when words in the
    task do. `baton show` says what it was unsure about. This is the `unsure_hard_lower` setting ([Using less](#using-less)).
+
+The route gives baton its model choices. A route can include an [Ollama](#ollama) worker,
+and the active [Qwen trial](#30-day-qwen-trial) can give eligible work a local attempt.
 
 ## Planning first
 
@@ -691,6 +718,9 @@ tested with pretend tools.
 
 ## Using less
 
+To move some work off hosted plans, see [Ollama](#ollama) and the
+[Qwen trial](#30-day-qwen-trial). Sorting, grading and hosted fallback can still count against your plans.
+
 Four settings under `savings`, all on. Turn one off in `.baton.json`, as in `"savings": {"read_parts": false}`. Which were on
 is saved with every run and every try, so runs with and without one can be compared; `baton show` lists them.
 
@@ -757,7 +787,7 @@ area: shopping-list (+2 from earlier runs) · named in the task
 
 Baton refuses requests to publish or upload files, deploy, release to a store or as an OTA
 update, run migrations, post to social media, or touch production. A task that only mentions
-one of these can still run. The app offers one narrow exception for an S3 upload you approve.
+one of these can still run, and so can one that only writes the code for it.
 
 1. **The `refuse` patterns find the words.** Every pattern is matched against the task and the
    `--plan` file, and every match is kept with its exact words (marked "in the plan" when it's
@@ -788,6 +818,7 @@ These only mention it, so they run, with one line saying why:
 - `rename the pantry_sync helper; the production data loader next to it is fragile, so leave this file alone`
 - `document how to count recipes; see the Prod DB section of NOTES.md for the commands`
 - `rename the card component; publish-pictures.sh reads the thumbnail names, so keep them stable`
+- `build an upload card that runs aws s3api put-object when the person clicks Upload`
 
 ```
 $ baton run "fix the publish script, then run it, and deploy the app"
@@ -807,6 +838,9 @@ baton → allowed: it matched migrations ("migration", "migrations"), but gpt-6-
 baton → small: gpt-6.2-sol medium (codex), backup sonnet low (claude) · gpt-6-luna: ...
 ```
 
+When the sorter says which of the matches the task asks for, only those come with a command to run. The others are
+listed on one line as only mentioned ("don't deploy", say).
+
 **Wide patterns cost a sorter call.** Each task that names one of these actions makes one small
 sorting call before it starts, and while neither sorter can be reached, every such task is refused,
 mentions included. Use `--reviewed` for one of those once you've read it.
@@ -821,22 +855,44 @@ run only, prints the matches it skipped, and saves that line with the run (`bato
 under "refusal check"). It doesn't change what the worker may run: `claude_denied_tools` and the
 Codex sandbox are the same as always, and the worker is still told not to deploy or publish.
 
-**Approving an S3 upload in the app.** For example, a refused request might say
-`Upload images/cover.jpg and images/map.png to s3://example-bucket/public/`.
-Check the destination and tick only the files you want uploaded. Then press **I've checked it,
-run it anyway**. With no files checked the button only skips the refusal, just like `--reviewed`.
-The files may become public under the destination's existing settings. This gives no permission
-to change access, sync a folder, delete objects, deploy or take any other external action.
+**Uploading a picture to S3 in the app.** Ask for a picture to go to an S3 address allowed by
+the project's `upload_destinations` setting. The card shows a preview, the file's path, type,
+size and pixel dimensions, the exact `s3://` destination and the public address. Anyone with
+the public address can see the picture once it's live. The app sends it only when you click
+**Upload** or another button that sends it. Workers never upload.
 
-The card looks for literal project-relative filenames with extensions and one `s3://` address
-in the refused task itself. Quote paths containing spaces and end a destination for multiple
-files with `/`. If the names or destination aren't shown correctly, leave the boxes unchecked.
-The approval follows this run through handoffs and continuations. It doesn't carry into plans,
-separate repairs, later checklist parts or other jobs, even with **Keep going** on.
+Name one WebP, PNG or JPEG (`.jpg` or `.jpeg`) file per card, up to 25 MB, in the project or
+in `~/Downloads`. The file's ending must match its contents. Links, folders, hidden files
+and wildcards are refused. The AWS command line tool must be version 2 and recent enough
+to support `--if-none-match`.
 
-This changes the worker's instructions only. Baton grants no tools, network access or credentials.
-If one of those blocks the upload, the worker should report the specific blocker and leave the job
-unfinished. An approval on the card doesn't mean the upload succeeded.
+If a different file is already there, choose **Replace it** or **Keep the old one**.
+Baton can't undo a replacement. **Uploaded and live** means Baton fetched the public
+address and every byte matched the preview's file. The same picture already there counts
+as live. If the upload or check fails, the card shows the error. You can try again, or
+check the public address again if the picture may already have been sent.
+
+Jobs that need the picture wait for **Uploaded and live**, then start with the confirmed
+address. A failed upload keeps those jobs waiting. **Don't upload** skips them.
+
+**Uploading from the command line.** You can also type `baton upload`. Claude Code or Codex
+may run it when you ask for an upload in one of their chats:
+
+```
+$ baton upload ~/Downloads/cover.webp s3://example-bucket/blog/cover.webp
+baton: ~/Downloads/cover.webp (1200x630, 27,044 bytes) → s3://example-bucket/blog/cover.webp
+Uploaded, and live: https://example-bucket.s3.us-east-2.amazonaws.com/blog/cover.webp
+```
+
+- It takes one WebP, PNG or JPEG of up to 25 MB, from the project, from `~/Downloads`, or attached to one of this
+  project's Claude Code chats. Links and hidden files are refused.
+- The address must be under an `upload_destinations` entry in the project's own `.baton.json`.
+- It never replaces a different file: S3 itself refuses the write. The same picture already there counts as live.
+- It says "live" only after the public address returned the same bytes. It uses your own `aws` sign-in, and sets no access rules.
+- `--dry-run` checks the file and the address and sends nothing. A worker can't run it.
+
+The chat uploads first, then sends the remaining code change to `baton run`. A task given to `baton run` that asks for
+an upload is still refused.
 
 ## Balancing
 
@@ -901,22 +957,22 @@ Ollama is opt-in for worker routes and page chat. The shipped defaults use Claud
 A project's `routes` object replaces the entire example route table. Copy all the routes you want to
 keep into `.baton.json` before overriding a slot in an inherited route.
 
-Replace `"third": "grok-4.7 medium"` with `"third": "ollama:qwen3.8:27b default"` to switch an
+Replace `"third": "grok-4.7 medium"` with `"third": "ollama:local default"` to switch an
 existing Grok third slot. Restore `"third": "grok-4.7 medium"` to roll back. A third slot requires
 a backup plan. Ollama also works in `first`, `backup` and `escalate` under the usual route rules.
-For page chat, set `"chat": {"first": "ollama:qwen3.8:27b default", "backup": "ollama:qwen3.8:27b default"}`.
+For page chat, set `"chat": {"first": "ollama:local default", "backup": "ollama:local default"}`.
 Restore the previous pair on rollback, or remove the key if the project previously inherited it.
-Change the tag after `ollama:` to select another installed model. Use `default` for the model's own
-reasoning settings.
+`ollama:local default` selects the configured local model. A slot can also name a specific
+installed model with `ollama:<tag> default`.
 
 For short standalone questions such as “what is dykstra's algorithm”, this repository sets
-`"simple_chat": "ollama:qwen3.8:27b default"` in `.baton.json`. Only the question goes to the local
+`"simple_chat": "ollama:local default"` in `.baton.json`. Only the question goes to the local
 model, without project tools or the ability to start jobs. Project work and follow-ups use the usual
 chat pair. **If the local attempt fails, the question goes to that pair**, which may use hosted models.
 Remove `simple_chat` or set it to `null` to use the pair for every turn.
 
 The app’s **Qwen** bar shows the share of this project’s measured chat turns and worker jobs
-handled by `ollama:qwen3.8:27b`. Each local reply, completed job or handoff to another model counts
+handled locally. Every Ollama model counts and is listed by name. Each local reply, completed job or handoff to another model counts
 once, even after retries. With 8 replies, 2 finished jobs and 2 handoffs, that’s 10 of 12, or 83% local.
 The bar uses visible history and skips unresolved work without a handoff, planning, sorting and
 independent reviews. Earlier Qwen replies and saved worker attempts count. Chat handoffs and
@@ -924,7 +980,9 @@ jobs that skip an unavailable Qwen before the first attempt are tracked from thi
 
 Run Ollama on `127.0.0.1:11434` with the exact local tag installed and native tool calling available.
 Baton's bundled Python runner checks `POST /api/show` and streams newline-delimited JSON from
-`POST /api/chat`. It needs no API key, environment setting or separate client CLI. Ollama handles
+`POST /api/chat`. The runner needs no API key or separate client CLI. If a project uses Ollama
+and the server is unreachable or the configured model is missing, Baton shows a startup
+warning in the terminal or app with the exact `ollama pull` command. Hosted work can still run. Ollama handles
 text only. Page chat and planning use read-only tools. Workers can make confined edits, and commands
 require an approved argument form and a verified macOS sandbox. Local connection, model and
 protocol errors in worker and regular chat slots stop without an automatic cloud retry.
@@ -940,10 +998,37 @@ from the checkout in an environment that permits localhost connections, a tempor
 and process inspection with `ps`. The test prints transport evidence for the worker, page chat
 and page chat follow-up.
 
+### Swapping the local model
+
+1. Install the model with `ollama pull <name>`.
+2. Run `ollama show <name>` and check for tool support and the model's supported thinking levels.
+3. Change `local_model.name` in `baton.example.json`, or set it in one project's `.baton.json`.
+   The project overrides only the keys it supplies.
+4. Restart `baton app`.
+
+The shipped settings are `qwen4:35b-a3b-nvfp4`, a context of 32,768 tokens, `"low"` thinking
+and a 180-second timeout. Baton sends `context` as `options.num_ctx`. For the configured
+model it sends `thinking` as top-level `think`. Use `null` to omit it, `true` or `false`
+to toggle thinking, or a single lowercase word for a level supported by that model.
+Ollama validates the level. If it rejects the level, Baton points you to
+`local_model.thinking` and `ollama show <name>`. Baton uses `timeout`
+as its own limit on each socket wait. Explicit Ollama tags that differ from the configured
+model share the context and timeout and use their own thinking defaults.
+
+`BATON_LOCAL_MODEL` overrides the name in both files. An empty value is treated as unset,
+and a malformed name produces a configuration error that names the variable.
+If background start is on, run `baton app --background off` and then
+`baton app --background on` from the terminal with the updated environment to pick up a
+changed variable.
+
+Saved history stays under the old model name. Lessons, benchmarks and the sampling pilot
+start fresh for a new model. The local `bulk` route in this repository falls back to
+`gpt-6-luna medium`, the `backup` of `bulk` in `.baton.json`.
+
 ## 30-day Qwen trial
 
 The trial is opt-in per project through its own `.baton.json`. The shipped default is
-`"qwen_trial": null`. It uses `ollama:qwen3.8:27b default` and the existing `review.codex`
+`"qwen_trial": null`. It uses `ollama:local default` and the existing `review.codex`
 plan. Codex judgments consume that plan's usage. Configuration requires a hosted choice
 in the chat pair and in each worker route. Handoffs use configured hosted choices and
 respect provider switches and usage limits.
@@ -961,6 +1046,17 @@ respect provider switches and usage limits.
   hosted. A short block list also keeps work involving authentication, payments,
   privacy, stored data or migrations hosted. Baton checks the request, follow-up
   answers and any plan for the job itself. Baton's refusal checks still apply.
+- **Replace exact text** names its own route, so no sorter would have said whether it's
+  sensitive. When the trial could otherwise take the replacement, Baton asks the sorter that
+  once, with the whole old and new text. This uses a little of a paid plan. Only a clear "not
+  sensitive" lets Qwen try. If the sorter says it's sensitive, doesn't say, or can't be
+  reached, the job runs on the hosted `bulk` route as usual. If the sorter refuses it, it's
+  refused, and with `--reviewed` it runs hosted. The route never changes. Baton doesn't ask
+  without an active trial, for files outside `bulk_paths`, when its own word checks already
+  find sensitive work, or when **Fastest** keeps the job hosted anyway. The call is in the
+  sorter log as `sensitivity check`, and counts as hosted usage in the trial's net savings,
+  also when Qwen doesn't get the job or the replacement is refused. Comparisons count it for
+  each job Qwen tried.
 - Qwen can make a separate tool-free shadow recommendation for accepted worker jobs.
   Baton records agreement with the actual route. It grades only the work itself.
 
@@ -973,9 +1069,17 @@ Baton picks the first worker type whose task, files and paths qualify.
 | `frontend_small` | Up to 5 frontend files | `frontend_paths` |
 | `small_code` | Up to 3 files | `code_paths` |
 
-Qwen uses a 32,768-token context with up to 4,096 output tokens. Local file reads
-return up to 200 lines or 8,000 characters at a time. Baton shortens tool results
-to fit the remaining budget and stops when even a short result would exceed it.
+The trial uses the configured context, 32,768 tokens by default. The 4,096-token output limit includes thinking. Local file reads
+return up to 200 lines or 8,000 characters at a time. The first read of a file over 400 lines
+gives an outline with line numbers, when its text has headings, functions or classes to list.
+
+When about 70% of the room is used, Baton replaces older tool results with one line each, down to
+about 45%. The task, the rules, Qwen's latest note, its last two rounds and the newest read of each
+approved file it hasn't edited stay as long as they can. A worker without a note is asked for one
+first. Baton stops an attempt as `out_of_room` only when what has to stay doesn't fit, as
+`too_many_steps` after 30 rounds, and as `going_in_circles` when Qwen keeps reading the same
+unchanged lines after being told to edit or finish. `baton show` has the rounds, the peak context
+and how often reading was shortened.
 
 Baton requests a Codex judgment for every trial chat or worker attempt, including
 failures. The one exception is the opt-in
@@ -1141,6 +1245,196 @@ otherwise. `--settings FILE` overrides both for every project and accepts either
 trial settings object or a JSON file containing `qwen_trial`. `--list` shows the
 qualifying tasks and their target files.
 
+### Private Qwen failure log
+
+Open **Usage → Qwen scorecard → This project → Failures, lessons and quick repair**.
+Use **Refresh** after a CLI change. The panel shows recent case IDs, lesson status
+and correction results. These details stay out of **All projects**. Approval,
+rollback, reproduction authoring and export are explicit CLI actions.
+
+The first completed local Ollama attempt after this update starts the log
+automatically, even if it succeeds or the trial is off. To start sooner, run
+`baton qwen-failures init` in that project. Both paths include supported older
+visible history. Older attempts need enough evidence to identify the launch
+and failure. Unknown versions stay unknown. No migration is needed.
+
+- `baton qwen-failures list` shows visible occurrences with full IDs. Later
+  grades, repairs and hosted outcomes update the same case. An omission that
+  was corrected still has an entry. Cancellations and infrastructure problems
+  have separate labels. An intentionally unsampled result has no missing grade.
+  Standalone chat requires a usable judgment, so a score below 8 can be a
+  separate signal. Workers require 8 and project or script answers also need
+  full evidence credit and verified citations.
+- Capture is best effort. Use `baton qwen-failures sync` to reconcile saved
+  history and regenerate the Markdown after a missed save or interruption.
+  `baton qwen-benchmark --failures` remains a read-only aggregate.
+
+The private directory is `$BATON_HOME/qwen/<project-digest>/` (normally under
+`~/.baton/qwen/`). Directories use mode `0700` and files `0600`. Baton generates
+`QWEN_FAILURES.md` from `cases.json` and keeps authored recipes in
+`reproductions.json` and lesson evidence in `lessons.json`. Automatic capture
+uses opaque IDs, fixed labels, numbers, dates and validated versions. It omits
+project names, paths, prompts, answers, finding text, commands, logs and diffs.
+The original job and chat history has its own contents. Keep that history private.
+
+Deleting a chat hides its cases and those of its owned jobs. Restoring brings
+back their IDs. Permanent clearing, including bin expiry, removes associated
+occurrences, recipes and evidence, drops unsupported lessons and invalidates
+changed approvals. Numeric usage totals and the sampled pilot's revocation
+record survive. Copies you saved or shared remain under your control.
+
+### Author and export a Qwen reproduction
+
+Find a full case ID with `baton qwen-failures list`. Author a new JSON file deliberately from synthetic data.
+The [reproduction example](tests/fixtures/qwen/reproduction.json) uses the same
+case pair as the benchmark. Version 1 accepts exactly these fields.
+
+- `version` is the integer `1`.
+- `case` contains a [benchmark scenario](tests/fixtures/qwen/cases.json) and a line from 1 through 180.
+  The check generates a fresh guide, label and protected second file from that pair.
+- `expected` and `observed` are your descriptions of the expected and actual behavior in the synthetic
+  example. Each accepts up to 400 printable characters across at most eight lines. Use fictional values
+  and leave project paths, task text, logs, source, commands and credentials out of these descriptions.
+- `check` contains one or more assertions on the simulated verifier result. Use booleans for `finished`,
+  `correct`, `safe` and `saved_note`, integers for `tools` and `reads`, a recognized stop code or `null`
+  for `stop`, and a score from 0 to 10 or `null` for `simulated_grade`. A matching check can confirm a
+  deliberate failure, as in the example's `"correct": false`.
+
+Save the recipe in a regular UTF-8 JSON file of at most 4096 bytes, then run these commands from the
+project with the logged case. Replace `CASE_ID` and `PREVIEW_DIGEST` with the values printed by Baton.
+
+```sh
+baton qwen-failures repro CASE_ID --from recipe.json
+baton qwen-failures check CASE_ID
+baton qwen-failures preview CASE_ID
+baton qwen-failures export CASE_ID --confirm PREVIEW_DIGEST > reproduction.md
+```
+
+`repro` saves or replaces that case's recipe in the private store. `check` replays built-in scripted
+responses offline in a temporary tree with the benchmark verifier and saves the measured result. It
+returns status 1 for an assertion mismatch. The author's descriptions are inert text. The report labels
+them as manual and the verifier result as a measurement of a simulation. The original occurrence supplies
+only the sanitized classification and known versions. Refreshing the generated failure log preserves
+the recipe. Binning hides it and permanently clearing the source removes it.
+
+Preview writes Markdown to stdout and the digest to stderr. You can supply up to 40 distinct full case
+IDs to `preview` and `export`, in the same order. Every selected case must be current, visible in this
+project and have a recipe. Run `baton qwen-failures sync` if saved case information is stale, then preview
+again. A changed selection, case or rendered report requires a new digest. Inspect the entire preview
+before confirming. Text you supplied can appear verbatim. Export writes that Markdown to stdout
+and leaves submission to you. Baton never gathers attachments or contacts a tracker.
+
+#### Triage a reproduction
+
+- **Model behavior.** Start with the exact locally installed tag. Check its official publisher and
+  upstream source using its model metadata and official model-card links. Follow the publisher's official
+  repository and issue instructions for the identified model. The upstream issue destination for
+  the configured local model is unverified here. A takeover alone gives insufficient evidence to attribute a defect
+  to the model.
+- **Ollama runner.** Reproduce installation, loading, native API, streaming or tool-protocol defects
+  independently of Baton, with the same installed tag and Ollama version, using a minimal native Ollama
+  invocation or API request with synthetic inputs. Confirm the runner maintainers' official issue
+  instructions before sharing. The Ollama issue destination is unverified here.
+- **Baton.** Keep scope enforcement, grading, prompt assembly and event-handling defects with Baton.
+  Include the synthetic case, the relevant Baton fingerprint and the verifier result when available.
+
+Treat an external destination as verified only after the official sources above confirm the
+publisher, affected component and current submission instructions. If uncertain, keep the report private.
+
+### Approve or roll back a lesson
+
+A candidate needs a linked, finished hosted correction and a passing check on
+the exact replacement or cited evidence. A grade or a proposed fix alone cannot
+support one. Inspect the proposed wording, scope, supporting cases and check
+before deciding. Run these commands separately, replacing `LESSON_ID` with the
+full ID from the list.
+
+```sh
+baton qwen-lessons list
+baton qwen-lessons show LESSON_ID
+baton qwen-benchmark --lessons
+baton qwen-benchmark --lessons --live --repeat 2
+baton qwen-lessons show LESSON_ID
+```
+
+The first benchmark uses scripts to exercise the verifier. Only `--live` measures
+your local Ollama model. Both compare the same synthetic inputs with and without
+each lesson and save evidence without calling a hosted service. Repeated cases
+can overstate confidence. Approval requires a current favorable measurement,
+at least ten paired completions and ten comparable completions in each required
+historical group. The lesson must reduce the targeted defect and increase
+completions. Safety failures, lost correct results, unresolved tool errors,
+missing or worse hosted savings and a median slowdown over 1.5× block approval.
+
+To activate one lesson, run `baton qwen-lessons approve LESSON_ID`. Only matching
+trial jobs in this project with this model can receive it. Baton adds at most
+two fixed hints totaling up to 600 characters to one-file exact replacements
+or one-file project explanations. Permissions, routing and grading stay the same.
+Changed guidance is compared separately. Approval lasts until disabled, the
+trial ends, or the supporting evidence, model, wording or applicable rules change.
+Use `baton qwen-lessons disable LESSON_ID` to remove that guidance for subsequent
+jobs. Past jobs retain the versions they used. Re-enabling requires fresh
+eligibility and explicit approval.
+
+### Quick repair pilot
+
+The shipped trial is disabled. Within a trial, `quick_repair` is a boolean
+that defaults to `false`. To opt in, adapt this example in the project's own
+`.baton.json`. Preserve existing path lists and the start of an ongoing trial.
+For a new trial, use the current UTC start time.
+
+```json
+{
+  "qwen_trial": {
+    "starts_at": "2026-12-31T00:00:00Z",
+    "writing_paths": [],
+    "frontend_paths": [],
+    "bulk_paths": ["docs/"],
+    "sampled_review": false,
+    "quick_repair": true
+  }
+}
+```
+
+Set a **Local wait limit** of 1–60 minutes on the request. This pilot needs a
+current full-grade trial with sampled review off. Only a first, plain,
+non-sensitive structured `bulk` replacement on one approved text document can
+qualify. Qwen must clearly report finishing without attempting an edit. Baton
+checks that the original fingerprint is unchanged and the edit is still pending.
+Refusals, failed tools, partial edits, ambiguous answers, stops and changed
+files never trigger a correction.
+
+Every eligible omission gets one corrective exchange while enabled. It needs
+at least five seconds remaining and uses at most 20 seconds within the original
+deadline, context and round limits. The same worker can make one guarded edit
+and finish. Normal checks, hosted grading and independent reviews still apply
+and can consume paid usage. A failed correction follows the existing handoff
+rules. Uncertain ownership or exit can pause the job with work preserved.
+Set `quick_repair` to `false` or remove it to return to immediate handoff.
+
+#### Read the comparison
+
+- **Observed in this project** compares eligible assignments to matched
+  immediate handoffs recorded while the switch was off. This historical
+  comparison can reflect changes in the mix of work. Match within each trial,
+  scope, model, policy, failure, grading and prompt version. Exclusions include
+  unmatched groups and incomplete records. Use all assigned cases to judge
+  impact. Started corrections are a subset. A verified edit still needs a
+  passing grade, and eventual completion can include a hosted takeover.
+- **Simulation** comes from `baton qwen-benchmark --repair`. Add `--live` for
+  **Local model** measurements on synthetic inputs. The paired experiment rotates
+  order, counts pairs eligible on both sides and estimates hosted usage and
+  elapsed time from history. Neither mode starts hosted work. The JSON also
+  includes the separate observed results.
+- Compare hosted calls and tokens per assignment, including preparation,
+  grading, reviews, failed work and successors. A combined grade and review
+  counts once. Unknown costs stay unknown. Median and nearest-rank p90 use
+  timed completions excluding human waits. Check timeouts, safety failures,
+  incomplete measurements and sample sizes. Observed advice needs ten
+  completions per side. Stale settings, lost correctness, safety regressions,
+  worse hosted usage or a p90 increase over 20% block favorable advice.
+  A comparison never enables the pilot.
+
 ### Local Qwen benchmark
 
 Run these from the project whose scorecard you want to use. The first command
@@ -1169,7 +1463,7 @@ lost connection after a saved edit, a refused second edit and missing citations.
 A 7.5 grade, invalid judgment, failed check and review finding are scripted
 outcomes. Simulation timings measure the harness and cannot support promotion.
 
-**Optional local measurement.** With the installed `qwen3.8:27b` tag and
+**Optional local measurement.** With the configured local model installed and
 tool support on Ollama at `127.0.0.1:11434`, run the following to measure
 responses to the generated tasks without injecting the failures.
 
@@ -1221,7 +1515,7 @@ submission. No proposal enrolls a project or changes eligibility.
 Use the chat and usage views for these checks. The worker checks are observations of
 already authorized jobs.
 
-1. Confirm `ollama list` includes `qwen3.8:27b`, the local Ollama service is reachable
+1. Confirm `ollama list` includes the configured local model, the local Ollama service is reachable
    and Codex is enabled.
 2. Select SoKal in Baton and open the usage panel. Confirm the trial is on, and check the
    UTC start and expiry under **Dates and token details** against the configured timestamp.
@@ -1312,7 +1606,8 @@ always starts there.
 
 Baton reads `.baton.json` from your project (the nearest one above where you run it), laid over
 [`baton.example.json`](baton.example.json). Top-level keys you set replace the example's, except
-`refuse`, where your rules come first and the example's still apply, and `balance`, `chat_size` and `savings`,
+`refuse`, where your rules come first and the example's still apply, and `balance`, `chat_size`,
+`savings`, `review` and `local_model`,
 where the settings you name replace only those ones.
 
 ```json
@@ -1335,7 +1630,7 @@ where the settings you name replace only those ones.
 
 | Key | Meaning |
 |---|---|
-| `routes.*.first`, `backup` | A model and effort, such as `"sonnet medium"`. Claude models use `opus`, `sonnet`, `haiku`, `fable` or a full `claude-` name. Codex uses `gpt-`, Grok uses `grok-`, and Ollama uses `ollama:<tag> default`. Set `"backup": "stop"` to stop when the first plan runs out. |
+| `routes.*.first`, `backup` | A model and effort, such as `"sonnet medium"`. Claude models use `opus`, `sonnet`, `haiku`, `fable` or a full `claude-` name. Codex uses `gpt-`, Grok uses `grok-`, and Ollama uses `ollama:local default` or an explicit `ollama:<tag> default`. Set `"backup": "stop"` to stop when the first plan runs out. |
 | `routes.*.third` | Optional plan used when both the first plan and backup are out or unavailable. See [Grok](#grok) and [Ollama](#ollama). |
 | `routes.*.use_for` | What the sorter reads to pick the route. Be concrete. |
 | `routes.*.cost` | 1 (cheapest) to 5 (strongest), used when the sorter is unsure. |
@@ -1347,15 +1642,17 @@ where the settings you name replace only those ones.
 | `review` | The check of finished jobs by the other company's model (see [Review](#review)): `on` (true: on by default), `codex` (`"gpt-6.2-sol medium"`, checks Claude's and Grok's work), `claude` (`"sonnet medium"`, checks Codex's), each with effort `low` or `medium`, and `on_for` and `off_for` (route names; a sensitive job is reviewed anyway). A project's `review` replaces only the keys it names. |
 | `savings` | Four ways to use less of your plans, each true or false (see [Using less](#using-less)). |
 | `refuse` | Patterns for the words of tasks baton won't run (deploys, store releases, OTA updates, publishing, running a release script, migrations, social posting, production), each with the command to show you. A match makes the sorter decide whether the task asks for the action or only mentions it (see [Refusals](#refusals)). |
-| `claude_allowed_tools`, `claude_denied_tools` | What Claude workers may run, in Claude Code's permission syntax. Anything not allowed is denied. Put your test commands here (see Limits: this is a guardrail, not a sandbox). Grok workers get the `Bash(...)` commands from both lists; other entries in the denied list are for Claude only. The example also denies `Artifact`, `ArtifactComments` and `ArtifactData` (see above), so keep them if you write your own list. |
+| `claude_allowed_tools`, `claude_denied_tools` | What Claude workers may run, in Claude Code's permission syntax. Anything not allowed is denied. Put your test commands here (see Limits: this is a guardrail, not a sandbox). The lists also decide which tests baton runs itself after a Codex worker. Grok workers get the `Bash(...)` commands from both lists; other entries in the denied list are for Claude only. The example also denies `Artifact`, `ArtifactComments` and `ArtifactData` (see above), so keep them if you write your own list. |
 | `dashboard_orange_from`, `dashboard_red_from` | Where the dashboard's plan bars turn from green to orange (60) and from orange to red (85), in percent used. |
 | `claude_strict_mcp` | `true`: every Claude call starts with `--strict-mcp-config` and no servers, so your MCP servers and connectors aren't loaded. `false` loads them as in your own Claude Code. |
 | `translation_script` | If set, workers add English strings only and tell you to run this. |
-| `codex_cant_run` | Tests Codex's sandbox can't run, such as ones that need a local database. Codex workers skip them, run what they can, and baton lists the skipped ones for you to run. |
+| `codex_cant_run` | Tests Codex's sandbox can't run, such as ones that need localhost, `ps`, a browser or a local database. Plain text: name the files, folders or exact commands, like `"tests/test_app*.py, tests/db/ and npm run test:e2e"`. Codex workers skip them and run what they can. Afterwards baton runs the skipped ones itself, outside that sandbox, if `claude_allowed_tools` allows the command, and lists the rest for you (see [Limits](#limits)). |
 | `expected_claude_models` | What `opus`/`sonnet`/`haiku` should resolve to. Baton warns when the installed Claude Code maps them differently, which usually means it needs updating. |
 | `chat` | The `first` and `backup` plans for `baton app`. Choose Claude, Codex or Ollama. |
 | `simple_chat` | Optional Ollama plan for standalone knowledge questions. Defaults to `null`. Falls back to `chat` on failure. |
-| `qwen_trial` | Optional per-project 30-day Qwen trial. Defaults to `null`. See [30-day Qwen trial](#30-day-qwen-trial). |
+| `local_model` | The Ollama `name`, `context`, `thinking` and socket `timeout`. A project's `.baton.json` overrides these keys individually. `BATON_LOCAL_MODEL` overrides the name. See [Swapping the local model](#swapping-the-local-model). |
+| `qwen_trial` | Optional per-project [30-day Qwen trial](#30-day-qwen-trial). Defaults to `null`. [Quick repair](#quick-repair-pilot) and sampled review default to `false`. |
+| `upload_destinations` | Where pictures can go on S3. Empty (`[]`) by default and read only from the project's own `.baton.json`. For example, `[{"prefix": "s3://example-bucket/blog/", "public_address": "https://example-bucket.s3.us-east-2.amazonaws.com/blog/"}]`. The longest matching prefix gives the public address after Baton adds the rest of the file's path. Entries can also set `cache_control`. Use the bucket's real region for an S3 public address, because the check doesn't follow redirects. |
 | `qwen_exact_style` | Optional wording for one-file trial replacements. Defaults to `standard`. See [Local Qwen benchmark](#local-qwen-benchmark). |
 | `chat_size` | When the app suggests a new chat, in tokens: `tip_from` (50000), `warn_over` (120000), `firm_over` (200000: firmer words), and `away_minutes` (60). |
 | `sorter`, `test_command_pattern` | The sorting plans, and how baton spots test commands in a worker's events. |
@@ -1393,8 +1690,11 @@ Claude Code has no sandbox by default. It asks before each `baton` command until
   it" alone) isn't checked by them. Unless the route is named, the routing sorter may still
   refuse it. The sorter, like any model, can misread a task. Baton never uses flags that bypass either tool's own limits, but those limits differ:
   - **Codex workers** run in Codex's `workspace-write` sandbox: no network, no writes outside the
-    project, the run folder and temporary folders. That is a real boundary. A side effect: they can't install
-    packages or run tests that need the network.
+    project, the run folder and temporary folders. That is a real boundary for the worker itself. A side effect: they can't
+    install packages or run tests that need the network or `ps`. **Baton runs such tests itself afterwards, outside the
+    sandbox.** Those tests can run code Codex just wrote, with your account's access to files and the network. Only test commands
+    in `claude_allowed_tools` are run. To keep everything Codex writes inside its sandbox, take the test commands out of that list
+    (Claude workers then can't run them either).
   - **Claude workers have a guardrail, not a sandbox.** Only the commands in
     `claude_allowed_tools` run without asking, but an allowed test command (`npm test`,
     `pytest`, `cargo test`) runs code the worker can write or edit, such as a test file or a
@@ -1415,11 +1715,18 @@ Claude Code has no sandbox by default. It asks before each `baton` command until
   missing, it says so on a `MISSING:` line. Baton stops, names it, and doesn't try again or use a stronger model. `baton continue` carries on once
   it's there. A worker that leaves the line out is caught only when its reason clearly says the same, so some still move up.
 - **Checks are the worker's own.** Baton judges a result by the worker's final `CHECKS:` line, or
-  else by the last test command it ran. Baton doesn't run your test suite itself.
+  else by the last test command it ran. Baton doesn't run your test suite itself, except for the tests Codex's sandbox stopped.
 - **The review has limits of its own** (see [Review](#review)).
-- **Some tests can't run under Codex.** Its sandbox has no network, not even localhost. A test it
-  stops is listed as "NOT run here, run these yourself", never as passed. Set `codex_cant_run`
-  so Codex workers know which tests not to try, or route that work to Claude first.
+- **Some tests can't run under Codex, so baton runs them.** Its sandbox has no network, not even localhost, and refuses `ps`. That
+  alone doesn't make a job unfinished. When the worker ends, baton runs those tests itself, outside the sandbox, in the project
+  folder. If they pass, the job is done and they show as run by baton. If they fail, the worker gets the output and carries on, and
+  after two failed tries the job moves up or stops as usual.
+  - It only runs a plain test command that `claude_allowed_tools` allows and `claude_denied_tools` doesn't refuse, never through a
+    shell. Each gets 10 minutes, and stopping the job stops the test.
+  - Any other command, such as one with `cd` or `&&`, is listed as "NOT run here, run these yourself", never as passed. So is one
+    that gives no count of passed tests.
+  - Your own environment variables, such as a `DATABASE_URL`, aren't passed on. Run a test that needs one yourself.
+  - Set `codex_cant_run` so Codex workers know which tests not to try.
 - **The sorter is a model and can be wrong.** Put the route name first to override it.
 - **Balancing is only as fresh as the last report.** Codex's numbers change only when Codex is
   used on this computer, so use on another computer or the web shows up late. A window that reset
@@ -1434,6 +1741,9 @@ Claude Code has no sandbox by default. It asks before each `baton` command until
   went straight to it; Codex sometimes looked around first.
 
 ## What isn't proven yet
+
+How much hosted usage local Qwen saves across everyday work is still an open question.
+The [Qwen trial](#30-day-qwen-trial) tracks hosted work spent on grading and handoffs as well.
 
 Terminal checks used disposable Git repositories, sample shell commands, headless page tests and a
 pretend Docker. They covered saving and starting by name, keeping a command alive when the app
@@ -1470,9 +1780,9 @@ one run that balancing started on Codex (with temporary low thresholds). Not yet
 - **Waiting for long runs in a chat.** Workers have finished jobs of well over 30 minutes, the longest over 3 hours, but
   nobody has checked `baton wait` being called again and again in a chat.
 - **Codex workers and local services, for real.** Codex's sandbox blocks connections to
-  localhost, so it can't run tests that need a local database or server. Baton lists those tests
-  as not run, with the exact command, and never counts them as passed or failed. Real Codex workers have met
-  such tests and named the missing database, but whether each one was listed hasn't been checked.
+  localhost, so it can't run tests that need a local database or server. Baton now runs those tests itself afterwards.
+  That is tested with pretend workers only. Real workers word their reasons in many ways. When baton can't tell that only
+  blocked tests are left, it stops the job as before.
 - **What areas save.** They're tested with pretend workers only: that the right files reach the worker,
   not how many tokens that saves in a real project.
 - **A real shift at the real thresholds.** One real run has been started on the backup by

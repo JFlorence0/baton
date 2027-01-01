@@ -10,6 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from helpers import LOCAL, LOCAL_MODEL, OTHER_MODEL
+
 from baton import benchmark, config, qwen_failures as failures, trial, update
 
 NOW = datetime(2026, 1, 2, tzinfo=timezone.utc)
@@ -23,7 +25,7 @@ def grade(total=8, *, usable=True, evidence=2):
 
 
 def local(**values):
-    return dict(dict(n=1, tool="ollama", model=failures.MODEL, launched=True, outcome="done"), **values)
+    return dict(dict(n=1, tool="ollama", model=LOCAL_MODEL, launched=True, outcome="done"), **values)
 
 
 def hosted(n, outcome, **values):
@@ -134,7 +136,7 @@ class History(unittest.TestCase):
             row, = failures.observe([], [chat])
             self.assertEqual((row["task"], row["category"], row["takeover"]), (task, "infrastructure", "finished"))
         chat = self.chat(local(outcome="error"), explanation={"paths": [SECRET]}, timing="no_reply")
-        chat["replies"] = [dict(turn="turn", attempt=1, model=trial.QWEN)]
+        chat["replies"] = [dict(turn="turn", attempt=1, model=LOCAL)]
         row, = failures.observe([], [chat])
         self.assertEqual(row["check"], "citations")
         event = self.event("chat", "project_qa", outcome="handoff", status="unavailable",
@@ -153,15 +155,15 @@ class History(unittest.TestCase):
 
     def test_launch_and_history_exclusions(self):
         for attempt in [local(launched=False, stopped="tool_error", outcome="error"),
-                        local(model="qwen3.8:27b-custom", outcome="error"),
-                        local(model_id="qwen3.8:14b", outcome="error"),
+                        local(model="../invalid", outcome="error"),
+                        local(model_id=OTHER_MODEL, outcome="error"),
                         local(outcome="pending", stopped="tool_error")]:
             self.assertEqual(failures.observe([self.worker(attempt)], []), [])
         for extra in (dict(plan_only=True), dict(binned=True), dict(cleared=True)):
             self.assertEqual(failures.observe([self.worker(local(outcome="error"), **extra)], []), [])
         waiting = self.event("chat", "project_qa", outcome="pending", status="pending")
         bypass = self.chat(local(stopped="queue_expired", outcome="error"), event=waiting)
-        reroute = self.chat(event=None, local_chat={"model": trial.QWEN, "outcome": "rerouted"})
+        reroute = self.chat(event=None, local_chat={"model": LOCAL, "outcome": "rerouted"})
         shadow = self.worker(trial_shadow=self.event("shadow", "shadow_route", outcome="error"))
         self.assertEqual(failures.observe([shadow], [bypass, reroute, self.chat(event=waiting)]), [])
         state = self.worker(local(outcome="interrupted", stopped="stopped"), status="stopped")
@@ -171,7 +173,7 @@ class History(unittest.TestCase):
         row, = failures.observe([], [self.chat(local(outcome="said"), event=event, timing="stopped", stop_requested=True)])
         self.assertEqual(row["category"], "cancelled")
         self.assertNotIn("infrastructure", row["signals"])
-        state = self.worker(local(outcome="not_finished", scope_refused=True, model=trial.QWEN))
+        state = self.worker(local(outcome="not_finished", scope_refused=True, model=LOCAL))
         row, = failures.observe([state], [])
         self.assertEqual(row["category"], "scope_refused")
 
@@ -191,18 +193,18 @@ class History(unittest.TestCase):
         event = self.event(judgment=grade(7), outcome="handoff", handoff_to=SECRET,
                            handoff_reason=SECRET, stopped={"text": SECRET}, ollama_version=SECRET,
                            runner_version=[SECRET])
-        attempt = local(trial=event, outcome="not_finished", model_id=failures.MODEL, detail=SECRET,
+        attempt = local(trial=event, outcome="not_finished", model_id=LOCAL_MODEL, detail=SECRET,
                         session=SECRET, prompt=SECRET, messages=[SECRET], files=[SECRET], errors=[SECRET],
                         responses=[{"model": SECRET}], verification={"version": SECRET},
                         timing={"started": SECRET})
         state = self.worker(attempt, status="not_finished", task=SECRET, plan_text=SECRET, diff=SECRET,
                             reviews=[[], None, dict(tool=SECRET, trial_event_id=[SECRET], findings=SECRET)])
         invalid_chat = dict(id=SECRET, project=str(self.project), messages=[None, [], dict(
-            kind="you", id="turn", attempts=[None], qwen_trial=dict(event, model=trial.QWEN))])
+            kind="you", id="turn", attempts=[None], qwen_trial=dict(event, model=LOCAL))])
         row, = failures.observe([None, [], state], [None, invalid_chat])
         self.assertNotIn(SECRET, json.dumps(row))
         self.assertEqual(row["baton_fingerprint"], update.RUNNING)
-        self.assertEqual(row["confirmed_model"], failures.MODEL)
+        self.assertEqual(row["confirmed_model"], LOCAL_MODEL)
         self.assertIsNone(row["ollama_version"])
         self.assertIsNone(row["runner_version"])
         self.assertIsNone(row["verifier_version"])
@@ -212,7 +214,7 @@ class History(unittest.TestCase):
     def test_deleted_ownership_and_no_state_creation(self):
         stdout = io.StringIO()
         with patch("sys.stdout", stdout):
-            benchmark.show(SimpleNamespace(failures=True), self.cfg)
+            benchmark.show(SimpleNamespace(failures=True, lessons=False, repair=False), self.cfg)
         self.assertEqual(json.loads(stdout.getvalue()), dict(version=1, failures=[]))
         self.assertFalse(self.home.exists())
         job = self.home / "runs" / "job"

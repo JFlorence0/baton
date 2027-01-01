@@ -3,7 +3,8 @@
 It's the command's parent, in a session of its own, so the command goes on and its ending is noted while baton is closed.
 All its code is loaded at the start, so an update of baton can't disturb it. In ~/.baton/terminals/<id>/:
 
-  about.json      what was started: the name, command, folder and any argument values. Written by the app
+  about.json      what was started: the name, command, folder and any argument values. Written by the app. With argv it's a
+                  program that baton itself starts from separate arguments, and its command is only there to be shown
   state.json      how it's going. Only the helper writes it, or the app once the helper is gone
   output.log      what it printed, and output.old.log what it printed before that
   command         for shells that need a named script
@@ -209,6 +210,18 @@ def quietly(command, file, folder):
     return run
 
 
+def program(argv):
+    """How to run a program from separate arguments, set up by the same shell files as a command. The shell is only given constant
+    text, and the arguments beside it, so it never reads one of them as code."""
+    run = shell("")
+    name = os.path.basename(run[0])
+    if name == "fish":
+        return [*run[:-1], "exec $argv", *argv]
+    if name not in READ:  # tcsh, csh and any that may not know "$@"
+        run = ["/bin/zsh", "-ilc", ""]
+    return [*run[:-1], 'exec "$@"', "baton", *argv]  # baton is $0
+
+
 def holders(fd):
     """The numbers of your programs that have the other end of this pipe open."""
     if sys.platform.startswith("linux"):
@@ -305,19 +318,20 @@ class Keeper:
         if not claim(self.folder, self.state):  # from here on it can be asked to stop
             print("baton: this was started or given up already.", file=sys.stderr)
             return 2
-        command, pause = self.about["command"], None
+        command, argv, pause = self.about["command"], self.about.get("argv"), None
         try:
             log = Log(self.folder)
             env = environment()
             for name in self.about.get("arguments", []):
                 env["BATON_ARG_" + name.upper()] = self.about["values"][name]
-            pause = compose.pause(command, os.path.basename(shell("")[0]))
+            if argv is None:
+                pause = compose.pause(command, os.path.basename(shell("")[0]))
             with tempfile.TemporaryFile(dir=self.folder) as file:  # without a name, so it's gone once nothing has it open
-                self.proc = subprocess.Popen(quietly(pause.command if pause else command, file, self.folder),
-                                             cwd=os.path.expanduser(self.about["folder"]), env=env,
+                run = quietly(pause.command if pause else command, file, self.folder) if argv is None else program(argv)
+                self.proc = subprocess.Popen(run, cwd=os.path.expanduser(self.about["folder"]), env=env,
                                              umask=int(os.environ.get("BATON_USER_UMASK") or "0o22", 8), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                              stderr=subprocess.STDOUT, bufsize=0, start_new_session=True,
-                                             pass_fds=(file.fileno(), *([pause.shells.fileno()] if pause else [])))
+                                             pass_fds=() if argv is not None else (file.fileno(), *([pause.shells.fileno()] if pause else [])))
         except (OSError, ValueError) as e:
             self.save(ended=time.time(), problem=f"{e.strerror}: {e.filename}" if getattr(e, "filename", None) else str(e))
             return 1
@@ -434,7 +448,7 @@ class Keeper:
         self.save(stopping=True, stopped=self.state["stopped"] or not self.has_ended(), stuck=[])  # one that had ended by itself wasn't stopped
         if self.docker:
             self.docker.stop()  # before the Ctrl+C, which Docker may read as "force" when it gets two
-        gone = self.family.stop(wait_for(self.about["command"]), self.has_ended)
+        gone = self.family.stop(WAIT if "argv" in self.about else wait_for(self.about["command"]), self.has_ended)
         changed = self.stop_containers() if self.docker else {}
         self.asked = False  # only now, so a second press doesn't send a second Ctrl+C
         self.save(stopping=self.over and not self.state["ended"],  # its ending is noted in a moment

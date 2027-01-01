@@ -135,14 +135,16 @@ def writer(run, uses_local):
 
 
 class Request:
-    def __init__(self, identity, record, save, cancelled, *, clock=None, sleep=None, now=None, work=None):
-        """work names the kind of request, never its text, so only like ones are used to estimate how long it takes."""
-        self.identity, self.record, self.work = identity, record, work
+    def __init__(self, identity, record, save, cancelled, *, clock=None, sleep=None, now=None, work=None, details=None):
+        """work names the kind of request, never its text, so only like ones are used to estimate how long it takes.
+        details is what else to keep in the saved record."""
+        self.identity, self.record, self.work, self.details = identity, record, work, details
         self.save, self.cancelled = save, cancelled
         self.clock, self.sleep, self.now = clock or time.monotonic, sleep or time.sleep, now or measurements.now
         self.ticket = dict(id=identity, owner=owner())
         self.timing = record.setdefault("timing", {"version": 1})
         self.deadline = None
+        self.correction_deadline = None  # a tighter limit for the same runner, never a new ticket
         self.reason = None
         self.enqueued = False
 
@@ -167,6 +169,8 @@ class Request:
         if self.info.get("started") is not None or self.info.get("bypass"):
             self.reason = "already_used"
             return False
+        if self.details and not self.info.get("fell_back"):
+            self.info.update(self.details)
         self.info.pop("ended", None)
         self.info.pop("reason", None)
         while True:
@@ -233,7 +237,7 @@ class Request:
 
 
 @contextlib.contextmanager
-def supervise(run, work=None):
+def supervise(run, work=None, details=None):
     """Stop via the stream loop so even a signal during spawn or an event
     write cannot skip child registration, pipe draining or reconciliation."""
     stopped = threading.Event()
@@ -241,7 +245,7 @@ def supervise(run, work=None):
     def cancelled():
         return stopped.is_set() or (run.dir / "stop").exists() or runs.gone(run.state)
 
-    with Request("run:" + run.id, run.state, run.write_state, cancelled, work=work) as request:
+    with Request("run:" + run.id, run.state, run.write_state, cancelled, work=work, details=details) as request:
         if request.acquire():
             with contextlib.ExitStack() as stack:
                 if threading.current_thread() is threading.main_thread():
@@ -271,6 +275,8 @@ def stream(proc, prompt, request, att):
         while True:
             done = proc.poll() is not None
             left = request.remaining()
+            if request.correction_deadline is not None:
+                left = min(left, max(0, request.correction_deadline - request.clock()))
             if not done and (request.cancelled() or left == 0):
                 request.reason = "stopped" if request.cancelled() else "runtime_expired"
                 jobs.stop_worker(att)

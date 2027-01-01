@@ -48,13 +48,17 @@ class SmokeEvidence(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)
             (project / FILE).write_text(token)
+            (project / ".baton.json").write_text(json.dumps(dict(CONFIG, local_model={"name": MODEL})))
+            with mock.patch.dict("os.environ", BATON_LOCAL_MODEL=""):
+                self.settings = config.local_settings(config.load(project), MODEL)
             trace = project / "trace.jsonl"
             turns = [SHOW]
             if read_file:
                 turns.append(stream(frame(tool_calls=[read({"path": FILE})]), end()))
             turns.append(stream(frame("Value: "), frame(token), end()))
             prompt = "Find the value" if read_file else f"Earlier answer: {token}. What was it?"
-            argv = ["live_ollama.py", str(trace), MODEL, "", str(project), str(project / "home"), "--files-only"]
+            argv = ["live_ollama.py", str(trace), json.dumps(self.settings), MODEL, "",
+                    str(project), str(project / "home"), "--files-only"]
             with (mock.patch.object(sys, "argv", argv),
                   mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(prompt.encode()))),
                   mock.patch.object(ollama.signal, "signal"),
@@ -89,25 +93,25 @@ class SmokeEvidence(unittest.TestCase):
 
     def test_requires_a_real_read_and_completed_loopback_streams(self):
         rows, token = self.trace()
-        self.assertEqual(len(verify_turn(self, rows, token, read=True)), 2)
+        self.assertEqual(len(verify_turn(self, rows, token, self.settings, read=True)), 2)
         for field, value in (("path", "/v1/chat/completions"), ("peer", ["localhost", 1]),
-                             ("exchange", []), ("stream", False)):
+                             ("exchange", []), ("stream", False), ("think", False), ("options", {})):
             with self.subTest(field=field):
                 changed = copy.deepcopy(rows)
                 [r["request"] for r in changed if "request" in r][-1][field] = value
                 with self.assertRaises(AssertionError):
-                    verify_turn(self, changed, token, read=True)
+                    verify_turn(self, changed, token, self.settings, read=True)
         mutated = copy.deepcopy(rows)
         exchange = [r["request"] for r in mutated if "request" in r][-1]["exchange"]
         exchange.pop(0)  # A result alone cannot prove the native tool continuation.
         with self.assertRaises(AssertionError):
-            verify_turn(self, mutated, token, read=True)
+            verify_turn(self, mutated, token, self.settings, read=True)
         with self.assertRaises(AssertionError):
-            verify_turn(self, rows[:-1], token, read=True)
+            verify_turn(self, rows[:-1], token, self.settings, read=True)
 
     def test_follow_up_requires_the_prior_value_in_history(self):
         rows, token = self.trace(read_file=False)
-        self.assertEqual(len(verify_turn(self, rows, token, read=False)), 1)
+        self.assertEqual(len(verify_turn(self, rows, token, self.settings, read=False)), 1)
         [r["request"] for r in rows if "request" in r][-1]["user"] = ["What was it?"]
         with self.assertRaises(AssertionError):
-            verify_turn(self, rows, token, read=False)
+            verify_turn(self, rows, token, self.settings, read=False)

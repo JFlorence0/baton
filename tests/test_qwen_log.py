@@ -11,7 +11,7 @@ import threading
 import time
 from unittest import mock
 
-from helpers import FAKES, ROOT
+from helpers import FAKES, LOCAL_MODEL, OTHER_MODEL, ROOT
 from test_cleared import ClearedTest
 from test_deleting import Opened
 from test_ollama_chat import ChatPage, LOCAL, QUESTION
@@ -31,14 +31,14 @@ class Log(Opened, ClearedTest):
     def worker(self, name="private-job", outcome="error"):
         run = runs.Run(self.make_run(name, reviews=[]))
         a = run.state["attempts"][0]
-        a.update(tool="ollama", model=qwen_failures.MODEL, model_id=None, launched=True, outcome=outcome)
+        a.update(tool="ollama", model=LOCAL_MODEL, model_id=None, launched=True, outcome=outcome)
         run.state.update(status=outcome, attempts=[a])
         run.write_state()
         return run
 
     def chat_with(self, *jobs):
         turn = dict(id="private-turn", kind="you", text="private prompt", n=1, at=self.now,
-                    attempts=[dict(n=1, tool="ollama", model=qwen_failures.MODEL, outcome="error")])
+                    attempts=[dict(n=1, tool="ollama", model=LOCAL_MODEL, outcome="error")])
         return self.make_chat("private-chat", deleted=None, steps=[], parts=None, messages=[turn], spent=list(jobs))
 
     def stored(self):
@@ -118,7 +118,7 @@ project, name = sys.argv[1:]
 path = runs.home() / 'runs' / name
 path.mkdir(parents=True)
 runs.save_private(path / 'state.json', dict(id=name, project=project, status='error', route='bulk', task='',
-    updated=1, attempts=[dict(tool='ollama', model='qwen3.8:27b', launched=True, n=1, outcome='error')]))
+    updated=1, attempts=[dict(tool='ollama', model=__LOCAL_MODEL__, launched=True, n=1, outcome='error')]))
 with log.locked(project) as store:
     data = log.reconcile(store, project)
     records = store.records(log.REPRODUCTIONS)
@@ -126,7 +126,7 @@ with log.locked(project) as store:
     assert key in data['occurrences']
     records[key] = {'version': 1}
     store.save_records(log.REPRODUCTIONS, records)
-"""
+""".replace("__LOCAL_MODEL__", repr(LOCAL_MODEL))
         (self.home / "runs").mkdir()
         writers = [subprocess.Popen([sys.executable, "-c", script, str(self.project), str(i)], cwd=ROOT)
                    for i in range(6)]
@@ -158,11 +158,25 @@ with log.locked(project) as store:
         a = run.state["attempts"][0]
         log.launched(a)
         for values in (dict(launched=False), dict(launched=True, outcome=None),
-                       dict(outcome="error", model="qwen3.8:27b-other")):
+                       dict(outcome="error", model_id=OTHER_MODEL)):
             a.update(values)
             run.write_state()
             log.capture(run.state)
             self.assertFalse(self.folder.exists())
+
+    def test_capture_another_tag_only_confirms_a_matching_response(self):
+        run = self.worker()
+        attempt, = run.state["attempts"]
+        attempt["model"] = OTHER_MODEL
+        log.launched(attempt)
+        log.response(attempt, dict(model=LOCAL_MODEL, runner_version=2))
+        self.assertIsNone(attempt["model_id"])
+        self.assertIsNone(attempt["runner_version"])
+        log.response(attempt, dict(model=OTHER_MODEL))
+        run.write_state()
+        log.capture(run.state)
+        row, = self.stored()["occurrences"].values()
+        self.assertEqual((row["requested_model"], row["confirmed_model"]), (OTHER_MODEL, OTHER_MODEL))
 
     def test_damaged_source_cannot_destroy_authored_work(self):
         run = self.worker()
@@ -178,6 +192,69 @@ with log.locked(project) as store:
         self.command("sync")
         with log.locked(self.project) as store:
             self.assertIn(case, store.visible_records(log.REPRODUCTIONS, self.stored()))
+
+    def test_sync_recovers_a_failed_first_capture_only_after_completion(self):
+        self.worker("historical")
+        run = self.worker("fresh", "pending")
+        attempt = run.state["attempts"][0]
+        log.launched(attempt)
+        run.write_state()
+        self.command("sync")
+        self.assertFalse(self.folder.exists())
+        attempt["outcome"] = run.state["status"] = "done"
+        run.write_state()
+        with mock.patch.object(log.Store, "save", side_effect=OSError("private error")):
+            log.capture(run.state)
+        self.assertFalse(self.cases.exists())
+        self.command("sync")
+        self.assertEqual(len(self.stored()["occurrences"]), 1)
+        self.assertEqual(self.markdown.read_text(), log.render(self.stored()))
+
+    def test_clear_while_owned_job_is_unreadable_or_still_starting(self):
+        run = self.worker()
+        path = self.chat_with(run.id, "late")
+        self.command("init")
+        ids = self.stored()["occurrences"]
+        with log.locked(self.project) as store:
+            store.save_records(log.REPRODUCTIONS, {key: dict(version=1) for key in ids})
+        (run.dir / "state.json").write_text("{")
+        cleared.clear_chat(path)
+        run.write_state()
+        late = self.worker("late")
+        log.launched(late.state["attempts"][0])
+        late.write_state()
+        log.capture(late.state)
+        self.command("sync")
+        self.assertFalse(self.stored()["occurrences"])
+        with log.locked(self.project) as store:
+            self.assertFalse(store.records(log.REPRODUCTIONS))
+
+    def test_failed_render_during_clear_does_not_leave_deleted_cases_on_display(self):
+        run = self.worker()
+        self.command("init")
+        case, = self.stored()["occurrences"]
+        with log.locked(self.project) as store:
+            store.save_records(log.REPRODUCTIONS, {case: dict(version=1)})
+        with mock.patch.object(log, "render", side_effect=OSError("interrupted")):
+            cleared.clear_run(run.dir)
+        for file in self.folder.iterdir():
+            self.assertNotIn(case, file.read_text())
+        self.command("sync")
+        self.assertEqual(self.markdown.read_text(), log.render(self.stored()))
+
+    def test_clear_with_truncated_cases_prunes_support_and_recovers_other_cases(self):
+        run = self.worker()
+        self.worker("other")
+        self.command("init")
+        ids = set(self.stored()["occurrences"])
+        with log.locked(self.project) as store:
+            store.save_records(log.REPRODUCTIONS, {key: dict(version=1) for key in ids})
+        self.cases.write_text('{"version":1,')
+        cleared.clear_run(run.dir)
+        kept, = self.stored()["occurrences"]
+        with log.locked(self.project) as store:
+            self.assertEqual(list(store.records(log.REPRODUCTIONS)), [kept])
+        self.assertNotIn((ids - {kept}).pop(), self.markdown.read_text())
 
     def test_interrupted_markdown_and_corrupt_json(self):
         self.command("init")
@@ -311,6 +388,12 @@ with log.locked(project) as store:
 
 class Automatic(ChatPage):
     settings = {"simple_chat": LOCAL}
+
+    def test_metadata_failure_does_not_trigger_a_handoff(self):
+        self.simulate(stream(frame("A projection algorithm."), end()))
+        with mock.patch.object(qwen_failures, "_version", side_effect=ValueError("private error")):
+            self.assertEqual(self.ended(self.say(QUESTION))[-1]["text"], "A projection algorithm.")
+        self.cloud.assert_not_called()
 
     def test_storage_failure_does_not_retry_or_change_answer(self):
         trace = self.simulate(stream(frame("A projection algorithm."), end()))

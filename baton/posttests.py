@@ -271,6 +271,16 @@ def matching(command, item, paths, left, scopes):
     return checks, suggestions
 
 
+def all_passed(found, output, some_skipped=False):
+    """For a command that ended with exit code 0: whether its own words say that tests ran and passed. found is testruns.read().
+    some_skipped also takes a run that skipped some of its tests, but not one that skipped them all."""
+    skipped = re.search(r"^OK \([^)]*skipped=(\d+)", output, re.M)
+    if skipped and not (some_skipped and int(skipped[1]) < found.get("passed", 0)):
+        return False
+    return bool(found.get("passed")) and not any(found.get(k) for k in ("failed", "broken", "names", "failed_files", "files")) \
+        and not re.search(r"^Ran 0 tests|^FAILED\b", output, re.M)
+
+
 class Observation:
     """The PTY and CLI feed this same bounded parser. No output is written to disk."""
     def __init__(self, run, command, pattern, *, cli=False, target=None):
@@ -309,7 +319,7 @@ class Observation:
             outcome = "cancelled"
         elif code or any(found.get(k) for k in ("failed", "broken", "names", "failed_files", "files")):
             outcome = "failed"
-        elif self.matched and found.get("passed") and not self.cut and not re.search(r"^OK \([^)]*skipped=|^Ran 0 tests|^FAILED\b", self.output, re.M):
+        elif self.matched and not self.cut and all_passed(found, self.output):
             outcome = "passed"
         else:
             outcome = "unknown"

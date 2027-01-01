@@ -40,6 +40,13 @@ def open_findings(review):
     return [f for f in review.get("findings") or [] if f.get("is") == "open"] if review else []
 
 
+def settled(state):
+    """Whether no review is unfinished and no finding was left open or rejected. Accepted fixes are fine."""
+    last = latest(state)
+    return (not last or last.get("state") in ("done", "skipped")) and not any(
+        f.get("is") != "fixed" for r in all_of(state) for f in r.get("findings") or [])
+
+
 def line(review):
     """The one line about a review, for the card and the report. "" when there is none."""
     if not review:

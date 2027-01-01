@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "cases": [
+    ["recovered", 1], ["recovered", 2], ["recovered", 3], ["recovered", 5], ["recovered", 8],
+    ["recovered", 13], ["recovered", 21], ["recovered", 34], ["recovered", 55], ["recovered", 89],
+    ["omitted_again", 4], ["wrong_arguments", 6], ["no_omission", 7]
+  ]
+}

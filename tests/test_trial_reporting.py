@@ -7,7 +7,7 @@ from datetime import timedelta
 from unittest import mock
 
 from browser import Browser
-from helpers import BatonTest, FAKES
+from helpers import BatonTest, FAKES, LOCAL, LOCAL_MODEL
 from sidebar_helpers import Made
 from test_dashboard import CHROME
 from test_ollama_chat import ChatPage
@@ -104,12 +104,12 @@ class Records(Made, BatonTest):
         return event
 
     def chat(self, name, event, title="Question", **more):
-        replies = [dict(at=START.timestamp(), turn="m1", model=trial.QWEN, **tokens(80, 0, 10))]
+        replies = [dict(at=START.timestamp(), turn="m1", model=LOCAL, **tokens(80, 0, 10))]
         handoff = bool(event.get("handoff_to"))
         if handoff:
             replies.append(dict(at=START.timestamp(), turn="m1", model=event["handoff_to"], **tokens(100, 20, 30)))
         turn = dict(text="private prompt", qwen_trial=event,
-                    local_chat=dict(model=trial.QWEN, outcome="rerouted" if handoff else "local"))
+                    local_chat=dict(model=LOCAL, outcome="rerouted" if handoff else "local"))
         self.make_chat(name, title, says=[("you", turn), ("chat", dict(model=replies[-1]["model"], text="Answer"))],
                        replies=replies, **more)
 
@@ -127,7 +127,7 @@ class Records(Made, BatonTest):
                       trial_event_id=first["event_id"])
         shadow = self.event("work", "shadow_route", agreement=False, tokens=tokens(40, 10, 5), counted=True,
                             recommendation={"reason": "private evidence"})
-        base = dict(plan="first", tool="ollama", model="qwen3.8:27b", effort="default", tokens=tokens(20, 8, 2),
+        base = dict(plan="first", tool="ollama", model=LOCAL_MODEL, effort="default", tokens=tokens(20, 8, 2),
                     started="2026-12-31T00:00:00", files=[], tests=[], messages=[], outcome="done", counted=True)
         attempts = [dict(base, n=1, trial=first), dict(base, n=2, trial=second, fixes=True),
                     dict(base, n=3, tool="claude", model="sonnet", effort="medium", fixes=True, tokens=tokens(100, 20, 30),
@@ -174,7 +174,8 @@ class Reporting(Records):
         base = self.job()
         hosted = dict(base, n=1, tool="claude", model="sonnet", tokens=tokens(200, 80, 20))
         for name, task in [("earlier", "Edit README.md"), ("unrelated", "Update backend APIs")]:
-            self.make_run(name, task, counted=runs.COUNTED, attempts=[hosted], created=START.timestamp() - 1000)
+            self.make_run(name, task, counted=runs.COUNTED, attempts=[hosted], created=START.timestamp() - 1000,
+                          sorter_sensitive=False)
         self.make_run("old", "Older Qwen", attempts=[base])
         self.assertEqual((self.activity()["local"], self.activity()["total"]), (1, 2))
         report = self.report()

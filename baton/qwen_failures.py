@@ -4,14 +4,12 @@ import json
 import re
 from datetime import datetime, timezone
 
-from . import reviewed, trial
+from . import config, qwen_repair, reviewed, trial
 
-MODEL = trial.QWEN.split()[0].removeprefix("ollama:")
-MODELS = (MODEL, trial.QWEN)
 CHAT_TASKS = trial.TASKS["chat"] + ("chat",)
 WORKER_TASKS = trial.TASKS["worker"] + ("worker",)
 HOSTED = tuple(reviewed.NAME)
-STOPS = ("out_of_room", "too_many_steps", "tool_error", "timed_out", "interrupted",
+STOPS = ("out_of_room", "too_many_steps", "going_in_circles", "tool_error", "timed_out", "interrupted",
          "stopped", "not_finished", "error", "failed_check", "scope_refused", "invalid_grade",
          "low_grade", "finding", "wrong_result", "queue_expired", "unsupported", "outside_files", "checks_failed")
 PRECEDENCE = ("cancelled", "scope_refused", "infrastructure", "failed_check", "invalid_grade",
@@ -20,6 +18,24 @@ FAILED = ("error", "not_finished", "checks_failed", "missing", "cant_see", "limi
           "unconfirmed", "interrupted", "unsupported", "no_reply")
 STOP_CODES = STOPS + ("unconfirmed", "runtime_expired", "deleted", "trial_expired", "already_used")
 SUCCESS = {"chat": ("said", "answer"), "worker": ("done",)}
+
+
+def model_tag(value):
+    """Read a saved tag or Ollama plan without resolving it against today's settings."""
+    if not isinstance(value, str):
+        return None
+    if value.startswith("ollama:") and value.endswith(" default"):
+        value = value.removeprefix("ollama:").removesuffix(" default")
+    return value if len(value) <= 128 and config.OLLAMA_MODEL.fullmatch(value) else None
+
+
+def attempt_model(attempt):
+    """Only a local attempt with a consistent identity can supply failure evidence."""
+    if attempt.get("tool") != "ollama":
+        return None
+    model = model_tag(attempt.get("model"))
+    reported = attempt.get("model_id")
+    return model if reported in (None, "") or model_tag(reported) == model else None
 
 
 def _record(value):
@@ -78,9 +94,9 @@ def _launched(attempt, kind):
                                   _time(_record(attempt.get("timing")).get("started")))
 
 
-def _trial_event(event, kind, source, turn, number):
+def _trial_event(event, kind, source, turn, number, model):
     attempt = number if kind == "worker" else None
-    if (event.get("model") not in MODELS or event.get("kind", kind) != kind
+    if (not model or model_tag(event.get("model")) != model or event.get("kind", kind) != kind
             or event.get("task_type") not in trial.TASKS[kind]
             or event.get("source_id", source) != source or event.get("turn", turn) != turn
             or event.get("attempt", attempt) != attempt):
@@ -180,7 +196,7 @@ def _version(value):
     return value if isinstance(value, str) and re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,4}){2}", value) else None
 
 
-def _classify(record, att, later, event, kind, chat, turn, legacy, number, next_local):
+def _classify(record, att, later, event, kind, chat, turn, legacy, number, next_local, model):
     local = _record(_record(record.get("timing")).get("local"))
     if local.get("bypass") is True and not _time(local.get("started")) and att.get("launched") is not True:
         return None
@@ -218,13 +234,15 @@ def _classify(record, att, later, event, kind, chat, turn, legacy, number, next_
                 findings[state] += finding.get("is") == state
     project_question = task in ("project_qa", "script_qa")
     citation = trial.saved_citation_check(event) if project_question else None
+    answered = False
     if project_question and not event and kind == "chat" and _record(record.get("explanation")):
         if outcome == "said":
             citation = "passed"
         elif outcome == "error" and any(r.get("turn") == turn and r.get("attempt") == att.get("n")
-                                       and r.get("model") in MODELS for r in _rows(chat.get("replies"))):
+                                       and model_tag(r.get("model")) == model for r in _rows(chat.get("replies"))):
             # Ordinary explanations save successful runner usage before validating citations.
-            citation = "failed"
+            # Their general tool_error is then the rejection itself, not a broken runner.
+            citation, answered = "failed", stop == "tool_error"
     grade = _grade(event, reviews, kind, task, citation)
     if (outcome in (None, "pending") and trial_outcome in (None, "pending")
             and not (legacy and stop and trial_outcome is None) and status not in ("interrupted", "stopped")):
@@ -236,6 +254,13 @@ def _classify(record, att, later, event, kind, chat, turn, legacy, number, next_
     check = _record(att.get("verification"))
     exact = _record(_record(event.get("pilot")).get("verification"))
     failed_checks = []
+    repair = _record(event.get("quick_repair"))
+    repair_result = None
+    if (kind == "worker" and task == "bulk" and repair.get("version") == qwen_repair.VERSION
+            and repair.get("initial_failure") == qwen_repair.FAILURE):
+        failed_checks.append(qwen_repair.FAILURE)
+        if repair.get("outcome") in ("verified", "failed", "timed_out", "interrupted", "control", "ineligible"):
+            repair_result = repair["outcome"]
     if citation == "failed":
         failed_checks.append("citations")
     if (check.get("outcome") == "failed" and check.get("kind") == "exact_replacement") or exact.get("outcome") == "failed":
@@ -251,7 +276,7 @@ def _classify(record, att, later, event, kind, chat, turn, legacy, number, next_
     signals = dict(
         cancelled=cancelled,
         scope_refused=att.get("scope_refused") is True or stop in ("scope_refused", "outside_files"),
-        infrastructure=stop in ("tool_error", "timed_out", "runtime_expired", "unconfirmed") or
+        infrastructure=stop in ("tool_error", "timed_out", "runtime_expired", "unconfirmed") and not answered or
         outcome == "unconfirmed" or (interrupted and not cancelled),
         failed_check=bool(failed_checks),
         invalid_grade=grade["status"] == "invalid",
@@ -260,7 +285,7 @@ def _classify(record, att, later, event, kind, chat, turn, legacy, number, next_
         (trial_outcome in SUCCESS[kind] or requested or took),
         finding=bool(findings["open"] or findings["fixed"]),
         failed_outcome=outcome in FAILED and outcome not in ("interrupted", "unconfirmed") or
-        stop in ("out_of_room", "too_many_steps", "not_finished", "error", "wrong_result", "unsupported") or
+        stop in ("out_of_room", "too_many_steps", "going_in_circles", "not_finished", "error", "wrong_result", "unsupported") or
         (kind == "worker" and outcome == "done" and not successor and status == "not_finished"),
         takeover=took,
     )
@@ -283,26 +308,29 @@ def _classify(record, att, later, event, kind, chat, turn, legacy, number, next_
         aggregate_stop = stop
     problem = (failed_checks[0] if category == "failed_check" else grade["problem"]
                if category == "rejected_grade" else aggregate_stop if category in ("infrastructure", "failed_outcome")
-               else None)
+               else "exact_text" if category == "scope_refused" and isinstance(att.get("refusals"), list) and
+               att["refusals"] and all(r == "exact_text" for r in att["refusals"]) else None)
     at = _time(event.get("at")) or _started(att)
     return dict(task=task, category=category, signals=flags[1:] + (["below_eight"] if grade["below_eight"] else []),
                 stop=aggregate_stop, check=failed_checks[0] if failed_checks else None, citation_check=citation,
                 grade=grade, findings=findings, handoff_requested=requested, takeover_launched=took,
-                repair_outcome="fixed" if findings["fixed"] else None,
+                repair_outcome=repair_result or ("fixed" if findings["fixed"] else None),
                 takeover="finished" if hosted_finished else "unfinished" if took else "none", final_result=final,
                 local_result=outcome if outcome in SUCCESS[kind] + FAILED + ("stopped", "needs_decision") else
                 trial_outcome if trial_outcome in ("answer", "handoff", "interrupted") else None,
-                requested_model=MODEL, confirmed_model=MODEL if att.get("model_id") in MODELS else None,
+                requested_model=model, confirmed_model=model if att.get("model_id") else None,
                 date=datetime.fromtimestamp(at, timezone.utc).date().isoformat() if at else None,
                 baton_fingerprint=_hex(att.get("baton_fingerprint") or event.get("baton_fingerprint"), 16),
                 runner_version=_number(att.get("runner_version") or event.get("runner_version")),
                 verifier_version=_number(exact.get("version")) or _number(check.get("version")),
                 ollama_version=_version(att.get("ollama_version") or event.get("ollama_version")),
-                pattern_id=_digest([1, MODEL, task, category, problem]))
+                pattern_id=_digest([1, model, task, category, problem]))
 
 
-def observe(states, chats):
+def observe(states, chats, origins=None):
     """Return one safe failure observation per launched Qwen occurrence in visible history.
+
+    origins, when given, is filled with (saved record, attempt number) by occurrence ID, for private use only.
 
     Pass snapshots oldest first when their saved update times are equal or absent.
     A later snapshot can revise an occurrence or remove failure evidence after a correction.
@@ -320,22 +348,24 @@ def observe(states, chats):
         if kind == "chat" and not turn:
             return
         legacy = kind == "chat" and record.get("attempts") in (None, [])
-        if legacy and event.get("launched", True) is True and _trial_event(event, kind, source, turn, 1):
+        if legacy and event.get("launched", True) is True:
             if (event.get("outcome") in ("answer", "handoff", "interrupted") or
                     event.get("stopped") in STOP_CODES):
-                candidates = [dict(n=1, tool="ollama", model=MODEL)]
+                candidates = [dict(n=1, tool="ollama", model=event.get("model"))]
         # A saved attempt number remains the same across repeat snapshots.
         attempts = {(_number(a.get("n")) or i): a for i, a in enumerate(candidates, 1) if isinstance(a, dict)}
         ordered = sorted(attempts.items())
         for i, (number, att) in enumerate(ordered):
-            if (att.get("tool") != "ollama" or att.get("model") not in MODELS or not _launched(att, kind)
-                    or att.get("model_id") not in (None, *MODELS)):
+            model = attempt_model(att)
+            if not model or not _launched(att, kind):
                 continue
             attached = event if kind == "chat" else _record(att.get("trial"))
             # Only the first local call owns the turn-level trial event.
             if kind == "chat" and any(a.get("tool") == "ollama" and _launched(a, kind) for _, a in ordered[:i]):
                 attached = {}
-            attached = _trial_event(attached, kind, source, turn, number)
+            attached = _trial_event(attached, kind, source, turn, number, model)
+            if legacy and not attached:
+                continue
             later, next_local = [], None
             for n, a in ordered[i + 1:]:
                 if a.get("tool") == "ollama" and _launched(a, kind):
@@ -347,8 +377,10 @@ def observe(states, chats):
             version = _time(owner.get("updated")) or _time(_record(record.get("timing")).get("terminal")) or 0
             if occurrence not in observations or version >= observations[occurrence][0]:
                 row = _classify(record, att, later, attached, kind, owner if kind == "chat" else {}, turn,
-                                legacy, number, next_local)
+                                legacy, number, next_local, model)
                 observations[occurrence] = version, dict(row, occurrence_id=occurrence, kind=kind) if row else None
+                if origins is not None:
+                    origins[occurrence] = record, number
 
     for state in _rows(list(states)):
         if not (state.get("plan_only") or state.get("binned") or state.get("cleared")):

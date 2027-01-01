@@ -39,6 +39,7 @@ SHELL_WRAP = re.compile(r"""^\s*(?:/\S*/)?(?:ba|z)?sh\s+-l?c\s+(['"])(.*)\1\s*$"
 
 
 GONE = "(deleted chat)"  # what stands where a deleted chat's text was
+OUTSIDE = " (run by baton, outside Codex's sandbox)"  # after a test that Codex's sandbox stopped
 
 
 def gone(state):
@@ -310,11 +311,11 @@ class Run:
         return cfg["test_command_pattern"]
 
     def not_run(self, pattern=None):
-        """Tests a worker couldn't run, until a later attempt runs the same command and it passes."""
+        """Tests a worker couldn't run, until a later attempt runs the same command and it passes, or baton runs it itself."""
         from . import testruns
         left = []
         for a in self.state["attempts"]:
-            passed = {plain(t["command"]) for t in a["tests"] if not t.get("blocked") and not t["failed"]}
+            passed = {plain(t["command"]) for t in a["tests"] if not t.get("blocked") and (not t["failed"] or t.get("outside"))}
             left = [c for c in left if c not in passed]
             left += [c for c in a.get("not_run", []) if c not in left and c not in passed]
         # Older attempts included blocked inspections. Filter on read without rewriting history.
@@ -334,7 +335,10 @@ class Run:
         lines += [f"- {f}" for f in self.files_touched()] or ["- none yet"]
         lines += ["", "## Test runs, oldest first"]
         lines += [f"- `{t['command']}` → {'NOT RUN (the sandbox stopped it)' if t.get('blocked') else 'FAILED' if t['failed'] else 'passed'}"
-                  f"{' (before any edit)' if t['before_edits'] else ''}" for t in self.tests()[-12:]] or ["- none yet"]
+                  f"{' (before any edit)' if t['before_edits'] else ''}{OUTSIDE if t.get('outside') else ''}" for t in self.tests()[-12:]] or ["- none yet"]
+        failing = [t for t in (self.state["attempts"][-1]["tests"] if self.state["attempts"] else []) if t.get("outside") and t["failed"]]
+        for t in failing[:3]:
+            lines += ["", f"What `{t['command']}` said when baton ran it:", *(f"> {row}" for row in t["output_tail"][-1500:].splitlines())]
         for att in s["attempts"]:
             for command in att.get("interrupted_checks", []):
                 lines.append(f"- `{command}` was interrupted before reporting a result.")
@@ -582,8 +586,9 @@ def _rows(name):
     return found
 
 
-def log_sorter(cfg, plan, what, tokens, problem, *, timing=None, outcome=None):
-    """Every call to the sorter, answered or not, with what it used. tokens is None when the tool didn't say."""
+def log_sorter(cfg, plan, what, tokens, problem, *, timing=None, outcome=None, starts_at=None):
+    """Every call to the sorter, answered or not, with what it used. tokens is None when the tool didn't say.
+    starts_at is the start of the Qwen trial that pays for it, kept here because a refused job never becomes a run."""
     entry = {"at": time.time(), "project": cfg.get("project"), "run": this_id(), "what": what, "tool": plan["tool"], "model": plan["model"],
              "effort": plan["effort"], "tokens": tokens, "outcome": "ok" if not problem else "usage limit" if "limit" in problem else "error"}
     entry["call_id"] = secrets.token_hex(12)
@@ -591,6 +596,8 @@ def log_sorter(cfg, plan, what, tokens, problem, *, timing=None, outcome=None):
         entry["timing"] = timing
     if outcome:
         entry["outcome"] = outcome
+    if starts_at:
+        entry["starts_at"] = starts_at
     try:
         home().mkdir(parents=True, exist_ok=True)
         with open(home() / "sorter.jsonl", "a") as f:

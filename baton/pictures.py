@@ -26,10 +26,16 @@ class NotAPicture(Exception):
 
 def look(data):
     """The kind of picture these bytes really are: 'png', 'jpg', 'webp' or 'gif'. Raises NotAPicture."""
+    return inspect(data)[0]
+
+
+def inspect(data, most=BYTES, side=SIDE):
+    """(kind, (width, height)) of these bytes. most: the largest size in bytes, side: the most pixels on the long side;
+    None switches either limit off. Raises NotAPicture."""
     if not data:
         raise NotAPicture("That file is empty.")
-    if len(data) > BYTES:
-        raise NotAPicture(f"That picture is too big: {len(data) / 1e6:.1f} MB, and the limit is {BYTES / 1e6:.1f} MB.")
+    if most is not None and len(data) > most:
+        raise NotAPicture(f"That picture is too big: {len(data) / 1e6:.1f} MB, and the limit is {most / 1e6:.1f} MB.")
     kind = next((k for k, start in (("png", b"\x89PNG\r\n\x1a\n"), ("jpg", b"\xff\xd8\xff"), ("gif", b"GIF87a"), ("gif", b"GIF89a")) if data.startswith(start)),
                 "webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else None)
     if not kind:
@@ -40,9 +46,9 @@ def look(data):
         size = None  # it ends in the middle
     if not size or not all(size):
         raise NotAPicture("That picture is damaged, so it can't be read.")
-    if max(size) > SIDE:
-        raise NotAPicture(f"That picture is {max(size)} pixels on its long side, and the limit is {SIDE}.")
-    return kind
+    if side is not None and max(size) > side:
+        raise NotAPicture(f"That picture is {max(size)} pixels on its long side, and the limit is {side}.")
+    return kind, tuple(size)
 
 
 def _png(data):

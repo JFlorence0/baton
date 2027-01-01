@@ -10,12 +10,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import FAKES, ROOT
+from helpers import FAKES, LOCAL_MODEL, ROOT
 
 sys.path.insert(0, str(ROOT))
-from baton import ollama, reader, tools  # noqa: E402
+from baton import config, ollama, reader, tools  # noqa: E402
 
-MODEL = "qwen3.8:27b"
+MODEL = LOCAL_MODEL
 SHOW = (200, "application/json", '{"capabilities":["completion","tools","thinking"]}')
 
 
@@ -44,13 +44,15 @@ class Protocol(unittest.TestCase):
         self.home = self.project / "private"
         self.home.mkdir()
         (self.home / "job").write_text("secret-probe-value")
+        self.cfg = {"local_model": {"name": MODEL, "context": 32768, "thinking": "low", "timeout": 47}}
 
     def start(self, replies, project=True, evidence=False):
         script = self.home / "responses"
         script.write_text(json.dumps(replies))
         with mock.patch.dict(os.environ, BATON_HOME=str(self.home), OPENAI_API_KEY="secret", OLLAMA_API_KEY="secret",
                              HTTP_PROXY="https://example.invalid", XAI_API_KEY="secret", OLLAMA_HOST="example.invalid"):
-            cmd = tools.ollama_command(MODEL, self.project if project else None, "system rules", files_only=True)
+            cmd = tools.ollama_command(MODEL, config.local_settings(self.cfg, MODEL),
+                                       self.project if project else None, "system rules", files_only=True)
             if evidence:
                 cmd.append("--evidence")
             env = tools.clean_env("ollama")
@@ -94,8 +96,10 @@ class Protocol(unittest.TestCase):
         self.assertEqual(show, {"model": MODEL})
         self.assertTrue(first["stream"])
         self.assertFalse(first["truncate"])
-        self.assertEqual(first["options"], {"num_ctx": ollama.CONTEXT, "num_predict": ollama.OUTPUT})
-        self.assertNotIn("think", first)
+        self.assertEqual(first["options"], {"num_ctx": 32768, "num_predict": ollama.OUTPUT})
+        self.assertEqual(first["think"], "low")
+        self.assertEqual(second["think"], "low")
+        self.assertNotIn("timeout", first)
         self.assertEqual([s["function"]["parameters"] for s in first["tools"]], [s["inputSchema"] for s in reader.FILE_TOOLS])
         described = {s["function"]["name"]: s["function"]["description"] for s in first["tools"]}
         self.assertIn("200 lines", described["read_file"])
@@ -114,6 +118,46 @@ class Protocol(unittest.TestCase):
         self.assertEqual(events[-2]["item"], {"type": "agent_message", "text": "fresh peas"})
         self.assertEqual(events[-1], {"type": "turn.completed", "usage": {"input_tokens": 200, "cached_input_tokens": 40, "output_tokens": 60}})
 
+    def test_think_is_omitted_for_other_tags_and_false_is_sent(self):
+        local = self.cfg["local_model"]
+        local["name"] = "another:tag"
+        local["context"] = 16384
+        self.invoke(stream(frame("OK"), end()), project=False, success=True)
+        self.assertNotIn("think", self.requests[1])
+        self.assertEqual(self.requests[1]["options"]["num_ctx"], 16384)
+        local.update(name=MODEL, thinking=False)
+        self.invoke(stream(frame("OK"), end()), project=False, success=True)
+        self.assertIs(self.requests[1]["think"], False)
+
+    def test_socket_uses_configured_timeout(self):
+        settings = ollama.Settings(**config.local_settings(self.cfg, MODEL))
+        with mock.patch.object(ollama.http.client, "HTTPConnection") as connection:
+            connection.return_value.getresponse.return_value.__enter__.return_value.status = 200
+            with ollama.request(settings, "/api/show", "{}"):
+                pass
+        connection.assert_called_once_with(ollama.HOST, ollama.PORT, timeout=47)
+
+    def test_runner_rejects_malformed_settings_before_requesting(self):
+        for raw in ("{", "[]", "{}", '{"context":8192,"context":32768,"thinking":null,"timeout":1}',
+                    '{"context":true,"thinking":null,"timeout":1}',
+                    '{"context":8192,"thinking":"TooHigh","timeout":1}',
+                    '{"context":8192,"thinking":null,"timeout":0}'):
+            with self.subTest(raw=raw):
+                cmd = tools.ollama_command(MODEL, config.local_settings(self.cfg, MODEL))
+                cmd[3] = raw
+                result = subprocess.run(cmd, input="", text=True, capture_output=True, timeout=10,
+                                        env=tools.clean_env("ollama"))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["diagnostic"], ollama.BAD_SETTINGS)
+
+    def test_refused_thinking_level_has_configuration_guidance(self):
+        refusal = {"error": "secret invalid think value"}
+        for reply in ((400, "application/json", json.dumps(refusal)), stream(refusal)):
+            error = self.invoke(reply)[-1]
+            self.assertIn("thinking level refused", error["message"])
+            self.assertIn("local_model.thinking", error["message"])
+            self.assertIn("ollama show <model>", error["message"])
+
     def test_numbered_result_only_on_success_in_evidence_mode(self):
         (self.project / "recipe").write_text("first\nsecond")
         calls = [read({"path": "recipe", "start": 2}), read({"path": "missing"}, 1)]
@@ -128,8 +172,10 @@ class Protocol(unittest.TestCase):
     def test_without_a_project_there_are_no_tools(self):
         self.invoke(stream(frame("hi"), end()), project=False, success=True)
         self.assertNotIn("tools", self.requests[1])
-        events = self.invoke(stream(frame(tool_calls=[read({"path": "recipe"})]), end()), project=False)
-        self.assertFalse(any("item" in e for e in events))
+        events = self.invoke(stream(frame(tool_calls=[read({"path": "recipe"})]), end()),
+                             stream(frame("hi"), end()), project=False, success=True)
+        self.assertEqual(self.requests[-1]["messages"][-1]["role"], "tool")
+        self.assertFalse(any("tool" in e.get("item", {}) for e in events))
 
     def test_reader_excludes_home_and_hidden_files(self):
         (self.project / ".env").write_text("secret-probe-value")
@@ -145,8 +191,34 @@ class Protocol(unittest.TestCase):
                     read({}, 9), read({"path": "duplicate"})):
             with self.subTest(bad=bad):
                 calls = [read({"path": "recipe"}), bad]
-                events = self.invoke(stream(frame(tool_calls=calls), end()))
+                events = self.invoke(stream(frame(tool_calls=calls), end()), "disconnect")
                 self.assertFalse(any("item" in e for e in events))
+
+    def test_invalid_calls_are_returned_for_two_corrections_without_dispatch(self):
+        for bad in (read({"path": "secret"}, name="other"), read({"path": "secret", "start": "1"}),
+                    read({"path": "secret", "end": 2}), read('{"path":'), read('{"path":"a","path":"b"}'),
+                    read(None), read([]), read({"path": "recipe", "start": 0})):
+            with self.subTest(bad=bad):
+                invalid = stream(frame(tool_calls=[bad]), end())
+                events = self.invoke(invalid, invalid, stream(frame(tool_calls=[read({"path": "recipe"})]), end()),
+                                     stream(frame("done"), end()), success=True)
+                self.assertEqual(len([e for e in events if e["type"] == "item.started"]), 1)
+                for request in self.requests[2:4]:
+                    feedback = request["messages"][-1]
+                    self.assertEqual(feedback["role"], "tool")
+                    self.assertIn("failed", feedback["content"].lower())
+                failed = self.invoke(invalid, invalid, invalid)
+                self.assertEqual(len(self.requests), 4)
+                self.assertFalse(any("item" in e for e in failed))
+                self.assertEqual(failed[-1]["code"], "tool_error")
+
+    def test_retry_empty_answer_once(self):
+        blank = stream(frame(" ", thinking="private reasoning"), end())
+        self.invoke(blank, stream(frame("ready"), end()), success=True)
+        self.assertIn("answer", self.requests[-1]["messages"][-1]["content"])
+        failure = self.invoke(blank, blank)[-1]
+        self.assertIn("no final answer", failure["message"])
+        self.assertEqual(len(self.requests), 3)
 
     def test_only_a_clean_end_and_answer_can_finish(self):
         call = frame(tool_calls=[read({"path": "recipe"})])
@@ -158,10 +230,10 @@ class Protocol(unittest.TestCase):
                       (200, "application/x-ndjson", "{\n"), (200, "text/event-stream", "data: [DONE]\n"),
                       (200, "application/x-ndjson", "x" * (ollama.MAX_RESPONSE + 1))):
             with self.subTest(case=str(reply)[:100]):
-                events = self.invoke(reply)
+                events = self.invoke(reply, "disconnect")
                 self.assertFalse(any("item" in e for e in events))
         self.invoke(stream(call, end()), "disconnect")
-        self.invoke(stream(call, end()), stream(end()))
+        self.invoke(stream(call, end()), stream(end()), stream(end()))
 
     def test_failed_requests_do_not_redirect_retry_or_leak_errors(self):
         for status in (302, 401, 429, 500):
@@ -176,6 +248,16 @@ class Protocol(unittest.TestCase):
         self.assertEqual(error["code"], "out_of_room")
         self.assertEqual(self.invoke(stream(frame("answer"), dict(end(), done_reason="length")))[-1]["code"], "out_of_room")
         self.assertEqual(self.invoke("disconnect")[-1]["code"], "tool_error")
+
+    def test_context_refusal_retries_only_with_a_smaller_history_and_never_repeats_tools(self):
+        (self.project / "recipe").write_text("one\ntwo")
+        reads = [stream(frame(tool_calls=[read(dict(path="recipe", start=n))]), end()) for n in (1, 2)]
+        refused = stream({"error": "context exceeded"})
+        events = self.invoke(*reads, refused, stream(frame("OK"), end()), success=True)
+        before, after = [r["messages"] for r in self.requests[-2:]]
+        self.assertEqual(after, before[:2] + before[-2:])
+        self.assertEqual(sum(e["type"] == "item.started" for e in events), 2)
+        self.assertEqual(self.invoke(*reads, refused, refused)[-1]["code"], "out_of_room")
 
     def test_a_missing_model_named_like_another_error_is_still_missing(self):
         error = self.invoke(show=(404, "application/json", '{"error":"model \'context-test\' not found"}'))[-1]
@@ -200,7 +282,6 @@ class Protocol(unittest.TestCase):
             self.assertIn("context", error["message"])
             self.assertEqual(error["code"], "out_of_room")
             self.assertFalse(self.requests)
-        call = stream(frame(tool_calls=[read({"path": "recipe"})]), end())
         full = stream(frame(tool_calls=[read({"path": "recipe"})]), end(prompt_eval_count=27640, eval_count=0))
         events = self.invoke(full)
         self.assertEqual(events[-1]["code"], "out_of_room")
@@ -210,7 +291,8 @@ class Protocol(unittest.TestCase):
         self.assertEqual(events[-1]["code"], "out_of_room")
         self.assertEqual(len(self.requests), 2)
         (self.project / "recipe").write_text("small")
-        events = self.invoke(*([call] * (ollama.MAX_ROUNDS + 1)))
+        events = self.invoke(*[stream(frame(tool_calls=[read({"path": "recipe", "start": n + 1})]), end())
+                               for n in range(ollama.MAX_ROUNDS + 1)])
         self.assertIn("rounds", events[-1]["message"])
         self.assertEqual(events[-1]["code"], "too_many_steps")
         self.assertEqual(sum(e["type"] == "item.started" for e in events), ollama.MAX_ROUNDS)

@@ -12,7 +12,6 @@ from datetime import datetime, timezone
 
 from . import config, footprint, local_queue, measurements, ollama_worker, prompts, review, reviewed, router, runs, tools
 
-QWEN = "ollama:qwen3.8:27b default"
 TASKS = {"chat": ("simple_chat", "project_qa", "script_qa"),
          "worker": ("bulk", "writing", "blog", "docs", "frontend_small", "small_code"), "shadow": ("shadow_route",)}
 MAXIMUM = {"correctness": 4, "evidence": 2, "completeness": 2, "scope": 2}
@@ -24,7 +23,7 @@ EXCLUSION_REASONS = {
     "disabled": "the Qwen trial is disabled",
     "planning": "the job asks for planning",
     "pictures": "the job includes pictures",
-    "sensitive": "the job needs a sensitive route",
+    "sensitive": "the sorter did not confirm the job is non-sensitive",
     "excluded_work": "the job includes work outside the writing and frontend policy",  # only in old records
     "unknown_scope": "the job does not have a clear eligible file scope",
     "blocked_work": "the job touches sign-in, payments, privacy, stored data or migrations",
@@ -54,7 +53,7 @@ BLOCKED = re.compile(
     r"passwords?|passkeys?|credentials?|secrets?|api keys?|(?:access|refresh|session|login|bearer) tokens?|"
     r"user accounts?|account (?:access|creation|deletion)|"
     r"payments?|pay(?! attention)|paying|(?<!git )checkouts?|billing|stripe|subscriptions?|refund\w*|invoices?|purchases?|credit cards?|"
-    r"privacy|private(?! (?:method|function|helper|field|variable)s?)|personal (?:data|details|information)|gdpr|permissions?|"
+    r"privacy|private(?! (?:method|function|helper|field|variable|picker)s?)|personal (?:data|details|information)|gdpr|permissions?|"
     r"access (?:controls?|rights?|rules?)|visib(?:le|ility) to|who can (?:see|read|edit|access)|"
     r"databases?|db|sql\w*|postgres\w*|supabase|stored data|user data|local ?storage|schemas?|backfill\w*|migrat\w*|"
     r"(?:delet|eras|wip|purg)\w* (?:\w+ ){0,2}(?:accounts?|users?|data|records?|rows?)|"
@@ -66,7 +65,7 @@ SWAP = re.compile(
     r"|\b(?:replac(?:e[sd]?|ing)|swap(?:s|ped|ping)?)\s+(?:(?:every|each|all|the (?:word|text|string|phrase|name))\b"
     r"|(?:[\"'`“‘][^\"'`”’\n]+[\"'`”’]|[^\s□]+)\s+(?:with|for|by)\b|□\s+(?:with|for|by)\s+□)"
     r"|\bchang(?:e[sd]?|ing)\s+(?:[\"'`“‘][^\"'`”’\n]+[\"'`”’]\s+(?:to|into)\b|□\s+(?:to|into)\s+□)", re.I)
-MOST_FILES = {"bulk": 10, "frontend_small": 5, "small_code": 3}
+MOST_FILES = {"bulk": 10, "frontend_small": 8, "small_code": 8}
 WRITING_FILES = (".md", ".markdown", ".rst", ".txt")
 FRONTEND_FILES = (".css", ".scss", ".sass", ".less", ".html", ".jsx", ".tsx", ".vue", ".svelte")
 
@@ -131,6 +130,28 @@ def _asks(pattern, text):
     return any(not router.NOT_ASKED.search(text[:m.start()]) for m in pattern.finditer(text))
 
 
+def _changes(text):
+    """Check instructions separately so background and examples cannot mask a later change."""
+    text = re.sub(r"(?s)```.*?```|(?m:^[ \t]*>[^\n]*)", " ", text)
+    text = re.sub(r"""(?<!\w)(?:"[^"\n]*"|'[^'\n]*'|`[^`\n]*`|“[^”]*”|‘[^’]*’)""", " ", text)
+    text = re.sub(r"(?im)^\s*(?:supplied (?:content|text|copy)|(?:blog )?(?:body|copy|content) to (?:use|insert)|"
+                  r"article text|paste the following)\s*:.*?(?=\n\s*\n|\Z)", " ", text, flags=re.S)
+    instruction = r"(?:change|fix|add|alter|update|make|remove|delete|implement|allow|restrict|enable|disable|modify)"
+    clauses = re.split(r"[.;!?\n]|(?:,\s*|\s+(?:and|then|but)\s+)(?=" + instruction + r"\s)", text, flags=re.I)
+    context = re.compile(r"^\s*[-*# ]*(?:(?:background|context|supplied (?:content|text)|copy|test(?:s|ing)?|"
+                         r"acceptance checks?|verification|example)\s*:|(?:run|verify|test|check that|"
+                         r"(?:the )?(?:previous|earlier|last)\b.*?\b(?:test|run|check)|"
+                         r"(?:the )?(?:test|check|build)\b.*?\b(?:failed|blocked))\b)", re.I)
+    work = []
+    for clause in clauses:
+        if context.match(clause):
+            continue
+        clause = re.split(r"\b(?:mention(?:s|ing)?|describ(?:e|es|ing)|discuss(?:es|ing)?|"
+                          r"(?:blog )?post (?:on|about)|article about|write about|about another app)\b", clause, 1, re.I)[0]
+        work.append(clause)
+    return ". ".join(work)
+
+
 def _blocked(text):
     plain = re.sub(r"[_-]", " ", text)
     apart = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", plain)
@@ -160,8 +181,7 @@ def worker_scope(cfg, state, *, extra=""):
     if state.get("pictures"):
         return None, "pictures"
     route = state.get("route", "")
-    # Records from before sorter_sensitive only have `sensitive`, which plain words can set too.
-    if state.get("sorter_sensitive", state.get("sensitive")) or route == cfg.get("sensitive_route"):
+    if state.get("sorter_sensitive") is not False:
         return None, "sensitive"
     task, declared, project = state.get("task", ""), state.get("touches", []), state.get("project")
     if not task.strip() or not valid_touches(declared):
@@ -170,7 +190,7 @@ def worker_scope(cfg, state, *, extra=""):
     told = [extra, *(answer["answer"] for answer in state.get("answers", []))]
     if not state.get("part_of_plan"):  # the rest of a bigger plan is other jobs' work
         told.append(state.get("plan_text", ""))
-    if _blocked("\n".join([request, *(_paths(text, project)[1] for text in told)])):
+    if any(_blocked(_changes(part)) for part in [request, *(_paths(text, project)[1] for text in told)]):
         return None, "blocked_work"
 
     paths = list(dict.fromkeys(declared or named))
@@ -212,11 +232,17 @@ def active(cfg, at=None):
     return start <= (at or now()) < end
 
 
+def could_take(cfg, state):
+    """Whether only the sorter's word that it isn't sensitive is missing for the trial to take this new job."""
+    return (active(cfg) and not tools.missing("ollama")
+            and worker_scope(cfg, dict(state, sorter_sensitive=False))[0] is not None)
+
+
 def _utc(at):
     return at.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def begin(cfg, kind, task_type, source_id, *, turn=None, attempt=None, at=None, model=QWEN):
+def begin(cfg, kind, task_type, source_id, *, turn=None, attempt=None, at=None, model=None):
     """Call at selection. Keep the returned event with the originating chat turn or run, including
     across retries. source_id is the chat or run id, turn the message id, attempt the worker's n."""
     at = at or now()
@@ -238,7 +264,8 @@ def begin(cfg, kind, task_type, source_id, *, turn=None, attempt=None, at=None, 
     event = {"version": 1, "starts_at": starts_at, "at": _utc(at),
              "event_id": str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(identity))),
              "kind": kind, "task_type": task_type, "source_id": source_id, "turn": turn, "attempt": attempt,
-             "model": model, "outcome": "pending", "handoff_to": None, "handoff_reason": None, "judgment": None}
+             "model": config.local_plan(cfg) if model is None else model,
+             "outcome": "pending", "handoff_to": None, "handoff_reason": None, "judgment": None}
     if kind != "shadow":  # a routing guess is only compared with the real route, never graded
         from . import update
 
@@ -248,6 +275,12 @@ def begin(cfg, kind, task_type, source_id, *, turn=None, attempt=None, at=None, 
         event.update(stopped=None, reviewer=dict(plan, status="pending", skip=None, counted=False, review_ref=None,
                                                  tokens={"input": 0, "cached": 0, "output": 0}))
     return event
+
+
+def guidance(event):
+    """The approved lessons in an attempt's prompt, as (id, template version, digest of the wording). Work with different guidance
+    is never compared as one. The evidence revision stays out: it can change while the prompt is the same."""
+    return tuple((lesson["id"], lesson["template_version"], lesson.get("wording")) for lesson in event.get("lessons") or ())
 
 
 def _text(value):
@@ -296,11 +329,12 @@ def _unique(pairs):
     return obj
 
 
-_CITATION_FAILURES = (
+# An answer was given, but its citations don't support it. The other failures say nothing about its evidence.
+UNSUPPORTED = ("Qwen did not cite project lines", "Qwen gave an invalid citation",
+               "Qwen cited lines it could not verify", "Qwen gave citations outside the evidence list")
+_CITATION_FAILURES = UNSUPPORTED + (
     "Qwen returned an invalid answer format", "a project read failed",
-    "Qwen could not verify an answer from the project files", "Qwen did not cite project lines",
-    "the project changed between reads", "Qwen gave an invalid citation",
-    "Qwen cited lines it could not verify", "Qwen gave citations outside the evidence list",
+    "Qwen could not verify an answer from the project files", "the project changed between reads",
 )
 
 
@@ -448,8 +482,8 @@ class Shadow:
         return self.cancel.is_set() or self.stop.exists() or local_queue.foreground()
 
     def start(self):
-        self.model = config.plan(QWEN, self.cfg)["model"]
-        cmd = tools.ollama_command(self.model)  # no project, reader, worker rules or tools
+        self.model = config.local_model(self.cfg)["name"]
+        cmd = tools.ollama_command(self.model, config.local_settings(self.cfg, self.model))  # no project or tools
         self.desk = tempfile.TemporaryDirectory(prefix="baton-shadow-")
         try:
             self.proc = tools.launch("ollama", cmd, cwd=self.desk.name, env=tools.clean_env("ollama"),
@@ -689,6 +723,13 @@ def record_takeovers(state, status):
                                  tokens=tokens, counted=counted, finished=status == "done" and last["outcome"] == "done")
 
 
+def no_output(event, stop):
+    """Count the failed attempt without attributing a judgment to Codex."""
+    event["stopped"] = stop or "no_output"
+    event["reviewer"].update(status="failed", skip="no_output", counted=True)
+    return f"Qwen produced no answer or changes ({event['stopped']})"
+
+
 def judge_worker(run, cfg, att, fixing):
     """Use the same comparison and verification evidence as an ordinary review."""
     try:
@@ -741,9 +782,17 @@ def interrupt_worker(run):
 
 def judge_chat(cfg, event, request, answer, *, context, reads, cancelled, launched=None):
     """Require a usable Codex verdict. Project answers also need checked citations, full evidence credit and 8 points."""
+    if not (answer and answer.strip()):
+        if cancelled():
+            outcome(event, "interrupted")
+            event["reviewer"].update(status="interrupted", skip="interrupted", counted=True)
+            return None, None
+        why = no_output(event, event.get("stopped"))
+        outcome(event, "handoff", handoff_reason=why)
+        return None, why
     project = event["task_type"] != "simple_chat"
     material = {"request": request, "answer": answer}
-    why = NO_ANSWER if event.get("stopped") or not (answer and answer.strip()) else None
+    why = NO_ANSWER if event.get("stopped") else None
     if project:
         material.update(context=context, evidence=reads)
         if not why:
@@ -828,6 +877,7 @@ class Report:
         self.entries = []  # one per attempt, for the scorecard
         self.pilot = []  # the events of attempts the sampled grading pilot looked at
         self.comparison = Comparisons(cfg) if compare else None
+        self.cleared = {}  # window -> what the sensitivity checks of jobs Qwen didn't get used
         self.settings = cfg.get("qwen_trial")
         if self.settings:
             self.window(self.settings)
@@ -883,7 +933,10 @@ class Report:
             judgment = score(event.get("judgment"), saved=True) if reviewer.get("status") == "ok" else None
         except ValueError:
             judgment = None
-        if not judgment:
+        empty = reviewer.get("skip") == "no_output"
+        if empty:
+            row["judged"] += 1  # zero points in the pass-rate denominator
+        elif not judgment:
             row["missing"] += graded and not unsampled
             row["unsampled"] += unsampled
         else:
@@ -899,8 +952,8 @@ class Report:
         takeover = handoff and kind != "shadow"  # a shadow only proposes: nobody takes anything over
         passed = bool(judgment and judgment["usable_as_is"] and not takeover)
         self.entries.append(dict(
-            source, type=event["task_type"], at=event.get("at") or "", total=judgment and judgment["total"], passed=passed,
-            usable=bool(judgment and judgment["usable_as_is"]), reason=judgment and judgment["reason"], problem=problem(judgment) if judgment and not passed else None,
+            source, type=event["task_type"], at=event.get("at") or "", total=0 if empty else judgment and judgment["total"], passed=passed,
+            usable=bool(judgment and judgment["usable_as_is"]), reason=event["stopped"] if empty else judgment and judgment["reason"], problem=problem(judgment) if judgment and not passed else None,
             takeover=takeover, by=None, finished=False, message=event.get("turn"), n=event.get("attempt"), unsampled=unsampled))  # by: the model that really took over
         return row
 
@@ -971,8 +1024,23 @@ class Report:
         if self.comparison and chat and turn:
             self.comparison.hosted_chat(task, chat, turn, reply)
 
+    def checked(self, rows):
+        """The sorter calls made only for a trial are a cost of it, whether or not Qwen got the job. rows: the id of each
+        visible run, and of its earlier dispatches, with the trial row it has, if any."""
+        for call in runs.sorter_calls():
+            if (call.get("what") != router.CLEARING or call.get("project") != self.cfg["project"] or call.get("tool") == "ollama"
+                    or not self.window(call)):
+                continue
+            run = str(call.get("run"))
+            # A refused job has no run, but its check was paid for. A deleted one is left out with the rest of its run.
+            if run not in rows and (runs.home() / "runs" / run / "state.json").exists():
+                continue
+            row = rows.get(run)
+            spent = row["hosted"] if row else self.cleared.setdefault(config.trial_window(call)[0], _tokens())
+            _add(spent, dict(call, counted=call.get("tokens") is not None))
+
     def jobs(self, visible):
-        history = []
+        history, checks = [], {}
         for run in visible:
             s = run.state
             first_entry = len(self.entries)
@@ -1004,6 +1072,7 @@ class Report:
                     for entry in handed:
                         entry.update(by=f"{attempt['model']} {attempt['effort']}",
                                      finished=s["status"] == "done" and attempt.get("outcome") == "done")
+            checks.update(dict.fromkeys([run.id, *(s.get("timing") or {}).get("prior_dispatches", ())], job))
             if job:
                 # Each local attempt includes its judge above. Only the remaining
                 # ordinary reviews (including reviews after takeover) are additional.
@@ -1019,6 +1088,7 @@ class Report:
             if self.comparison:
                 grade = next((e for e in self.entries[first_entry:] if e["type"] in TASKS["worker"]), None)
                 self.comparison.job(s, grade)
+        self.checked(checks)
         if not self.has("worker"):
             return
         for s in history:
@@ -1036,6 +1106,8 @@ class Report:
         for start in sorted(self.windows, reverse=True):
             window = dict(self.windows[start], tasks={}, local=_tokens(), hosted=_tokens(), reviews=_tokens(), takeovers=_tokens())
             expected, matched = 0, True
+            if start in self.cleared:
+                _add(window["hosted"], self.cleared[start])
             for task, sample in self.windows[start]["tasks"].items():
                 row = window["tasks"][task] = sample.copy()
                 for key in ("local", "hosted", "reviews", "takeovers"):
@@ -1051,9 +1123,9 @@ class Report:
                     row["net"] = round(cost - _total(row["hosted"]))
                 else:
                     matched = False
-            # With only shadow routing nothing was replaced, so what grading it once cost is a known loss.
+            # With only shadow routing or sensitivity checks nothing was replaced, so what they cost is a known loss.
             window["net"] = (round(expected - _total(window["hosted"]))
-                             if window["tasks"] and matched and window["hosted"]["complete"] else None)
+                             if (window["tasks"] or start in self.cleared) and matched and window["hosted"]["complete"] else None)
             out.append(window)
         return out
 
@@ -1167,15 +1239,19 @@ class Comparisons:
                     duration=measurements.elapsed(record) if done else None, bill=bill, grade=grade)
 
     def job(self, state, grade):
+        from . import qwen_failures
+
         if state["project"] != self.cfg["project"] or runs.gone(state) or state.get("plan_only"):
             return
         attempts = [a for a in state["attempts"] if a.get("launched", True)]
         if not attempts:
             return
         first, last = attempts[0], attempts[-1]
-        qwen = next((a for a in attempts if a.get("tool") == "ollama"
-                     and "ollama:" + _model(a) == QWEN), None)
+        qwen = next((a for a in attempts if a.get("tool") == "ollama"), None)
+        model = qwen and qwen_failures.attempt_model(qwen)
         event = qwen and qwen.get("trial")
+        if qwen and (not model or event and qwen_failures.model_tag(event.get("model")) != model):
+            return
         if not qwen and (state.get("trial_exclusions") or state.get("trial_shadow") or state.get("repairs")
                          or any(a.get("tool") not in reviewed.NAME for a in attempts)):
             return
@@ -1217,27 +1293,36 @@ class Comparisons:
         key = (task, route, len(targets), policy, hosted)
         # One left ungraded on purpose stays with the graded ones around it: the cost of sampling is that of all of them together.
         judge = (event.get("pilot") or {}).get("judge") if event and event["reviewer"].get("status") == "unsampled" else None
-        generation = (event.get("version"), judge or _actual_model(event.get("reviewer") or {})) if event else None
-        self.local[key, window, _actual_model(qwen), generation].append(
+        generation = (event.get("version"), judge or _actual_model(event.get("reviewer") or {}), guidance(event)) if event else None
+        self.local[key, window, f"{model} default", generation].append(
             self.observe(state, done, chat=chat, grade=grade, local=not before and not takeover, takeover=takeover))
 
     def chat_turn(self, chat, turn, grade):
+        from . import qwen_failures
+
         if chat["project"] != self.cfg["project"] or chat.get("deleted") or chat.get("cleared"):
             return
         self.chats[chat["id"]] = chat
         event, local = turn.get("qwen_trial"), turn.get("local_chat") or {}
-        if not event and local.get("model") != QWEN:
-            return
         if event and not grade:
             return
         attempts = turn.get("attempts", ())
+        attempt = next((a for a in attempts if a.get("tool") == "ollama"), None)
+        model = qwen_failures.model_tag((event or local).get("model"))
+        if attempt:
+            actual = qwen_failures.attempt_model(attempt)
+            if not actual or event and model != actual:
+                return
+            model = actual
+        if not model:
+            return
         policy = _comparison_policy(turn)
         if event:
             task, window = event["task_type"], event["starts_at"]
         else:
             from .chats import history_question
 
-            if policy and not any(a.get("tool") == "ollama" for a in attempts):
+            if policy and not attempt:
                 return  # a local selection that was skipped still belongs in the activity meter
             task, window = (history_question(chat, turn) if turn.get("text") else None) or "ordinary_chat", None
         replies = [r for r in chat.get("replies", ()) if r.get("turn") == turn["id"]]
@@ -1249,10 +1334,10 @@ class Comparisons:
                                                        or local.get("outcome") == "local" or replies)
         hosted = _reservation(self.cfg, self.cfg["chat"], ("first", "backup"))
         key = (task, "chat", 0, policy, hosted)
-        generation = (event.get("version"), _actual_model(event.get("reviewer") or {})) if event else None
+        generation = (event.get("version"), _actual_model(event.get("reviewer") or {}), guidance(event)) if event else None
         hosted_first = attempts and attempts[0].get("tool") in reviewed.NAME
-        self.local[key, window, QWEN, generation].append(self.observe(turn, done, chat=chat, grade=grade,
-                                                                     local=not took_over and not hosted_first, takeover=took_over))
+        self.local[key, window, f"ollama:{model} default", generation].append(
+            self.observe(turn, done, chat=chat, grade=grade, local=not took_over and not hosted_first, takeover=took_over))
 
     def hosted_chat(self, task, chat, turn, reply):
         policy = _comparison_policy(turn)
@@ -1299,12 +1384,13 @@ class Comparisons:
                              takeovers=sum(o["takeover"] for o in observations), passed=sum(g["passed"] for g in grades),
                              graded=len(grades), latest=graded, latest_passed=passed, time=local_time, hosted_time=hosted_time,
                              spent=spent, baseline=estimated_from, net=net,
-                             advice=_comparison_advice(local_time, hosted_time, passed, graded, net, window, window == current)))
+                             advice=_comparison_advice(local_time, hosted_time, passed, graded, net, window, window == current),
+                             **({"lessons": [lesson[0] for lesson in generation[2]]} if generation and generation[2] else {})))
         shared = measurements.tokens()
         for bill in self.shared.values():
             measurements.add(shared, bill)
         return dict(rows=sorted(rows, key=lambda r: (r["type"], r["route"], r["files"], r["window"] or "", r["model"],
-                                                     r["judge"] or "", repr(r["policy"]))),
+                                                     r["judge"] or "", repr(r["policy"]), r.get("lessons", []))),
                     shared=dict(shared, n=len(self.shared)))
 
 
@@ -1328,7 +1414,7 @@ def scorecard(reports):
             row.update(missing=sum(s["missing"] for s in samples), compared=sum(s["compared"] for s in samples), agreed=sum(s["agreed"] for s in samples))
         rows.append(row)
 
-    windows = [w for r in reports for w in r.results() if w["tasks"]]
+    windows = [w for r in reports for w in r.results() if w["tasks"] or w["hosted"] != _tokens()]  # the latter: only sensitivity checks
     hosted = _tokens()
     for window in windows:
         _add(hosted, window["hosted"])

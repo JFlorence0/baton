@@ -8,6 +8,17 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from baton import config
+
+os.environ.pop("BATON_LOCAL_MODEL", None)
+os.environ["BATON_LOCAL_CHECK"] = os.devnull  # the startup check answers "no problem" and never asks the real Ollama
+_DEFAULTS = json.loads(config.EXAMPLE.read_text())
+LOCAL = config.local_plan(_DEFAULTS)
+LOCAL_MODEL = config.local_model(_DEFAULTS)["name"]
+OLD_MODEL = "old-local:27b"
+OTHER_MODEL = "another-local:8b"
 FAKES = ROOT / "tests" / "fakes"
 BATON = ROOT / "bin" / "baton"
 
@@ -43,12 +54,13 @@ class BatonTest(unittest.TestCase):
 
     def env(self):
         env = dict(os.environ)
-        for inherited in ("BATON_WORKER", "BATON_RUN_ID", "BATON_JOB"):  # set when the tests run inside a baton run
+        for inherited in ("BATON_WORKER", "BATON_RUN_ID", "BATON_JOB", "BATON_LOCAL_MODEL"):  # isolate test configuration
             env.pop(inherited, None)
         env.update(BATON_CLAUDE=str(FAKES / "claude"), BATON_CODEX=str(FAKES / "codex"),
                    BATON_GROK=str(FAKES / "grok"), BATON_GROK_WAIT="0.1",
                    FAKE_DIR=str(self.fake), BATON_HOME=str(self.home), HOME=str(self.tmp / "user"),
                    BATON_LAUNCHCTL="/usr/bin/false",  # never this Mac's real launchd
+                   BATON_LOCAL_CHECK=str(self.fake / "local_check"),  # nor its Ollama. A test writes the problem to find in this file
                    CODEX_HOME=str(self.tmp / "user" / ".codex"),
                    ANTHROPIC_API_KEY="sk-test", ANTHROPIC_AUTH_TOKEN="t", OPENAI_API_KEY="sk-test", CODEX_API_KEY="c")
         return env

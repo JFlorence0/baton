@@ -21,12 +21,14 @@ class Scope(unittest.TestCase):
 
     def eligible(self, kind, task, targets, **state):
         with self.subTest(task=task, state=state):
+            state.setdefault("sorter_sensitive", False)
             policy, why = trial.worker_scope(self.cfg, dict(task=task, **state))
             self.assertIsNone(why, task)
             self.assertEqual(policy, {"task_type": kind, "targets": targets})
 
     def excluded(self, reason, task, extra="", **state):
         with self.subTest(task=task, extra=extra, state=state):
+            state.setdefault("sorter_sensitive", False)
             policy, why = trial.worker_scope(self.cfg, dict(task=task, **state), extra=extra)
             self.assertIsNone(policy)
             self.assertEqual(why, reason)
@@ -49,7 +51,7 @@ class Scope(unittest.TestCase):
             self.eligible("frontend_small", task, card, touches=card)
         self.eligible("docs", "Do this", ["docs/x.md"], touches=["docs/x.md"])
         for more in (dict(unsure={"took": "docs"}), dict(route="backend"), dict(sorter_sensitive=False, sensitive=True),
-                     dict(sorter_sensitive=None, sensitive=True), dict(repair="The API failed in src/a.py")):
+                     dict(route="hard", sorter_sensitive=False), dict(repair="The API failed in src/a.py")):
             self.eligible("docs", "Edit README.md", ["README.md"], **more)
 
     def test_types_in_order_and_their_limits(self):
@@ -63,10 +65,10 @@ class Scope(unittest.TestCase):
         self.eligible("bulk", "Tidy these", files(10), touches=files(10), route="bulk")
         self.eligible("bulk", "Rename the heading in docs/a.md", ["docs/a.md"])
         for task in ("Replace the parser with a faster one", "Don't rename anything, only tidy", "Change the text colour to blue"):
-            self.excluded("too_many_files", task, touches=files(4))
-            self.eligible("small_code", task, files(3), touches=files(3))
-        cards = files(6, "ui/components/Card{}.jsx")
-        self.eligible("frontend_small", "Tweak layout", cards[:5], touches=cards[:5])
+            self.excluded("too_many_files", task, touches=files(9))
+            self.eligible("small_code", task, files(8), touches=files(8))
+        cards = files(9, "ui/components/Card{}.jsx")
+        self.eligible("frontend_small", "Tweak layout", cards[:8], touches=cards[:8])
         self.excluded("too_many_files", "Tweak layout", touches=cards)
         self.excluded("too_many_files", "Tweak layout in " + ", ".join(cards))
         self.eligible("small_code", "Fix the total", ["app/a.css", "app/b.md"], touches=["app/a.css", "app/b.md"])
@@ -84,8 +86,8 @@ class Scope(unittest.TestCase):
 
     def test_hosted_only_jobs(self):
         for reason, flags in (("planning", dict(plan_only=True)), ("pictures", dict(pictures=["preview.png"])),
-                              ("sensitive", dict(sensitive=True)), ("sensitive", dict(sorter_sensitive=True, sensitive=True)),
-                              ("sensitive", dict(route="hard"))):
+                              ("sensitive", dict(sorter_sensitive=None, sensitive=True)), ("sensitive", dict(sorter_sensitive=True, sensitive=True)),
+                              ("sensitive", dict(route="hard", sorter_sensitive=None))):
             self.excluded(reason, "Edit README.md", **flags)
         self.cfg["qwen_trial"] = None
         self.excluded("disabled", "Edit README.md")
@@ -110,7 +112,16 @@ class Scope(unittest.TestCase):
             self.eligible("frontend_small", task, [CARD], touches=[CARD])
         self.eligible("docs", "Shorten docs/billing.md", ["docs/billing.md"])
         self.excluded("blocked_work", "Don't touch the header. Change the login", touches=[CARD])
-        self.excluded("blocked_work", "Do \"change the login in app/a.py\"", touches=[CARD])
+        self.eligible("frontend_small", 'Use the quote "change the login in app/a.py"', [CARD], touches=[CARD])
+
+    def test_change_vs_context(self):
+        self.assertEqual(trial.worker_scope(self.cfg, dict(task="Edit README.md"))[1], "sensitive")
+        for task in ('Fix CSS. Previous test failed due to localhost bind permissions.',
+                     'Fix CSS mentioning "localhost bind permissions".',
+                     'Fix CSS. Background: login failed. Acceptance checks: verify permissions.'):
+            self.eligible("frontend_small", task, [CARD], touches=[CARD], route="hard")
+        self.eligible("blog", "Write a blog post describing another app’s privacy", ["blog/x.md"], touches=["blog/x.md"])
+        self.excluded("blocked_work", "Change who can see events", touches=[CARD])
 
     def test_a_path_at_the_end_of_a_sentence_still_ends_it(self):
         for end in ("docs/a.md.", "docs/a.md!", "`docs/a.md`.", "https://example.com/a.", "\"docs/a.md.\""):
@@ -119,7 +130,7 @@ class Scope(unittest.TestCase):
         self.eligible("docs", "Don't let docs/a.md change the login", ["docs/a.md"], touches=["docs/a.md"])
 
     def test_swapped_text_that_looks_like_a_file_or_address(self):
-        files = [f"app/{i}.py" for i in range(4)]
+        files = [f"app/{i}.py" for i in range(9)]
         for task in ("Replace example.com with example.org", "Replace https://a.example.com/x with https://b.example.com/x.",
                      "Change 'example.com' to 'example.org'", "Swap old.js for new.js", "Change `old.js` to `new.js`"):
             self.eligible("bulk", task, files, touches=files)

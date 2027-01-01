@@ -1,9 +1,9 @@
 """`baton show <run>`: the evidence for one run, from what the tools themselves reported. Read-only."""
-from . import counting, finding, reviewed
+from . import counting, finding, local_log, local_queue, reviewed
 from .balance import numbers_lines
 from .config import describe
 from .overview import short, status_of
-from .runs import GONE, gone, plain
+from .runs import GONE, OUTSIDE, gone, plain
 from .workers import answer_text
 
 
@@ -23,10 +23,20 @@ def show(run, cfg):
             last = a["responses"][-1]
             body.append(f"     http://{last['host']}:{last['port']}{last['path']} · {len(a['responses'])} completed stream(s)"
                         f" · last stream {last['frames']} frames, done ({last['done_reason']})")
+        if record := a.get("local_run"):
+            body.append(f"     local model {local_log.figures(record)}")
+            if room := local_log.room_words(record):
+                body.append(f"     {room}")
+            if fell := local_log.fallback_words(record):
+                body.append(f"     {fell}")
         why = takeover_reason(atts, i, s)
         if why:
             body.append(f"     {why}")
         body += [f"     MISMATCH: {w}" for w in wrong]
+    info = local_queue.local(s)
+    if "fell_back" in info and info.get("ended") is not None and "started" not in info:
+        fell = local_log.fallback_words(info)
+        body.append(f"  local model {info['model']} never started" + (f" · {fell}" if fell else ""))
 
     hidden = [f"dismissed {s['dismissed']}: not listed under \"Needs you\" (`baton dismiss --undo {s['id']}` "
               "brings it back)"] if s.get("dismissed") else []
@@ -49,7 +59,8 @@ def show(run, cfg):
     lines.append("test runs (from the workers' own events, oldest first):")
     for t in run.tests():
         result = "NOT RUN" if t.get("blocked") else "FAILED" if t["failed"] else "passed"
-        lines.append(f"  {result:8}{plain(t['command']).splitlines()[0][:150]}" + ("  (before any edit)" if t["before_edits"] else ""))
+        lines.append(f"  {result:8}{plain(t['command']).splitlines()[0][:150]}" + ("  (before any edit)" if t["before_edits"] else "")
+                     + (" " + OUTSIDE if t.get("outside") else ""))
     if not run.tests():
         lines.append("  none")
     lines += reviewed.evidence(s)
@@ -92,10 +103,11 @@ def reported_model(a, cfg):
     if a["tool"] == "ollama":
         got = a.get("model_id")
         if not got:
-            return "Ollama didn't report a model (unconfirmed)", wrong
+            asked = f" ({local_log.thinking_words(a['local_run'])})" if a.get("local_run") else ""
+            return f"Ollama didn't report a model (unconfirmed){asked}", wrong
         if got != a["model"]:
             wrong.append(f"asked for {a['model']}, but Ollama reported {got}")
-        return f"Ollama reported {got} (model defaults)", wrong
+        return f"Ollama reported {got} ({local_log.thinking_words(a.get('local_run'))})", wrong
     if a["tool"] == "grok":
         got = a.get("model_id")
         if not got:

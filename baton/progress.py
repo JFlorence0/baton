@@ -2,7 +2,7 @@
 import re
 from datetime import datetime
 
-from . import local_queue, measurements, pilot, preferences, reviewed, trial
+from . import local_queue, measurements, pilot, preferences, reviewed, router, trial
 
 SLOTS = {"first": "First choice", "backup": "Backup choice", "third": "Third choice", "escalate": "Stronger choice"}
 TRIAL_WORK = {"bulk": "bulk edit", "writing": "writing task", "blog": "blog edit", "docs": "documentation edit",
@@ -171,6 +171,8 @@ def _checks(attempt):
               (len(attempt.get("interrupted_checks") or []), "interrupted")]
     line = ", ".join(f"{n} {word}" for n, word in counts if n)
     out = [f"Checks: {line}." if line else ""]
+    if outside := sum(bool(t.get("outside")) for t in tests):
+        out.append(f"Baton ran {outside} of them itself, outside Codex’s sandbox, which blocks them.")
     if failed:
         out.append("Failed check: " + " ".join(str(failed[-1].get("command", "")).split())[:120])
     verification = attempt.get("verification") or {}
@@ -298,7 +300,7 @@ def journey(state, status, sorters=None):
                            seconds=_length(start, timing.get("prepared"))))
     for call in measurements.sorter_calls(state, sorters):
         clock = call.get("timing") or {}
-        kind = "Refusal check" if call.get("what") == "refusal check" else "Sorted"
+        kind = {"refusal check": "Refusal check", router.CLEARING: "Checked for sensitive work"}.get(call.get("what"), "Sorted")
         answered = call.get("outcome", "ok") == "ok"
         steps.append(_step(clock.get("started", call.get("at")), f"{kind} by {model(call)}",
                            "" if answered else f"The call gave no usable answer ({call.get('outcome')}).",
@@ -445,6 +447,8 @@ def worker(state):
     if last.get("ended") or last.get("outcome"):
         if review.get("state") == "running":
             return ""  # the review has its own line
+        if (state.get("check_process") or {}).get("outside"):
+            return "Baton is running a test that Codex’s sandbox blocks"
         if last.get("outcome") == "done" and not last.get("handoff"):
             return "Baton is checking the result"
         return "Baton is choosing the next worker"

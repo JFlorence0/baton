@@ -1,10 +1,12 @@
 """Settings: baton's shipped example config, with the project's .baton.json laid on top."""
 import difflib
+import ipaddress
 import json
 import os
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 BATON_DIR = Path(__file__).resolve().parent.parent
 EXAMPLE = BATON_DIR / "baton.example.json"
@@ -24,6 +26,17 @@ REVIEW = ("on", "codex", "claude", "on_for", "off_for")
 # Which qwen_trial setting holds the files each type of trial work may change. One left out approves none.
 TRIAL_PATHS = {"bulk": "bulk_paths", "blog": "writing_paths", "docs": "writing_paths", "writing": "writing_paths",
                "frontend_small": "frontend_paths", "small_code": "code_paths"}
+UPLOAD_KEYS = ("prefix", "public_address")  # every upload_destinations entry has these, and perhaps a cache_control
+LOCAL_ALIAS = "ollama:local default"  # stands for local_model's name
+LOCAL_ENV = "BATON_LOCAL_MODEL"
+LOCAL_KEYS = ("name", "context", "thinking", "timeout")
+CACHE_CONTROL = re.compile(r"[A-Za-z][A-Za-z0-9=, -]{0,199}")  # like "public, max-age=86400"
+BUCKET_NAME = re.compile(r"(?!.*\.\.)(?![0-9]+(?:\.[0-9]+){3}\Z)"
+                         r"(?!xn--|sthree-|amzn-s3-demo-)(?!.*(?:-s3alias|--ol-s3|\.mrap|--x-s3|--table-s3)\Z)"  # AWS keeps these
+                         r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
+# A name or IPv4 address, or an IPv6 address in brackets, then perhaps a port.
+URL_HOST = re.compile(r"(?:\[(?P<ipv6>[0-9A-Fa-f:.]+)\]|[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.?)(?::[0-9]*)?")
+FOLDER_PART = re.compile(r"(?![.-])[A-Za-z0-9._-]+")
 
 
 class ConfigError(Exception):
@@ -43,6 +56,7 @@ def find_project(start=None):
 def load(project):
     cfg = _read(EXAMPLE)
     cfg["qwen_trial"] = None  # only the project's own file may opt in
+    cfg["upload_destinations"] = []  # only the project's own file says where uploads may go
     own_file = Path(project) / PROJECT_FILE
     cfg["source"] = str(EXAMPLE)
     if own_file.exists():
@@ -62,16 +76,80 @@ def load(project):
         review = own.pop("review", {})
         if not isinstance(review, dict):
             raise ConfigError(f"{own_file}: 'review' should be an object, like {{\"on\": false}}")
+        local = own.pop("local_model", {})
+        if not isinstance(local, dict):
+            raise ConfigError(f"{own_file}: 'local_model' should be an object, like {{\"context\": 16384}}")
         cfg.update(own)
+        if isinstance(cfg.get("local_model"), dict):  # validate reports any other shape
+            cfg["local_model"] = dict(cfg["local_model"], **local)
         cfg["review"] = dict(cfg.get("review") or {}, **review)
         cfg["savings"] = dict(cfg.get("savings") or {}, **savings)
         cfg["balance"] = dict(cfg.get("balance") or {}, **balance)
         cfg["chat_size"] = dict(cfg.get("chat_size") or {}, **chat_size)
         cfg["refuse"] = refuse + cfg["refuse"]
         cfg["source"] = str(own_file)
+    name = os.environ.get(LOCAL_ENV)
+    if name:
+        if not _local_name(name):
+            raise ConfigError(f"{LOCAL_ENV} should be an installed Ollama model's name, not {name!r}")
+        if isinstance(cfg.get("local_model"), dict):
+            cfg["local_model"] = dict(cfg["local_model"], name=name)
+    _name_local_plans(cfg)
     validate(cfg)
     cfg["project"] = str(project)  # so what is logged says where it was for
     return cfg
+
+
+def local_model(cfg):
+    """The resolved local_model block: name, context, thinking and timeout."""
+    return dict(cfg["local_model"])
+
+
+def local_plan(cfg):
+    return f"ollama:{local_model(cfg)['name']} default"
+
+
+def local_settings(cfg, model):
+    """What to run an Ollama model with. Only the configured model is sent a thinking level."""
+    local = local_model(cfg)
+    return {"context": local["context"], "thinking": local["thinking"] if model == local["name"] else None,
+            "timeout": local["timeout"]}
+
+
+def uses_local(cfg):
+    """Whether any work here may go to Ollama: a route slot, the chat pair, simple_chat or the trial."""
+    slots = [r.get(key) for r in cfg["routes"].values() for key in ("first", "backup", "third", "escalate")]
+    slots += [cfg["chat"].get("first"), cfg["chat"].get("backup"), cfg.get("simple_chat")]
+    return cfg.get("qwen_trial") is not None or any((p := plan(text, cfg)) and p["tool"] == "ollama" for text in slots)
+
+
+def _local_name(name):
+    """A tag that can stand in for 'local', so never 'local' itself."""
+    return (isinstance(name, str) and len(name) <= 128 and name != "local"
+            and OLLAMA_MODEL.fullmatch(name) is not None)
+
+
+def _name_local_plans(cfg):
+    """Write the real name over 'ollama:local default', since other code compares plan texts.
+    Anything of the wrong shape is left for validate to report."""
+    local = cfg.get("local_model")
+    if not isinstance(local, dict) or not _local_name(local.get("name")):
+        return
+    real = f"ollama:{local['name']} default"
+    routes = cfg.get("routes")
+    slots = [(r, ("first", "backup", "third", "escalate")) for r in (routes.values() if isinstance(routes, dict) else ())]
+    slots += [(cfg.get("chat"), ("first", "backup")), (cfg, ("simple_chat",))]
+    for holder, keys in slots:
+        if isinstance(holder, dict):
+            for key in keys:
+                if _is_local_alias(holder.get(key)):
+                    holder[key] = real
+
+
+def _is_local_alias(text):
+    """Extra spaces count, as they do to plan(). Tabs and the like are left for it to refuse."""
+    return (isinstance(text, str) and text.isascii() and text.isprintable()
+            and text.split() == LOCAL_ALIAS.split())
 
 
 def plan(text, cfg):
@@ -85,9 +163,11 @@ def plan(text, cfg):
     if model.startswith("ollama:"):
         model = model.removeprefix("ollama:")
         if not text.isascii() or not text.isprintable() or len(model) > 128 or not OLLAMA_MODEL.fullmatch(model):
-            raise ConfigError("Use an installed Ollama model like 'ollama:qwen3.8:27b default'")
+            raise ConfigError("Use an installed Ollama model like 'ollama:local default'")
         if effort != "default":
             raise ConfigError("Ollama effort must be 'default'")
+        if model == "local":
+            model = local_model(cfg)["name"]
         return {"tool": "ollama", "model": model, "effort": effort}
     if model in cfg["claude_models"] or (MODEL_CHARS.fullmatch(model) and model.startswith("claude-")):
         tool = "claude"
@@ -124,6 +204,7 @@ def describe(p):
 
 def validate(cfg):
     """Check every setting baton reads, so bad input is one clear line and never a traceback later."""
+    validate_local_model(cfg.get("local_model"))  # first: plans below may stand for its name
     if cfg.get("qwen_exact_style", "standard") not in ("standard", "concise", "focused"):
         raise ConfigError("'qwen_exact_style' should be standard, concise or focused")
     for key in ("claude_models", "claude_allowed_tools", "claude_denied_tools", "sensitive_words"):
@@ -184,7 +265,7 @@ def validate(cfg):
         except ConfigError as e:
             raise ConfigError(f"simple_chat: {e}")
         if not simple or simple["tool"] != "ollama":
-            raise ConfigError("'simple_chat' should be an Ollama plan like 'ollama:qwen3.8:27b default' or null")
+            raise ConfigError("'simple_chat' should be an Ollama plan like 'ollama:local default' or null")
     if not isinstance(cfg.get("refuse"), list):
         raise ConfigError("'refuse' should be a list of rules")
     for i, rule in enumerate(cfg["refuse"], 1):
@@ -205,6 +286,7 @@ def validate(cfg):
     validate_savings(cfg.get("savings"))
     validate_review(cfg.get("review"), cfg)
     validate_trial(cfg)
+    validate_upload_destinations(cfg.get("upload_destinations", []))
     orange, red = cfg.get("dashboard_orange_from"), cfg.get("dashboard_red_from")
     for key, n in (("dashboard_orange_from", orange), ("dashboard_red_from", red)):
         if isinstance(n, bool) or not isinstance(n, (int, float)) or not 0 <= n <= 100:
@@ -243,12 +325,14 @@ def validate_trial(cfg):
     if settings is None:
         return
     needed = {"starts_at", "writing_paths", "frontend_paths"}
-    if not isinstance(settings, dict) or not needed <= set(settings) <= needed | set(TRIAL_PATHS.values()) | {"sampled_review"}:
+    switches = {"sampled_review", "quick_repair"}
+    if not isinstance(settings, dict) or not needed <= set(settings) <= needed | set(TRIAL_PATHS.values()) | switches:
         raise ConfigError("'qwen_trial' should be null or an object with starts_at, writing_paths and frontend_paths, "
-                          "and if you like bulk_paths, code_paths and sampled_review")
+                          "and if you like bulk_paths, code_paths, sampled_review and quick_repair")
     trial_window(settings)
-    if not isinstance(settings.get("sampled_review", False), bool):
-        raise ConfigError("qwen_trial 'sampled_review' should be true or false")
+    for key in switches:
+        if not isinstance(settings.get(key, False), bool):
+            raise ConfigError(f"qwen_trial '{key}' should be true or false")
     for key in dict.fromkeys(TRIAL_PATHS.values()):
         paths = settings.get(key, [])
         if not isinstance(paths, list) or not all(trial_path(p) for p in paths):
@@ -330,6 +414,27 @@ def validate_review(r, cfg):
         raise ConfigError(f"review: '{both[0]}' is in both 'on_for' and 'off_for'")
 
 
+def validate_local_model(local):
+    if not isinstance(local, dict):
+        raise ConfigError("'local_model' should be an object")
+    for key in local:
+        if key not in LOCAL_KEYS:
+            raise ConfigError(f"local_model '{key}' isn't a setting. Use {', '.join(LOCAL_KEYS)}")
+    for key in LOCAL_KEYS:
+        if key not in local:
+            raise ConfigError(f"local_model is missing '{key}'")
+    if not _local_name(local["name"]):
+        raise ConfigError("local_model 'name' should be an installed Ollama model's name, of at most 128 characters")
+    for key, low, high in (("context", 8192, 1048576), ("timeout", 1, 900)):
+        n = local[key]
+        if isinstance(n, bool) or not isinstance(n, int) or not low <= n <= high:
+            raise ConfigError(f"local_model '{key}' should be a whole number from {low} to {high}")
+    thinking = local["thinking"]
+    if not (thinking is None or isinstance(thinking, bool)
+            or isinstance(thinking, str) and re.fullmatch(r"[a-z]+", thinking)):
+        raise ConfigError("local_model 'thinking' should be null, true, false or one lowercase word")
+
+
 def validate_areas(areas):
     if not isinstance(areas, dict):
         raise ConfigError("'areas' should be an object, like {\"invites\": {\"files\": [\"src/invites/\"]}}")
@@ -352,6 +457,82 @@ def validate_areas(areas):
         for key in ("about", "note"):
             if not isinstance(a.get(key, ""), str):
                 raise ConfigError(f"area '{name}': '{key}' should be text")
+
+
+def upload_destination(cfg, address):
+    """The upload_destinations entry with the longest prefix that address starts with, or None."""
+    matches = [d for d in cfg.get("upload_destinations", []) if address.startswith(d["prefix"])]
+    return max(matches, key=lambda d: len(d["prefix"]), default=None)
+
+
+def validate_upload_destinations(destinations):
+    if not isinstance(destinations, list):
+        raise ConfigError("'upload_destinations' should be a list of objects with 'prefix' and 'public_address'")
+    seen = set()
+    for i, entry in enumerate(destinations, 1):
+        what = f"upload_destinations number {i}"
+        if not isinstance(entry, dict):
+            raise ConfigError(f"{what} should be an object with 'prefix' and 'public_address'")
+        for key in UPLOAD_KEYS:
+            if key not in entry:
+                raise ConfigError(f"{what} is missing '{key}'")
+        unknown = sorted(set(entry) - set(UPLOAD_KEYS) - {"cache_control"})
+        if unknown:
+            raise ConfigError(f"{what}: {unknown[0]!r} isn't a setting. Use {' and '.join(UPLOAD_KEYS)}, and if you like cache_control")
+        cache = entry.get("cache_control", "public")
+        if not isinstance(cache, str) or not CACHE_CONTROL.fullmatch(cache):
+            raise ConfigError(f"{what}: 'cache_control' should be text like 'public, max-age=86400'")
+        _s3_prefix(entry["prefix"], f"{what}: 'prefix'")
+        _public_address(entry["public_address"], f"{what}: 'public_address'")
+        if entry["prefix"] in seen:
+            raise ConfigError(f"{what}: the prefix {entry['prefix']!r} is listed twice")
+        seen.add(entry["prefix"])
+
+
+def _s3_prefix(prefix, what):
+    if not isinstance(prefix, str) or not prefix.startswith("s3://"):
+        raise ConfigError(f"{what} should be text like 's3://bucket/' or 's3://bucket/folder/'")
+    if not prefix.endswith("/"):
+        raise ConfigError(f"{what} should end in '/'")
+    bucket, *folders = prefix.removeprefix("s3://")[:-1].split("/")
+    if not BUCKET_NAME.fullmatch(bucket):
+        raise ConfigError(f"{what} has {bucket!r}, which isn't a bucket name: use 3 to 63 lowercase letters, "
+                          "digits, dots and hyphens, starting and ending with a letter or digit, and no "
+                          "prefix or ending that AWS reserves, like 'xn--'")
+    for part in folders:
+        if not FOLDER_PART.fullmatch(part):
+            raise ConfigError(f"{what} has the folder {part!r}: folder names use only A-Z a-z 0-9 . _ - "
+                              "and don't start with '.' or '-'")
+
+
+def _public_address(address, what):
+    if not isinstance(address, str):
+        raise ConfigError(f"{what} should be text like 'https://example.com/folder/'")
+    if any(c.isspace() or not c.isprintable() for c in address):
+        raise ConfigError(f"{what} can't have spaces or control characters")
+    if not address.startswith("https://"):
+        raise ConfigError(f"{what} should start with 'https://'")
+    if "?" in address or "#" in address:
+        raise ConfigError(f"{what} can't have a query ('?') or a fragment ('#')")
+    try:
+        parts = urlsplit(address)
+        host, _ = parts.hostname, parts.port  # reading the port checks it
+    except ValueError:
+        raise ConfigError(f"{what} isn't a valid address")
+    if "@" in parts.netloc:
+        raise ConfigError(f"{what} can't have a user name or password")
+    if not host:
+        raise ConfigError(f"{what} needs a host, like 'https://example.com/'")
+    match = URL_HOST.fullmatch(parts.netloc)
+    try:
+        if match and match["ipv6"]:
+            ipaddress.IPv6Address(match["ipv6"])
+    except ValueError:
+        match = None
+    if not match:
+        raise ConfigError(f"{what} has a host that isn't valid: use a name like 'example.com', or an IP address")
+    if not address.endswith("/"):
+        raise ConfigError(f"{what} should end in '/'")
 
 
 def _regex(pattern, what):

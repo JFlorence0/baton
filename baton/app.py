@@ -19,9 +19,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import background, card, chats, checklist, commands, config, copied,dashboard, dots, gitcard, jobs, launch, onward, pictures, replay, runs, shells, signin, sounds, starter, terminals, tools, trial, update, usage, watch
+from . import background, card, chats, checklist, commands, config, copied,dashboard, dots, gitcard, jobs, launch, ollama, onward, pictures, replay, runs, shells, signin, sounds, starter, terminals, tools, trial, update, usage, watch
 from .chats import No
-from . import benchmark, posttests
+from . import benchmark, posttests, qwen_comparison, qwen_lessons, qwen_log, qwen_reports
 from .config import ConfigError
 from .pictures import NotAPicture
 
@@ -32,6 +32,7 @@ PICKS = 3         # projects with a tab, at most
 PICKED_UP = 20    # seconds for a job to be going again
 GROK_EVERY = 600  # seconds between asking Grok for its plan usage, if you use Grok
 LOOK_AGAIN = float(os.environ.get("BATON_LOOK_AGAIN") or 10)  # seconds between looks at a project macOS keeps it out of, and at the size of its log
+LOCAL_AGAIN = float(os.environ.get("BATON_LOCAL_AGAIN") or 30)  # seconds between looks at a local model that can't be used
 SIGNED_IN = 400 * 86400  # seconds a browser keeps the cookie, the most Chrome allows. Each time you open the page it starts over
 PAGE = Path(__file__).with_name("app.html")
 LOGO = Path(__file__).resolve().parent.parent / "docs" / "logo"
@@ -49,6 +50,125 @@ def project_name(path):
     return os.path.basename(path) or path
 
 
+def _count(value):
+    return value if type(value) is int and 0 <= value < 2**53 else None
+
+
+def _lesson_cards(cfg, records):
+    model = config.local_model(cfg)["name"]
+    approved = {k: r for k, r in records.items() if r.get("approval")}
+    used = {r["lesson_id"] for task in ("bulk", "project_qa") for r in qwen_lessons.rank(approved, task, model)}
+    eligible = approved.copy()
+    cards = []
+    ordered = sorted(records.items(), key=lambda item: (
+        item[0] not in approved, item[1]["status"] == "disabled", -len(item[1]["occurrence_ids"]), item[0]))
+    for key, record in ordered[:6]:
+        if not qwen_lessons.valid(key, record):
+            continue
+        proof = record.get("proof", {})
+        reasons = qwen_lessons.unproved(cfg, record)
+        if not reasons and key not in approved and qwen_lessons._outdated(cfg, record):
+            reasons = [qwen_lessons.HISTORY]
+        if not reasons and record["status"] == "candidate":
+            eligible[key] = record
+        cards.append(dict(id=key, action=record["action"], task=record["task"], model=record["model"],
+                          status=qwen_lessons._state(record, key in used, model), approved=key in approved,
+                          support=len(record["occurrence_ids"]), reasons=reasons,
+                          pairs={source: _count(proof[source].get("paired"))
+                                 for source in ("local", "simulated") if source in proof}))
+    ranked = {r["lesson_id"] for task in ("bulk", "project_qa") for r in qwen_lessons.rank(eligible, task, model)}
+    for card in cards:
+        card["suggested"] = not card["approved"] and card["id"] in ranked
+    return cards
+
+
+def _private_cases(cfg):
+    project = cfg["project"]
+    # As in 'lessons list', recheck support and expired approvals before describing them.
+    records = qwen_lessons.load(project, cfg)
+    if records is None:
+        return dict(initialized=False)
+    with qwen_log.locked(project) as store:
+        data = qwen_log.reconcile(store, project, write=False)
+        rows = data["occurrences"]
+        recipes = store.visible_records(qwen_log.REPRODUCTIONS, data)
+        visible = {k: r for k, r in records.items() if all(i in rows for i in r["occurrence_ids"])}
+        cases = []
+        for key in sorted(rows, key=lambda k: (rows[k]["date"] or "", k), reverse=True)[:5]:
+            row = rows[key]
+            status = "No recipe"
+            if key in recipes:
+                try:
+                    recipe, measurement = qwen_reports._record(recipes[key])
+                    status = "Unchecked recipe"
+                    if measurement:
+                        matched = qwen_reports._matches(recipe, measurement["result"])
+                        status = "Simulation matched" if matched else "Simulation mismatch"
+                except (ValueError, KeyError, TypeError):
+                    status = "Invalid recipe"
+            cases.append(dict(id=key, task=row["task"], model=row["requested_model"], category=row["category"], takeover=row["takeover"],
+                              repair=row["repair_outcome"], grade=row["grade"]["total"],
+                              pattern_count=data["patterns"][row["pattern_id"]]["count"], reproduction=status))
+    lessons = _lesson_cards(cfg, visible)
+    return dict(initialized=True, count=len(rows), patterns=len(data["patterns"]), cases=cases,
+                authored=len(recipes), lessons=lessons, lesson_count=len(visible))
+
+
+def _times(summary):
+    def seconds(t):
+        return t if type(t) in (int, float) and 0 <= t < 2**53 else None
+    return dict(n=_count(summary["n"]), median=seconds(summary["median"]), p90=seconds(summary["p90"]))
+
+
+def _repair_card(row, source="observed"):
+    """Copy only counters and fixed advice. A saved experiment can contain arbitrary extra text."""
+    def arm(summary):
+        fields = ("n", "started", "verified", "accepted", "takeovers", "completed", "failed", "ungraded",
+                  "timeouts", "safety_failures", "calls", "tokens", "incomplete")
+        return dict({k: _count(summary.get(k)) for k in fields}, time=_times(summary["time"]))
+
+    advice = row if source == "observed" else row["proposals"][0]
+    allowed = ("Historical results", "Settings changed", "Hosted model changed", "No active trial",
+               "Scripted failures only", qwen_comparison.INSUFFICIENT, "Safety regression", "Lost a correct result",
+               "Incomplete hosted evidence", "Worse hosted usage", "Incomplete timing evidence",
+               "Tail time regression", "No demonstrated improvement", qwen_comparison.TAIL_WARNING)
+    warnings = [s for s in allowed if s in advice["reasons"] or s in advice["warnings"]]
+    if row.get("stale") and "Settings changed" not in warnings:
+        warnings.append("Settings changed")
+    control, assigned = arm(row["control"]), arm(row["repair"]["assigned"])
+    if source == "local" and advice["recommend"] is True:
+        # A saved proposal can't overrule missing or inconsistent measurements on the page.
+        if any(a[k] is None for a in (control, assigned) for k in ("n", "takeovers", "safety_failures")):
+            warnings.append("Incomplete measurements")
+        else:
+            enough = min(control["n"], assigned["n"]) >= trial.COMPARE_LEAST
+            checked = qwen_comparison.advise(control, assigned, enough=enough, lost=False)
+            warnings.extend(checked["reasons"] + checked["warnings"])
+    window = row["window"][:10] if source == "observed" else ""
+    return dict(source=source, control=control, assigned=assigned,
+                window=window if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", window) else None,
+                limit=_count(row["policy"]["local_limit_seconds"] if source == "observed" else row.get("limit_seconds")),
+                started=arm(row["repair"]["started"]), warnings=list(dict.fromkeys(warnings)),
+                favorable=source != "simulated" and advice["recommend"] is True and not warnings
+                and not advice["reasons"] and not advice["warnings"],
+                pairs=_count(row.get("pairs")), eligible_pairs=_count(row.get("eligible_pairs")),
+                outside={k: _times(row["outside_local"][k]) for k in ("control", "repair")} if source == "observed" else {})
+
+
+def _repair_results(cfg):
+    observed = qwen_comparison.observed(cfg)
+    def priority(cohort):
+        return cohort["window"], bool(cohort["control"]["n"] and cohort["repair"]["assigned"]["n"])
+
+    cohorts = sorted(observed["cohorts"], key=priority, reverse=True)
+    results = [_repair_card(row) for row in cohorts[:5]]
+    for report in qwen_comparison.latest(cfg):
+        results.append(_repair_card(report, report["source"]))
+    return dict(eligible=observed["eligible"], excluded=observed["excluded_total"], groups=len(cohorts),
+                unmatched=sum(observed["excluded"].get(k, 0) for k in ("no_matching_control", "no_matching_repair")),
+                results=results)
+
+
 class App:
     """What the page can see and do. Everything except the project list is about the selected project."""
 
@@ -60,6 +180,8 @@ class App:
         self.gate, self.doing, self.closing = threading.Lock(), 0, False
         self.asked, self.passed, self.failed = False, None, (None, "")  # a restart: wanted, the code that passed its trial, and the code that didn't with why
         self.access = {}  # project -> what keeps workers out of it, or None; only in the background
+        self.local = (None, None)  # the project whose local model was checked last, and what's wrong with it or None
+        self.moved = threading.Event()  # set when the selected project changes, so even a quick switch away and back is checked
         self.watch = watch.Watch()
         self.git_cards = gitcard.Cache()
         self.shells = shells.Sessions()
@@ -102,6 +224,7 @@ class App:
         if path != self.project:
             self.shells.clean(all_sessions=True)
             self.settings["project"] = path
+            self.moved.set()
 
     def picked(self, known):
         """The projects with a tab, in the order you picked them."""
@@ -230,7 +353,7 @@ class App:
         report = trial.Report(self.watch.config_or_example(project), compare=True)
         with self.chats.lock:  # so a chat deleted right now takes its jobs along
             whole, every, mine = self.watch.runs(), self.chats.runs(), self.chats.jobs()  # whole: also the runs of deleted chats
-            chat_activity = self.chats.chat_activity(project, watch.QWEN_CHAT, report)
+            chat_activity = self.chats.chat_activity(project, report)
         here, needs, going, handled = {}, {}, {}, self.chats.onward.handled()  # what baton sees to itself doesn't need you
         shown, known = {}, {r.id for r in every}  # shown: project -> the dots its own is the most urgent of
         with self.chats.lock:
@@ -268,7 +391,9 @@ class App:
                 j.setdefault("dot", dots.of(j, False))  # one that's still choosing its route
             c["dot"] = dots.first(dots.of_chat_itself(c["asks"], c["busy"], c["going"]) + [j["dot"] for j in c["jobs"]])
         known_projects = self.projects(whole)
-        return {"code": self.code.running, "update": self.news_of_update(whole), "login": self.login(), "blocked": self.access.get(project),
+        checked, local_problem = self.local
+        return {"local_problem": local_problem if checked == project else None,
+                "code": self.code.running, "update": self.news_of_update(whole), "login": self.login(), "blocked": self.access.get(project),
                 "project": project, "problem": problem, "plans": plans, "thresholds": thresholds, "routes": routes,
                 "providers": dict(self.settings["providers"], qwen=True),
                 "news": self.bell.told(), "chime": self.bell.chime,
@@ -286,7 +411,7 @@ class App:
         with self.chats.lock:
             every = self.chats.runs()
             for project, report in reports.items():
-                self.chats.chat_activity(project, watch.QWEN_CHAT, report)
+                self.chats.chat_activity(project, report)
         for project, report in reports.items():
             report.jobs(watch.countable(project, every))
         return trial.scorecard(list(reports.values()))
@@ -297,6 +422,27 @@ class App:
             raise No("This preview is only available for the selected project.")
         with self.chats.lock:
             return replay.preview(project, self.chats.runs())
+
+    def improvements(self, query):
+        """Only on demand. Reading comparison history on every state poll would slow ordinary work."""
+        project = self.project
+        if not project or query.get("project") != project or query.get("path", project) != project:
+            raise No("Select the project again to see its Qwen results.")
+        try:
+            cfg = self.watch.config(project)
+        except ConfigError:
+            raise No("Check this project's settings before reading the Qwen results.") from None
+        settings = cfg.get("qwen_trial") or {}
+        card = dict(enabled=settings.get("quick_repair", False), active=trial.active(cfg),
+                    sampled=settings.get("sampled_review", False), bulk=bool(settings.get("bulk_paths")))
+        for name, read in (("log", _private_cases), ("repair", _repair_results)):
+            try:
+                card[name] = read(cfg)
+            except Exception:
+                card[name] = None  # don't return paths, bad fields or a misleading zero
+        if self.project != project:
+            raise No("The selected project changed.")
+        return card
 
     def done(self, query):
         """The jobs behind "Show done", newest first: as many as its page has room for, and how many there are."""
@@ -371,6 +517,23 @@ class App:
                 raise No("This project is no longer open.")
             if action in ("open", "test"):
                 observe = None
+                if action == "test" and "message" in body:
+                    from . import test_commands
+                    with self.chats.lock:
+                        chat = self.chats.get(self.project, text_of(body, "chat"))
+                        message = next((m for m in chat["messages"] if m["id"] == body["message"]), None)
+                        command = text_of(body, "command")
+                        if command != body["command"] or set(body) != {"project", "chat", "message", "command", "rows", "cols"}:
+                            raise No("Use the exact test shown in the chat.")
+                        if not message or message.get("test_command") != command or message.get("done"):
+                            raise No("This test request is no longer available.")
+                        if why := test_commands.refusal(command, command, self.watch.config(self.project)):
+                            raise No(why)
+                        request = {k: v for k, v in body.items() if k not in ("chat", "message")}
+                        result = self.shells.open(self.project, request, test=True)
+                        message["done"] = self.chats.clock()
+                        self.chats.save(chat)
+                        return result
                 if action == "test" and "job" in body:
                     def observe(command):
                         return self.observation(body, command)
@@ -491,8 +654,7 @@ class App:
         self.chats.stop(self.project, text_of(body, "chat"))
 
     def override(self, body):
-        self.chats.yours(self.project, text_of(body, "chat"), text_of(body, "message"), "refused",
-                         approve_s3=body.get("approve_s3"))
+        self.chats.yours(self.project, text_of(body, "chat"), text_of(body, "message"), "refused")
 
     def start(self, body):
         self.chats.yours(self.project, text_of(body, "chat"), text_of(body, "message"), "held")
@@ -507,6 +669,14 @@ class App:
     def migrated(self, body):
         with self.chats.lock:
             self.chats.onward.migrated(self.chats.get(self.project, text_of(body, "chat")), text_of(body, "message"))
+
+    def upload_card(self, body):
+        """A button on an upload card. Nothing but this request can press one."""
+        self.chats.uploads.act(self.project, *(text_of(body, k) for k in ("chat", "message", "do", "mark")))
+
+    def upload_picture(self, query):
+        """(its type, its bytes): baton's own copy of a card's picture, which is what would be sent."""
+        return self.chats.uploads.picture(self.project, query.get("chat"), query.get("message"))
 
     def run(self, run_id):
         run = self.project and next((r for r in self.chats.runs() if r.id == run_id and r.state["project"] == self.project), None)
@@ -742,10 +912,35 @@ class App:
             while time.time() < until and self.project == project:
                 time.sleep(0.5)
 
+    def local_trouble(self, project):
+        """What's wrong with the local model this project uses, or None. Settings with a mistake have a message of their own."""
+        try:
+            cfg = self.watch.config(project) if project else None
+            return ollama.problem(config.local_model(cfg)["name"]) if cfg and config.uses_local(cfg) else None
+        except ConfigError:
+            return None
+        except Exception:
+            traceback.print_exc()
+            return None
+
+    def keep_local_checked(self):
+        """Away from the page's own requests: whether the selected project's local model can be used. Again while it can't."""
+        said = None
+        while True:
+            self.moved.clear()  # before reading the project, so a switch during the check counts too
+            project = self.project
+            problem = self.local_trouble(project)
+            self.local = (project, problem)
+            if problem and problem != said:  # once, not every time it looks
+                print(f"baton: {problem}", flush=True)
+            said = problem
+            self.moved.wait(LOCAL_AGAIN if problem else None)
+
     READS = {"api/state": state, "api/git": git, "api/done": done, "api/search": search, "api/scorecard": scorecard, "api/job": job, "api/job/changes": changes, "api/chat": chat, "api/chat/carry": carry, "api/chat/undo": undo, "api/copy": copy, "api/commands": saved_commands,
-             "api/scorecard/eligible": eligible_jobs, "api/terminals": terminals, "api/terminals/output": terminal_output}
+             "api/scorecard/eligible": eligible_jobs, "api/scorecard/improvements": improvements,
+             "api/terminals": terminals, "api/terminals/output": terminal_output}
     ACTS = {"api/project": choose, "api/project/pick": pick, "api/project/add": add, "api/background": set_login, "api/restart": restart, "api/sounds": set_sounds, "api/sounds/hear": hear, "api/chat/send": send, "api/chat/stop": quiet, "api/chat/part": part, "api/chat/rename": rename, "api/chats/delete": delete, "api/chats/restore": restore, "api/chats/forget": forget, "api/chat/leaving": leaving, "api/chat/undo": do_undo,
-            "api/chat/override": override, "api/chat/start": start, "api/chat/control": control, "api/chat/decide": decide, "api/chat/migrated": migrated, "api/seen": see,
+            "api/chat/override": override, "api/chat/start": start, "api/chat/control": control, "api/chat/decide": decide, "api/chat/migrated": migrated, "api/chat/upload": upload_card, "api/seen": see,
             "api/job/stop": stop, "api/job/answer": answer, "api/job/retry": retry, "api/job/handover": hand_over, "api/job/stronger": stronger, "api/job/dismiss": dismiss,
             "api/job/mark-part-done": mark_part_done, "api/job/finish-tested": finish_tested,
             "api/job/test-result": report_test,
@@ -838,8 +1033,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/dashboard":
                 return self.page(self.server.app.dashboard(), "frame-ancestors 'self'")
             asked = {k: v[0] for k, v in parse_qs(url.query).items()}
-            if url.path == "/api/picture":
-                kind, data = self.server.app.picture(asked)
+            if url.path in ("/api/picture", "/api/upload/picture"):
+                kind, data = (self.server.app.picture if url.path == "/api/picture" else self.server.app.upload_picture)(asked)
                 self.send_response(200)
                 return self.finish_with(data, kind)
             read = App.READS.get(url.path.lstrip("/"))
@@ -1039,6 +1234,7 @@ def serve(project, behind=False):
     for one in work + ([lambda: app.keep_access(tell), keep_log_short] if behind else []):
         threading.Thread(target=one, daemon=True).start()
     print(f"baton app: http://{server.host}/" + ("" if behind else "\nPress Ctrl-C to stop the page. Jobs keep running without it."), flush=True)
+    threading.Thread(target=app.keep_local_checked, daemon=True).start()  # here, so what it prints comes after the address
     if not behind and not again:
         launch.open_page(server.port)
     while not told["end"]:

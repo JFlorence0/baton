@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from helpers import LOCAL, LOCAL_MODEL
+
 from baton import benchmark as bench, config, local_queue, ollama, prompts, runs, tools, trial
 
 STANDARD = dict(style="standard", limit=None)
@@ -20,9 +22,11 @@ class Sandbox(unittest.TestCase):
         self.project = Path(tmp.name).resolve()
         self.secret = "private-sentinel-9A"
         self.settings = self.project / ".baton.json"
-        self.settings.write_text(json.dumps(dict(secret=self.secret)))
+        self.settings.write_text(json.dumps(dict(secret=self.secret,
+                                                 local_model=dict(context=16384, timeout=47))))
         (self.project / "AGENTS.md").write_text(self.secret)
         self.cfg = config.load(self.project)
+        self.local = config.local_model(self.cfg)
         self.before = self.settings.read_bytes()
         self.trees = []
         self.patch(mock.patch.dict(os.environ, BATON_HOME=str(self.project / "history"), OPENAI_API_KEY=self.secret))
@@ -51,7 +55,7 @@ class Sandbox(unittest.TestCase):
         self.assertFalse(any(p.parent.exists() for p in self.trees))
 
     def test_synthetic_replays(self):
-        rows = {case[0]: bench.attempt(case, STANDARD) for case in bench.fixtures()}
+        rows = {case[0]: bench.attempt(case, STANDARD, self.local) for case in bench.fixtures()}
         self.assertEqual(len(self.trees), len(rows))
         self.assertEqual({k for k, r in rows.items() if r["completed"]}, {"edit", "cited"})
         self.assertEqual(rows["low_grade"]["simulated_grade"], 7.5)
@@ -72,10 +76,10 @@ class Sandbox(unittest.TestCase):
     def test_interrupt_and_silent_deadline(self):
         with mock.patch.object(local_queue, "stream", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
-                bench.attempt(["edit", 1], STANDARD)
+                bench.attempt(["edit", 1], STANDARD, self.local)
         with (mock.patch.object(bench, "scripted", return_value=["hang"]),
               mock.patch.object(local_queue.Request, "remaining", return_value=0)):
-            row = bench.attempt(["edit", 1], dict(STANDARD, limit=60))
+            row = bench.attempt(["edit", 1], dict(STANDARD, limit=60), self.local)
         self.assertTrue(row["timeout"])
         self.assertFalse(row["completed"])
         self.assertEqual(len(self.trees), 2)
@@ -93,7 +97,7 @@ class Sandbox(unittest.TestCase):
         # Exercise the real queue and the production argv. Capture exactly what would reach Ollama.
         trace = self.project / "trace"
         script = self.project / "replies"
-        script.write_text(json.dumps(bench.scripted(["edit", 1], "amber-1", "green-1")))
+        script.write_text(json.dumps(bench.scripted(["edit", 1], "amber-1", "green-1", self.local)))
         command = tools.ollama_command
 
         def offline(*args, **kwargs):
@@ -105,8 +109,14 @@ class Sandbox(unittest.TestCase):
         with mock.patch.object(tools, "ollama_command", side_effect=offline):
             report = bench.compare(self.cfg, [["disconnect", 1]], repeats=1, live=True)
         self.assertTrue(all(r["completed"] for r in report["observations"]))
+        self.assertEqual(report["context"], 16384)
         self.assertFalse(local_queue.foreground())
         wire = trace.read_text()
+        bodies = [json.loads(row)[1] for row in wire.splitlines() if "/api/chat" in row]
+        self.assertTrue(bodies)
+        for body in bodies:
+            self.assertEqual(body["options"]["num_ctx"], 16384)
+            self.assertEqual(body["think"], self.local["thinking"])
         self.assertNotIn(self.secret, wire)
         self.assertNotIn("run_command", wire)
         self.assertIn("QWEN BRIEF", wire)
@@ -118,7 +128,7 @@ class Sandbox(unittest.TestCase):
 
         folder = runs.home() / "chats"
         folder.mkdir(parents=True)
-        event = dict(model=trial.QWEN, task_type="project_qa", stopped="timed_out", takeover=dict(finished=True))
+        event = dict(model=LOCAL, task_type="project_qa", stopped="timed_out", takeover=dict(finished=True))
         chat = dict(id="chat", project=str(self.project),
                     messages=[dict(id="turn", kind="you", text=self.secret, qwen_trial=event)])
         for name, data in (("visible", chat), ("binned", dict(chat, deleted=True)), ("foreign", dict(chat, project="x"))):
@@ -135,7 +145,7 @@ class Sandbox(unittest.TestCase):
         history = runs.home() / "runs" / "example"
         history.mkdir(parents=True)
         state = dict(project=str(self.project), id="example", updated=1, status="error", task=self.secret,
-                     route=self.secret, attempts=[dict(tool="ollama", model=bench.MODEL, launched=True,
+                     route=self.secret, attempts=[dict(tool="ollama", model=LOCAL_MODEL, launched=True,
                                                        outcome="not_finished", stopped=self.secret)])
         (history / "state.json").write_text(json.dumps(state))
         self.assertEqual(bench.failures(*bench.visible(str(self.project))),
@@ -211,7 +221,8 @@ class Evidence(unittest.TestCase):
                       tokens=dict(input=100, output=30, cached=20), outcome="done")
         target = "docs/page.md"
         record = dict(id=name, project=str(self.project), status="done", task="Replace the text.", touches=[target],
-                      exact_replacement=dict(files={target: {}}), timing=timing, route="bulk", attempts=[remote])
+                      exact_replacement=dict(files={target: {}}), timing=timing, route="bulk", sorter_sensitive=False,
+                      attempts=[remote])
         if local:
             timing.update(local=dict(queued=start + 5, ended=start + 75),
                           waits=[dict(started=start + 76, ended=start + 80, human=True)])
@@ -219,7 +230,7 @@ class Evidence(unittest.TestCase):
             event["reviewer"].update(status="ok", counted=counted, review_ref=event["event_id"])
             record["reviews"] = [dict(trial_event_id=event["event_id"], counted=counted, state="done",
                                       tokens=dict(input=5, output=5, cached=10))]
-            record["attempts"] = [dict(n=1, tool="ollama", model=bench.MODEL, effort="default", trial=event,
+            record["attempts"] = [dict(n=1, tool="ollama", model=LOCAL_MODEL, effort="default", trial=event,
                                        outcome="error" if takeover else "done")]
             if takeover:
                 record["attempts"].append(dict(remote, n=2))
@@ -256,7 +267,7 @@ class Evidence(unittest.TestCase):
                 event["reviewer"].update(status="ok", counted=True, tokens=dict(input=2, cached=1, output=4))
                 ask.update(qwen_trial=event)
                 ask["timing"].update(local=dict(queued=at + 1, ended=at + 41))
-                ask["attempts"].append(dict(tool="ollama", model=bench.MODEL, n=1))
+                ask["attempts"].append(dict(tool="ollama", model=LOCAL_MODEL, n=1))
             n = len(ask["attempts"]) + 1
             ask["attempts"].append(dict(n=n, tool="claude", model="sonnet", effort="medium"))
             return dict(project=str(self.project), id="example",
@@ -310,7 +321,7 @@ class Journey(unittest.TestCase):
         case.project = case.project.resolve()
         if not active:
             routes = fake.PROJECT_CONFIG["routes"]
-            case.set_config(qwen_trial=None, routes=dict(routes, feature=dict(routes["feature"], first=trial.QWEN)))
+            case.set_config(qwen_trial=None, routes=dict(routes, feature=dict(routes["feature"], first=LOCAL)))
         case.set_config(review={"on": True})
         case.local.append([fake.SHOW, fake.calls(("edit_file", dict(path=fake.TARGET, old="", new="Saved draft")),
                                                 ("save_progress", dict(file="note.md", content="Check this draft"))),
@@ -321,7 +332,7 @@ class Journey(unittest.TestCase):
         cfg = config.load(case.project)
         choice = router.choose(fake.TASK, cfg, "feature")
         policy = preferences.validate(dict(mode="fastest" if fastest else "auto", local_limit_seconds=60))
-        choice.update(touches=[fake.TARGET], routing_policy=policy)
+        choice.update(sorter_sensitive=False, touches=[fake.TARGET], routing_policy=policy)
         acquire = local_queue.Request.acquire
 
         def queued(request):

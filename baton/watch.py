@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import card, config, dashboard, engine, posttests, progress, proof, reviewed, runs, tools, trial, usage
+from . import card, config, dashboard, engine, posttests, progress, proof, qwen_failures, reviewed, runs, tools, trial, usage
 from .overview import status_of
 from .workers import answer_text
 
@@ -14,8 +14,6 @@ NEEDS_YOU = ("needs_decision",) + usage.FAILED
 DONE_SHOWN = 40  # jobs from outside the page that ended, given at a time
 EVENTS_SHOWN = 600
 PLANS_EVERY = 15   # seconds between reads of the tools' usage reports
-QWEN_MODEL = "qwen3.8:27b"
-QWEN_CHAT = f"ollama:{QWEN_MODEL} default"
 
 
 class Watch:
@@ -75,7 +73,7 @@ class Watch:
             pass
         return self.config(str(config.BATON_DIR / "baton"))  # a folder without a .baton.json: the example's settings
 
-    def plans(self, project, visible=None, *, chat_replies=0, chat_rerouted=0, report=None):
+    def plans(self, project, visible=None, *, chat_replies=0, chat_rerouted=0, chat_models=None, report=None):
         """Cache subscription reports and show current Qwen usage from the page's visible history."""
         cfg = self.config_or_example(project)
         with self.lock:
@@ -87,10 +85,12 @@ class Watch:
         if visible is None:
             visible = (r for r in self.runs() if not runs.gone(r.state))
         mine = countable(project, visible)
-        jobs = qwen_jobs(project, mine)
+        models = {name: counts.copy() for name, counts in (chat_models or {}).items()}
+        jobs = qwen_jobs(project, mine, models)
         local = chat_replies + jobs["jobs_finished"]
         total = local + chat_rerouted + jobs["jobs_rerouted"]
         activity = dict(jobs, tool="qwen", name="Qwen", local=local, total=total,
+                        models=[dict(model=name, **counts) for name, counts in sorted(models.items())],
                         chat_replies=chat_replies, chat_rerouted=chat_rerouted)
         report = report or trial.Report(cfg, compare=True)
         report.jobs(mine)
@@ -166,30 +166,39 @@ def countable(project, visible):
                  and not r.state.get("cleared")}.values())
 
 
-def qwen_jobs(project, visible):
-    """Only worker attempts are saved in attempts. Sorter calls, chats and reviews live elsewhere."""
+def count_model(models, name, outcome):
+    models.setdefault(name, dict(local=0, rerouted=0))[outcome] += 1
+
+
+def qwen_jobs(project, visible, models=None):
+    """Count each job once against its first local choice, including skips and handoffs to another tag."""
     def local(attempt):
-        return attempt.get("tool") == "ollama" and attempt.get("model") == QWEN_MODEL
+        if attempt.get("tool") == "ollama":
+            return qwen_failures.model_tag(attempt.get("model"))
 
     jobs = {}
     for run in visible:
         s = run.state
         if s["project"] != project or s.get("plan_only"):
             continue
-        if any(map(local, s.get("initial_skips", ()))):
-            jobs[run.id] = "rerouted"
+        skipped = next(filter(None, map(local, s.get("initial_skips", ()))), None)
+        if skipped:
+            jobs[run.id] = skipped, "rerouted"
             continue
-        tried = False
+        tried = None
         for attempt in s["attempts"]:
-            if local(attempt):
-                tried = True
-            elif tried:
-                jobs[run.id] = "rerouted"  # even if another attempt later comes back to Qwen
+            name = local(attempt)
+            if tried and name != tried:
+                jobs[run.id] = tried, "rerouted"
                 break
+            tried = name
         else:
             if tried and s["status"] == "done":
-                jobs[run.id] = "local"
-    finished = sum(outcome == "local" for outcome in jobs.values())
+                jobs[run.id] = tried, "local"
+    if models is not None:
+        for name, outcome in jobs.values():
+            count_model(models, name, outcome)
+    finished = sum(outcome == "local" for _, outcome in jobs.values())
     return {"jobs_finished": finished, "jobs_rerouted": len(jobs) - finished}
 
 

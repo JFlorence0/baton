@@ -92,6 +92,8 @@ def tests(t, state, before, on):
     said = f"⚠︎ {count} to check" if state == "check" else {"passed": "✓ Tests passed", "failed": f"✕ {count} failed", "before": "Tests not run after the change"}.get(t["state"], "")
     if t["state"] == "passed" and t.get("reported"):
         said += " (user-reported)"
+    elif t["state"] == "passed" and t.get("by_baton"):
+        said += " (Baton ran the ones Codex's sandbox blocks)"
     out = [section("Tests", [said + (" so far" if on and t["state"] in ("passed", "failed") else "")] if said else [])]
     if state == "check":
         out.append(section("Tests to check", ["The worker reports these were failing before this job. Baton didn't see that itself.", "",

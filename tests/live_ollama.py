@@ -10,12 +10,14 @@ import subprocess
 import sys
 from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from app_helpers import AppTest, wait_for
-from helpers import ROOT
+from helpers import LOCAL_MODEL, ROOT
+from baton import config, ollama
 
-MODEL = "qwen3.8:27b"
+MODEL = LOCAL_MODEL
 LOCAL = f"ollama:{MODEL} default"
 FILE = "LOCAL_PROBE.txt"
 TASK = (f"Use read_file once on {FILE}, then report its exact contents in your final answer. "
@@ -52,8 +54,6 @@ def loaded(model=MODEL):
 
 def observe(trace):
     """Observe the unchanged native transport in the runner subprocess."""
-    from baton import ollama
-
     def record(**row):
         with Path(trace).open("a") as log:
             print(json.dumps(row), file=log)
@@ -65,15 +65,17 @@ def observe(trace):
     request = ollama.request
 
     @contextmanager
-    def observed(path, body):
-        with request(path, body) as (response, peer):
+    def observed(settings, path, body):
+        with request(settings, path, body) as (response, peer):
             data = json.loads(body)
             messages = data.get("messages", [])
+            settings_fields = {key: data[key] for key in ("think", "options") if key in data}
             record(request={"path": path, "peer": peer, "model": data["model"],
                             "stream": data.get("stream"),
                             "user": [m["content"] for m in messages if m["role"] == "user"],
                             "exchange": [m for m in messages
-                                         if m["role"] == "tool" or m.get("tool_calls")]})
+                                         if m["role"] == "tool" or m.get("tool_calls")],
+                            **settings_fields})
             yield response, peer
 
     ollama.request = observed
@@ -82,7 +84,7 @@ def observe(trace):
     return ollama.main()
 
 
-def verify_turn(test, rows, token, *, read):
+def verify_turn(test, rows, token, settings, *, read):
     requests = [r["request"] for r in rows if "request" in r]
     events = [r["event"] for r in rows if "event" in r]
     streams = [e for e in events if e["type"] == "ollama.response"]
@@ -93,6 +95,13 @@ def verify_turn(test, rows, token, *, read):
         test.assertEqual(request["model"], MODEL)
     for request, event in zip(requests[1:], streams, strict=True):
         test.assertIs(request["stream"], True)
+        test.assertEqual(request["options"], {"num_ctx": settings["context"], "num_predict": ollama.OUTPUT})
+        thinking = settings["thinking"]
+        if thinking is None:
+            test.assertNotIn("think", request)
+        else:
+            test.assertIn("think", request)
+            test.assertEqual(request["think"], thinking)
         test.assertEqual((event["host"], event["port"], event["path"], event["model"]),
                          ("127.0.0.1", 11434, "/api/chat", MODEL))
         test.assertIs(event["done"], True)
@@ -146,6 +155,8 @@ class LiveOllama(AppTest):
         (self.project / ".git").rmdir()
         self.project = self.project.resolve()
         (self.project / ".baton.json").write_text(json.dumps(CONFIG))
+        with mock.patch.dict(os.environ, self.env(), clear=True):
+            self.settings = config.local_settings(config.load(self.project), MODEL)
         self.token = secrets.token_hex(12)
         (self.project / FILE).write_text(self.token)
         self.launcher = self.tmp / "launch.py"
@@ -191,7 +202,7 @@ sys.exit(cli.main())
 
     def evidence(self, label, *, read):
         rows = [json.loads(line) for line in self.trace.read_text().splitlines()]
-        streams = verify_turn(self, rows, self.token, read=read)
+        streams = verify_turn(self, rows, self.token, self.settings, read=read)
         print(f"{label}: {json.dumps(streams)}")
         self.trace.unlink()
         return streams

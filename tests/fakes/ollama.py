@@ -13,7 +13,7 @@ trace = None
 
 class Socket:
     def __init__(self, address, timeout, *args, **kwargs):
-        assert address == ("127.0.0.1", 11434) and 0 < timeout <= 180
+        assert address == ("127.0.0.1", 11434) and 1 <= timeout <= 900
         self.address = address
         self.raw = bytearray()
 

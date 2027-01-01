@@ -42,7 +42,8 @@ class ClearedTest(BatonTest):
             "files": [f"{w('file')}.py"], "tests": [{"command": w("test"), "failed": True, "before_edits": False}],
             "messages": [w("message")], "said_at": [self.now], "errors": [w("error")], "blocked": [w("blocked")],
             "actions": [{"t": self.now, "edit": w("edit")}, {"t": self.now, "ran": w("ran"), "failed": False}],
-            "not_run": [w("notrun")], "run_yourself": [w("yourself")], "already_failing": [w("already")], "missing": [w("missing")],
+            "not_run": [f"pytest tests/test_{w('notrun')}.py"], "run_yourself": [w("yourself")],
+            "already_failing": [w("already")], "missing": [w("missing")],
             "now": w("now"), "warning": w("warning"), "refused": w("refused"), "blind": w("blind"), "pictures": [w("picture")],
             "limit": {"raw": w("raw"), "resets": w("resets")}, "migrations": [{"file": w("mig"), "command": w("migcmd")}],
             "plan_usage": {"at": self.now - 30, "info": {"note": w("info"), "unifiedWindows": {
@@ -199,8 +200,9 @@ class Cleared(ClearedTest):
                 cleared.clear_run(self.home / "runs" / "20260101-100000-bbbb")
             project, cfg = str(self.project), config.load(str(self.project))
             last = usage.view(project, cfg=cfg, now=self.now).split("\nLast ")[1]
-            self.assertIn(runs.GONE, last)
-            self.assertIn("passed, 1 not run", last)
+            deleted = next(line for line in last.splitlines() if line.endswith("20260101-100000-bbbb"))
+            self.assertIn(runs.GONE, deleted)
+            self.assertIn("passed, 1 not run", deleted)
             self.assertNotIn("bbbb", overview.status(project))
             self.assertEqual([r.id[-4:] for r in overview.unfinished(project)], ["aaaa"])
             run = runs.Run(self.home / "runs" / "20260101-100000-bbbb")

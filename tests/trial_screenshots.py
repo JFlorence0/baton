@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from browser import Browser
-from helpers import ROOT
+from helpers import LOCAL_MODEL, ROOT
 from test_dashboard import CHROME
 from test_trial import GOOD, SETTINGS
 from test_trial_reporting import Records, tokens
@@ -76,7 +76,7 @@ class Screenshots(Records):
         name, to = self.name(), None if passed else ("gpt-6.2-sol medium (codex)" if self.made % 3 else "sonnet medium (claude)")
         base = dict(plan="first", effort="medium", started="2026-12-20T10:00:00", ended="2026-12-20T10:04:00", files=[], tests=[], messages=["Done."], outcome="done",
                     counted=True, blocked=[], actions=[], errors=[], not_run=[], detail="")
-        attempts = [dict(base, n=1, tool="ollama", model="qwen3.8:27b", effort="default", tokens=tokens(9000, 0, 1200), trial=self.graded(name, kind, passed, 1, to))]
+        attempts = [dict(base, n=1, tool="ollama", model=LOCAL_MODEL, effort="default", tokens=tokens(9000, 0, 1200), trial=self.graded(name, kind, passed, 1, to))]
         if to:
             attempts.append(dict(base, n=2, tool="codex" if "codex" in to else "claude", model=to.split()[0], tokens=tokens(5200, 14000, 1500)))
         more = {}

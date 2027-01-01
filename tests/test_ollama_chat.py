@@ -302,14 +302,14 @@ class LocalChat(ChatPage):
             self.assertNotIn(secret, json.dumps(self.requests(trace)))
 
     def test_bad_arguments_and_worker_tools_fail_without_dispatch(self):
-        for call, why in ((read({"path": 42}, 1), "arguments"),
+        for call, why in ((read({"path": 42}, 1), "path must be"),
                           (read({"command": "touch marker"}, 1, "run_command"), "tool")):
             with self.subTest(call=call):
-                trace = self.simulate(stream(frame(tool_calls=[read({"path": "recipe"}), call]), end()))
+                trace = self.simulate(*[stream(frame(tool_calls=[read({"path": "recipe"}), call]), end())] * 3)
                 messages = self.ended(self.say("Use those tools"))
                 self.assertEqual([m["kind"] for m in messages], ["you", "note"])
                 self.assertIn(why, messages[-1]["text"])
-                self.assertEqual(len(self.requests(trace)), 2)
+                self.assertEqual(len(self.requests(trace)), 4)
                 self.assertFalse((self.project / "marker").exists())
         self.spawn.assert_not_called()
 

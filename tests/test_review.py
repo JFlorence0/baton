@@ -411,12 +411,12 @@ class TheReader(ReviewTest):
 
     def test_neither_command_has_a_way_to_write(self):
         self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in reader.FILE_TOOLS))
-        claude = tools.chat_command(config.plan("sonnet medium", self.cfg), self.project, "i", files_only=True)
+        claude = tools.chat_command(config.plan("sonnet medium", self.cfg), self.project, "i", self.cfg, files_only=True)
         self.assertEqual(claude[claude.index("--tools") + 1], "")
         self.assertEqual(claude[claude.index("--allowedTools") + 1:claude.index("--strict-mcp-config")],
                          [f"mcp__project__{t}" for t in tools.FILE_TOOLS])
         self.assertEqual(claude[claude.index("--permission-mode") + 1], "dontAsk")
-        codex = tools.chat_command(config.plan("gpt-6.2-sol medium", self.cfg), self.project, "i", files_only=True)
+        codex = tools.chat_command(config.plan("gpt-6.2-sol medium", self.cfg), self.project, "i", self.cfg, files_only=True)
         self.assertEqual(codex[codex.index("--sandbox") + 1], "read-only")
         self.assertIn('approval_policy="never"', codex)
         self.assertIn("shell_tool", codex)

@@ -270,7 +270,7 @@ class TheCommand(unittest.TestCase):
         cfg = config.load("/nowhere")
         os.environ.update(BATON_CLAUDE="/bin/echo", BATON_CODEX="/bin/echo")
         self.addCleanup(lambda: [os.environ.pop(k, None) for k in ("BATON_CLAUDE", "BATON_CODEX")])
-        return tools.chat_command(config.plan(cfg["chat"][key], cfg), "/work/rec\"ipes é😀", prompts.chat("/work"), session)
+        return tools.chat_command(config.plan(cfg["chat"][key], cfg), "/work/rec\"ipes é😀", prompts.chat("/work"), cfg, session)
 
     def test_claude_has_no_tools_but_the_reader(self):
         for session in (None, "abc"):
@@ -296,7 +296,7 @@ class TheCommand(unittest.TestCase):
                 project = os.path.join(top, project)
                 for files_only in (False, True):
                     with mock.patch.dict(os.environ, BATON_HOME=home):
-                        cmd = tools.chat_command(config.plan(cfg["chat"]["first"], cfg), project, "i", files_only=files_only)
+                        cmd = tools.chat_command(config.plan(cfg["chat"]["first"], cfg), project, "i", cfg, files_only=files_only)
                     [server] = json.loads(cmd[cmd.index("--mcp-config") + 1])["mcpServers"].values()
                     wanted = [str(tools.READER), project, *(["--keep-out", home] if overlaps else []), *(["--files-only"] if files_only else [])]
                     self.assertEqual(server["args"][1:], wanted)

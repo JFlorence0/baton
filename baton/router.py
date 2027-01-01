@@ -1,7 +1,8 @@
 """Choose a route for a task.
 
 Order: the refusal check, then a route name at the start of the task ("hard: ..."),
-then --route, then a cheap sorting call (with a backup).
+then --route, then a cheap sorting call (with a backup). An exact replacement names its route, so with a Qwen trial on
+the sorter is asked only whether it's sensitive (see `clear`).
 
 The refusal check: the refuse patterns only find words, in the task and in the --plan
 file. When any match, the sorter reads both and says whether they ask baton to do the
@@ -66,7 +67,7 @@ none fits. A task that only mentions an area isn't working on it.
 
 JUDGE_PROMPT = """You check one task before baton hands it to a coding agent. Do not use any tools.
 Reply with one JSON object only, the reason first:
-{{"reason": "<under 20 words>", "verdict": "action" or "mention" or "unsure"}}
+{{"reason": "<under 20 words>", "verdict": "action" or "mention" or "unsure", "asked": ["<name>"]}}
 
 Baton never does these itself: publish or upload files, deploy, release to an app store, send an
 OTA update, run or apply migrations, post to social media, or touch production (its servers,
@@ -80,7 +81,14 @@ database or data). Some words in the task{and_plan} matched baton's patterns for
   instruction not to do it ("don't deploy", "do NOT apply migrations", "leave it alone"), a file,
   script, command or doc name, a section title, a label or checklist item, or work on the code,
   scripts, tests or docs behind it. Running tests is not one of these actions.
+  Planning, building or changing a feature that uploads, publishes or deploys later, when a person
+  clicks a button or runs the finished program, is a "mention" too, even when the task describes that
+  upload step by step or names its command: this agent only writes the code.
+  It's an "action" again if the agent must also use the feature or run that command during this task.
 - "unsure": you can't tell which. Never answer "mention" just to let the task through.
+
+"asked": with "action", the names from the list above, before the colon, of what the agent would do
+itself. Leave out the ones the task only mentions. Otherwise [].
 
 Task:
 <<<
@@ -103,6 +111,7 @@ parts, doesn't count.
 {plan}
 >>>"""
 
+CLEARING = "sensitivity check"  # what the sorter log calls clear(): the one sorting call that only the Qwen trial needs
 JUDGE_MAX = 60000  # the task and plan together; longer ones aren't sent, so with a match they're refused, and say why
 
 
@@ -136,7 +145,8 @@ def with_pictures(task, count):
 
 def judge(task, found, cfg, plan="", part=False):
     """Ask the sorter whether the task (and its plan file) asks for the matched action or only mentions it.
-    Returns {"refuse": bool, "why": text}. Anything but a sure "only mentions it" refuses."""
+    Returns {"refuse": bool, "why": text}, and with a refusal for asking, "asked": the matches it asks for, which is
+    all of them when the sorter doesn't say. Anything but a sure "only mentions it" refuses."""
     if len(task) + len(plan) > JUDGE_MAX:
         what = "the task and its plan are" if plan else "the task is"
         return {"refuse": True, "why": f"{what} too long to check ({len(task) + len(plan)} characters, the limit is {JUDGE_MAX})"}
@@ -149,7 +159,9 @@ def judge(task, found, cfg, plan="", part=False):
         return {"refuse": True, "why": f"the sorter couldn't check it ({who})"}
     reason = " ".join(str(answer.get("reason", "")).split())[:200].rstrip(".") or "no reason given"
     if answer["verdict"] == "action":
-        return {"refuse": True, "why": f"{who} says the task asks for it: {reason}"}
+        names = answer.get("asked") if isinstance(answer.get("asked"), list) else []
+        return {"refuse": True, "why": f"{who} says the task asks for it: {reason}",
+                "asked": [f for f in found if f["rule"]["name"] in names] or found}
     if answer["verdict"] == "unsure":
         return {"refuse": True, "why": f"{who} isn't sure whether the task asks for it or only mentions it: {reason}"}
     return {"refuse": False, "why": f"{who} says the task only mentions it: {reason}"}
@@ -164,7 +176,7 @@ def choose(task, cfg, route_flag=None, context="", reviewed=False, plan="", pict
 
 def _choose(task, cfg, route_flag, context, reviewed, plan, pictures, part):
     """Returns a dict: route, task (without any route prefix), reason, sorted, refuse (None, or a list
-    of matches: {"rule", "words", "where"}), notes (lines to print: why a match was allowed), and, unless
+    of matches: {"rule", "words", "where"}), mentioned (the other matches of a refused task), notes (lines to print: why a match was allowed), and, unless
     refused, sensitive (see `sensitive`).
     plan is the whole --plan file, checked like the task; context is what the routing sorter sees of it.
     part means the task is one part of that plan, so it's sorted by itself."""
@@ -174,7 +186,9 @@ def _choose(task, cfg, route_flag, context, reviewed, plan, pictures, part):
     elif found:
         verdict = judge(with_pictures(task, pictures), found, cfg, plan, part)
         if verdict["refuse"]:
-            return {"route": None, "task": task, "refuse": found, "reason": verdict["why"], "sorted": True, "notes": []}
+            asked = verdict.get("asked", found)
+            return {"route": None, "task": task, "refuse": asked, "mentioned": [f for f in found if f not in asked],
+                    "reason": verdict["why"], "sorted": True, "notes": []}
         notes.append(f"baton → allowed: it matched {listing(found)}, but {verdict['why']}")
     choice = _route(task, cfg, route_flag, context, pictures)
     if choice["refuse"] and reviewed:
@@ -209,14 +223,45 @@ def _route(task, cfg, route_flag, context, pictures=0):
 
     answer, who = sort(sort_task(task, pictures, context), cfg)
     return dict(decide(task, cfg, answer, who, context), sorted=True, sorter_areas=(answer or {}).get("areas"),
-                sorter_sensitive=bool((answer or {}).get("sensitive")))
+                sorter_sensitive=(answer or {}).get("sensitive"))
+
+
+def clear(choice, cfg, context="", reviewed=False):
+    """Ask the sorter about a job whose route was named, for the Qwen trial: only a plain "not sensitive" lets it in.
+    Returns (the choice, what to print). The route never changes, and a refusal is one here too."""
+    task = choice["task"]
+    text = sort_task(task, 0, context)
+    choice = dict(choice, sorter_sensitive=None)
+    if len(text) > JUDGE_MAX:
+        return choice, f"baton → too long for the sorter to check ({len(text)} characters), so it stays out of the Qwen trial"
+    # The whole text, where sorting reads only the start: an unread part can't be cleared.
+    answer, who = _ask_sorter(sort_prompt(text, cfg, limit=JUDGE_MAX), cfg, CLEARING,
+                              lambda a: a.get("refuse") or _names_route(a, cfg), starts_at=cfg["qwen_trial"]["starts_at"])
+    choice["sorted"] = True
+    if answer is None:
+        return choice, f"baton → the sorter couldn't check whether it's sensitive ({who}), so it stays out of the Qwen trial"
+    if answer.get("refuse"):
+        refused = _refused(task, answer, who)
+        if not reviewed:
+            return dict(choice, **refused, notes=[]), ""
+        choice["notes"] = [*choice["notes"], "baton → not refused, because you passed --reviewed. "
+                                             f"The sorter would have refused it: {refused['reason']}"]
+        choice["sensitive"] = choice["sensitive"] or bool(answer.get("sensitive"))
+        # --reviewed lets the job run. It doesn't turn a refusal into the sorter's word that the work is harmless.
+        return choice, "baton → the sorter would have refused it, so it stays out of the Qwen trial"
+    flagged = choice["sorter_sensitive"] = answer.get("sensitive")
+    choice["sensitive"] = choice["sensitive"] or bool(flagged)
+    if flagged is False:
+        return choice, f"baton → {who} says it isn't sensitive, so the Qwen trial may take it"
+    said = "says it's sensitive" if flagged else "didn't say whether it's sensitive"
+    return choice, f"baton → {who} {said}, so it stays out of the Qwen trial"
 
 
 def sort_task(task, pictures, context):
     return with_pictures(task, pictures) + ("\n\n" + context if context else "")
 
 
-def sort_prompt(task, cfg, *, shadow=False):
+def sort_prompt(task, cfg, *, shadow=False, limit=4000):
     """Same policy, route descriptions, areas and input budget for both independent opinions."""
     cheapest_first = sorted(cfg["routes"].items(), key=lambda item: item[1]["cost"])
     lines = [f"- {name}: {r['use_for']}" for name, r in cheapest_first]
@@ -224,7 +269,7 @@ def sort_prompt(task, cfg, *, shadow=False):
     if areas:
         areas = "\nProject areas:\n" + areas + "\n" if shadow else AREAS_SECTION.format(areas=areas)
     template = (SHADOW_PROMPT if shadow else SORT_PROMPT) + ROUTING_POLICY
-    return template.format(routes="\n".join(lines), task=task[:4000],
+    return template.format(routes="\n".join(lines), task=task[:limit],
                            uncertainty=("- handoff: true" if shadow else "- sure: false") + " when two routes fit about equally well.",
                            sensitive=PROTECTED if cfg["savings"]["unsure_hard_lower"] else SENSITIVE,
                            areas_key=', "areas": ["<area>"]' if areas else "", areas=areas)
@@ -233,12 +278,16 @@ def sort_prompt(task, cfg, *, shadow=False):
 def sort(task, cfg):
     """Ask the sorter, then its backup. Returns (answer dict or None, who answered or why not)."""
     prompt = sort_prompt(task, cfg)
-    return _ask_sorter(prompt, cfg, "route", lambda a: a.get("route") in cfg["routes"])
+    return _ask_sorter(prompt, cfg, "route", lambda a: _names_route(a, cfg))
 
 
-def _ask_sorter(prompt, cfg, what, usable):
+def _names_route(answer, cfg):
+    return isinstance(answer.get("route"), str) and answer["route"] in cfg["routes"]
+
+
+def _ask_sorter(prompt, cfg, what, usable, starts_at=None):
     """The sorter's first plan, then its backup, until one gives a usable JSON answer. Each call is noted, with its
-    tokens, in ~/.baton/sorter.jsonl; what says what it was for.
+    tokens, in ~/.baton/sorter.jsonl; what says what it was for, and starts_at which trial it was made for, if any.
     Returns (answer dict or None, the model that answered or what went wrong with each)."""
     problems = []
     for which in ("first", "backup"):
@@ -250,13 +299,13 @@ def _ask_sorter(prompt, cfg, what, usable):
         except tools.ToolMissing as e:
             problem = {"error": str(e)}  # unavailable before launch
         except BaseException as exc:
-            runs.log_sorter(cfg, p, what, None, None, outcome="interrupted" if isinstance(exc, KeyboardInterrupt) else "error",
+            runs.log_sorter(cfg, p, what, None, None, outcome="interrupted" if isinstance(exc, KeyboardInterrupt) else "error", starts_at=starts_at,
                             timing=dict(version=1, started=start, ended=measurements.now(), elapsed=time.monotonic() - tick))
             raise
         else:
             answer = _json_in(text)
             valid = isinstance(answer, dict) and usable(answer)
-            runs.log_sorter(cfg, p, what, tokens, problem, outcome="invalid" if not valid and not problem else None,
+            runs.log_sorter(cfg, p, what, tokens, problem, outcome="invalid" if not valid and not problem else None, starts_at=starts_at,
                             timing=dict(version=1, started=start, ended=measurements.now(), elapsed=time.monotonic() - tick))
             if valid:
                 return answer, p["model"]
@@ -280,9 +329,7 @@ def decide(task, cfg, answer, who, context=""):
         return _picked(cfg["default_route"], task, f"sorter unavailable ({who}); using the cheaper default")
 
     if answer.get("refuse"):
-        found = [{"rule": {"name": "a production action", "command": "run it yourself"}, "words": None}]
-        return {"route": None, "task": task, "refuse": found, "reason": f"{who}: {answer.get('reason', '')}",
-                "sorted": True, "would_route": answer["route"]}
+        return dict(_refused(task, answer, who), would_route=answer["route"])
 
     best, other = answer["route"], answer.get("runner_up")
     reason = f"{who}: {answer.get('reason', '').strip()}"
@@ -304,6 +351,11 @@ def decide(task, cfg, answer, who, context=""):
     chosen = pick((best, other), key=lambda name: routes[name]["cost"])
     side = "stronger (sync/auth/payments)" if sensitive else "cheaper"
     return dict(_picked(chosen, task, f"{who} unsure between {best} and {other}, took the {side} one"), unsure=dict(unsure, took=chosen))
+
+
+def _refused(task, answer, who):
+    found = [{"rule": {"name": "a production action", "command": "run it yourself"}, "words": None}]
+    return {"route": None, "task": task, "refuse": found, "reason": f"{who}: {answer.get('reason', '')}", "sorted": True}
 
 
 def _picked(route, task, reason):

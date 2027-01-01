@@ -5,7 +5,7 @@ for you and the last things said, all cut short. You can change it before you se
 """
 import re
 
-from . import checklist, reviewed, watch
+from . import checklist, reviewed, uploads, watch
 
 MOST = 1900      # tokens, by the careful estimate below
 JOBS, MESSAGES = 5, 6
@@ -96,6 +96,8 @@ def waiting(chat, found, cards, cut):
             out.append(f"Not started yet: {cut(m['task'], 160)}")
         elif m["kind"] == "refused" and not m.get("done"):
             out.append(f"Baton refused this, and only the person can allow it: {cut(m['task'], 160)}")
+        elif m["kind"] == "upload" and m["state"] in uploads.OPEN:
+            out.append(f"A picture that isn't live yet, with its button in that chat: {cut(m['name'], 60)} to {cut(m['to'], 120)}")
     return (["(Older ones are left out.)"] if len(out) > 6 else []) + out[-6:]
 
 

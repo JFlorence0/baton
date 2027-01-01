@@ -35,6 +35,8 @@ def texts(m, names):
         out = [("job", names.get(m["job"])), ("job", m["task"])]
     elif kind in ("refused", "held", "failed"):  # never started, so its title is only here
         out = [("job", m.get("task")), ("other", m.get("text"))]
+    elif kind == "upload":
+        out = [("other", m.get(k)) for k in ("text", "file", "public")]
     else:
         out = [(kind if kind in ("you", "chat") else "other", m.get("text"))]
     if m.get("carried"):

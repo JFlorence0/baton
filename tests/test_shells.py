@@ -24,7 +24,7 @@ class ProjectShell(unittest.TestCase):
             Path(folder).mkdir()
         self.site = site = app.App.__new__(app.App)
         site.lock, site.gate = threading.RLock(), threading.Lock()
-        site.closing, site.doing = False, 0
+        site.closing, site.doing, site.moved = False, 0, threading.Event()
         site.watch = mock.Mock()
         site.watch.runs.return_value = []
         site.settings = dict(project=self.a, added=[self.a, self.b], picked=[self.a, self.b])

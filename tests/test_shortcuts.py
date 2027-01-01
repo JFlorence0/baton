@@ -75,7 +75,7 @@ class Shortcuts(chat_fixture.ChatPage):
         path = self.files[0]
         cfg = self.page.watch.config(str(self.project))
         self.cloud.side_effect = lambda tool: str(FAKES / tool)
-        self.scenario(review=[trial_fixture.judge()])
+        self.scenario(review=[trial_fixture.judge()], codex=["sort:bulk"])  # the trial asks whether it's sensitive
         chat = self.post("send", shortcut=self.request([path]), keep=False)["chat"]
         self.assertEqual(self.ended(chat)[-1]["kind"], "job")
         args = cli.parser().parse_args(self.spawn.call_args.args[0])

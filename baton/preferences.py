@@ -144,9 +144,14 @@ def start_range(identity):
 def faster(cfg, *, task, route, files, handling, model, hosted_plan, window=None):
     """("local" or "hosted", why), or (None, why) without enough comparable evidence. hosted_plan is the model
     and effort that would be dispatched: another hosted model's times say nothing about it."""
+    # Worker rows name the model and effort. Chat rows also include the provider.
+    worker = f"{model} default"
+    chat = f"ollama:{worker}"
+    current = config.local_plan(cfg)
     rows = [r for r in comparisons(cfg)
             if (r["type"], r["route"], r["files"], r["handling"]) == (task, route, files, handling)
-            and (handling != "trial" or r["window"] == window) and model in r["model"] and r["hosted_plan"] == hosted_plan
+            and (handling != "trial" or r["window"] == window) and r["hosted_plan"] == hosted_plan
+            and chat == current and r["model"] in (worker, chat)
             and min(r["time"]["n"], r["hosted_time"]["n"]) >= trial.COMPARE_LEAST]
     if not rows:
         return None, f"there aren't yet {trial.COMPARE_LEAST} comparable finished results for both Qwen and a hosted model"
@@ -173,11 +178,32 @@ def _trial_window(cfg):
     return trial._utc(config.trial_window(cfg["qwen_trial"])[0])
 
 
+def kept_hosted(cfg, project, choice, plan_text="", part=False):
+    """for_job's note when Fastest keeps this trial job hosted even if the sorter clears it, from whichever hosted slot it
+    starts. None when Qwen could still get it. Looked at before the sorter is paid for that answer."""
+    from . import engine
+
+    if choice["routing_policy"]["mode"] != "fastest":
+        return None
+    want = {"exact_replacement": choice.get("exact_replacement"), "sensitive": choice["sensitive"]}
+    route, notes = cfg["routes"][choice["route"]], []
+    for key in config.hosted_slots(cfg, route):
+        if engine.unfit(config.plan(route[key], cfg), want):
+            continue  # it can't start there
+        _, note = for_job(cfg, project, dict(choice, sorter_sensitive=False), want, key, plan_text, part)
+        if not note or not note["skip_local"]:
+            return None
+        notes.append(note)
+    return notes[0] if notes else None
+
+
 def for_job(cfg, project, choice, want, key, plan_text="", part=False):
     """(the route slot to start on, what to note about the preference or None). key is Auto's slot.
     The note is {"note": text, "skip_local": bool}. skip_local keeps an eligible trial job hosted."""
     from . import engine
 
+    if choice.get("kept_hosted"):
+        return key, choice["kept_hosted"]  # settled before the sorter was asked, so without its answer
     mode = (choice.get("routing_policy") or {}).get("mode", "auto")
     if mode == "auto":
         return key, None
@@ -196,7 +222,7 @@ def for_job(cfg, project, choice, want, key, plan_text="", part=False):
     if trial.active(cfg):
         # The trial alone decides whether Qwen may try: a preference can't enroll a job or widen its paths.
         scope, excluded = trial.worker_scope(cfg, state)
-        local = config.plan(trial.QWEN, cfg)
+        local = config.plan(config.local_plan(cfg), cfg)
         why = (trial.EXCLUSION_REASONS.get(excluded, excluded) if not scope else engine.unfit(local, want))
         if why:
             return noted(f"{name} couldn't use Qwen: {why}") if mode == "prefer_qwen" else (key, None)
@@ -252,7 +278,7 @@ def for_chat(cfg, chat, turn, task, excluded):
                  or cfg["sensitive_words"] and router.sensitive_words(turn.get("text", ""), cfg))
     local = None
     if task:
-        local = config.plan(cfg["simple_chat"] if task == "simple_chat" else trial.QWEN, cfg)
+        local = config.plan(cfg["simple_chat"] if task == "simple_chat" else config.local_plan(cfg), cfg)
     elif slot and not sensitive:
         local = slots[slot]
     problem = None

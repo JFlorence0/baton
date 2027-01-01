@@ -4,7 +4,7 @@ import subprocess
 from datetime import timedelta
 from unittest import mock
 
-from helpers import FAKES, ROOT
+from helpers import FAKES, LOCAL, LOCAL_MODEL, ROOT
 from test_ollama_chat import ChatPage
 from test_ollama_protocol import end, frame, read, stream
 from test_ollama_workers import SHOW, calls, done
@@ -47,8 +47,8 @@ class TrialIntegration(ChatPage):
         local_launches = []
         ollama_command = tools.ollama_command  # ChatPage uses its own offline chat transport.
 
-        def offline_worker_or_shadow(model, project=None, *args, **kwargs):
-            command = ollama_command(model, project, *args, **kwargs)
+        def offline_worker_or_shadow(model, settings, project=None, *args, **kwargs):
+            command = ollama_command(model, settings, project, *args, **kwargs)
             local_launches.append("shadow" if project is None else "worker")
             steps = ([done(json.dumps(dict(PROPOSAL, route="hard")))] if project is None else
                      [calls(("edit_file", dict(path=target, old="", new="A clear introduction."))),
@@ -61,7 +61,7 @@ class TrialIntegration(ChatPage):
         def dispatch(task, targets):
             choice = router.choose(task, cfg, "feature")
             self.assertFalse(choice["refuse"])
-            choice["touches"] = targets
+            choice.update(touches=targets, sorter_sensitive=False)
             self.assertEqual(engine.start(cfg, self.project, choice), 0)
             return self.state()
 
@@ -78,7 +78,7 @@ class TrialIntegration(ChatPage):
             local.side_effect = ollama_command
             chat = self.say(ASK)
             reply = self.ended(chat)[-1]
-            self.assertEqual(reply["model"], trial.QWEN)
+            self.assertEqual(reply["model"], LOCAL)
             self.assertEqual(qwen_log.read(self.project)["occurrences"], {})
             self.assertEqual(reply["text"], ANSWER + "\n\nSources: docs/release.md:2-4, deploy.sh:1-2")
             self.assertFalse((self.project / "unexpected-execution").exists())
@@ -93,7 +93,7 @@ class TrialIntegration(ChatPage):
             failure, = qwen_log.read(self.project)["occurrences"].values()
             self.assertEqual((failure["takeover"], failure["final_result"]), ("finished", "finished"))
             self.assertEqual(failure["baton_fingerprint"], update.RUNNING)
-            self.assertEqual(failure["confirmed_model"], "qwen3.8:27b")
+            self.assertEqual(failure["confirmed_model"], LOCAL_MODEL)
             self.assertIsNone(failure["ollama_version"])
             self.assertEqual(handoff(self.calls("chat")[-1])["grade"], event["judgment"])
 

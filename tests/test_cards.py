@@ -3,6 +3,8 @@ import json
 import os
 import subprocess
 import unittest
+
+from helpers import LOCAL_MODEL
 from unittest import mock
 
 import app_helpers
@@ -183,7 +185,7 @@ class Journey(unittest.TestCase):
     def test_the_sorter_the_queue_and_a_takeover_are_told_in_order(self):
         calls = [dict(run="run", project="/p", what="route", tool="codex", model="small", outcome="ok",
                       timing=dict(started=100, ended=101))]
-        state = record(attempt("ollama", "qwen3.8:27b", 144, 150, "checks_failed"),
+        state = record(attempt("ollama", LOCAL_MODEL, 144, 150, "checks_failed"),
                        attempt("codex", "gpt", 151, 190))
         state["timing"]["local"] = dict(queued=102, started=144, ended=150)
         said = told(progress.journey(state, "done", calls))

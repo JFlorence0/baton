@@ -131,7 +131,8 @@ A plain walk through one run, then where each part lives.
      backup is `stop` and has no `escalate` stops instead, and `baton continue` can pick it up.
    - **Something isn't there:** the worker names a tool, browser, database or permission on a `MISSING:` line, or its reason for not
      finishing clearly says so (`isnt_there` in `workers.py`). The run ends as not finished, with `missing` in `state.json`. No retry and no
-     stronger model. `baton continue` carries on in the same session and tells the worker to look again.
+     stronger model. `baton continue` carries on in the same session and tells the worker to look again. Tests that only Codex's sandbox
+     stops aren't this (see below).
    - **"Finished", but it isn't:** if a test that baton saw fail wasn't seen to pass since, or the worker marked a task as failed,
      the run ends as not finished, with exit code 1. Baton doesn't retry it by itself. Failures seen before the first edit don't count
      (`testruns.py` decides which commands are tests, and which later run covers which earlier one). If every task is done and the
@@ -139,12 +140,25 @@ A plain walk through one run, then where each part lives.
      needs the failing test or file to be known, and baton not to have seen it pass earlier in the run.
    - **Checks failed:** judged on the worker's final `CHECKS:` line, or else its last test run. A
      test that failed midway and later passed is fine; a test that already failed before any edit
-     is reported separately and not counted; `CAUSE_NOT_FOUND` counts as a failure. A test that
-     Codex's sandbox stopped (no network, not even localhost) didn't run: it counts as neither,
-     and goes on the "NOT run here" list with the worker's `NOT_RUN:` lines, until a later worker
-     runs the same command and it passes. The first
+     is reported separately and not counted; `CAUSE_NOT_FOUND` counts as a failure. The first
      failure is retried in the same session. After two, the route moves up to its `escalate`
      plan, or stops.
+   - **Tests Codex's sandbox stopped** (`blocked.py`, before all of the above). The sandbox has no network, not even localhost, and
+     refuses `ps`. Giving it network access wouldn't help with `ps`, which is setuid root, so its settings stay as they are. A test it
+     stopped counts as neither passed nor failed, and goes on the "NOT run here" list with the worker's `NOT_RUN:` lines.
+     - When those tests are all that's left, the job isn't missing anything and isn't unfinished, also if the worker wrote `MISSING:`
+       or `not finished`. Every reason it gave has to be about the sandbox stopping tests, and every open task on its list about running
+       them. If any isn't clearly that, the job stops as for something that isn't there.
+     - Baton then runs the tests itself, in the project folder and **outside the sandbox**: the ones it saw the sandbox stop, the ones
+       `codex_cant_run` names, and when the worker says the sandbox was in the way, the rest of its `NOT_RUN:` lines. That runs code
+       Codex wrote with your account's access to files and the network.
+     - The commands are a worker's text, so `permitted` in `test_commands.py` takes only one plain test command that `claude_allowed_tools`
+       allows, `claude_denied_tools` doesn't refuse and no `refuse` pattern matches. It never goes through a shell. Chaining, pipes, redirects,
+       substitutions, wildcards, settings in front and paths outside the project are refused. Each test gets 10 minutes and a small
+       environment without your keys. `baton stop` ends it too, with what it started.
+     - A pass needs exit code 0 and a count of passed tests. It's saved with the attempt as run by baton. A failure counts as failed
+       checks: the worker gets the output and carries on, within the same two tries. Failures seen before the first edit still don't
+       count. After later edits, baton runs its tests again. What it may not run, or what shows no result, stays on the list for you.
 
    **When the usage gap picked the plan**, both kinds of upgrade stay on that tool.
    If the usual upgrade uses the other tool, `plan_for` checks the first and backup of
@@ -169,13 +183,31 @@ A plain walk through one run, then where each part lives.
 
 ### Ollama subprocesses
 
-`ollama:<tag> default` selects Baton's bundled Python subprocess. It connects directly to
-`127.0.0.1:11434`, checks the installed tag and tool capability with `POST /api/show`, and
+`ollama:local default` resolves to the configured tag. Baton runs its bundled Python subprocess
+with one JSON settings argument immediately before the model name and uses the usual cleaned
+Ollama environment. The runner sends context as `options.num_ctx` and the configured model's
+non-null thinking setting as top-level `think`. The timeout controls each socket wait.
+Other tags share the context and timeout and use their own thinking defaults. The runner
+connects directly to `127.0.0.1:11434`, checks the installed tag and tool capability with
+`POST /api/show`, and
 consumes native NDJSON from `POST /api/chat`. Each tool round sends the assistant's tool calls
 back with the named tool results. The runner bounds waits, response sizes and tool rounds, and
 requires a successfully terminated stream and final answer. It keeps reasoning separate from
 the displayed answer. Worker attempts record the actual socket peer, path, returned model and
 completed stream count. Ollama has no subscription balance or remote session to resume.
+
+When a project uses Ollama, startup checks the configured local model with `POST /api/show`
+using a short socket timeout. The check sends no prompt and starts no model. If Ollama is
+unreachable or the tag is missing, Baton reports the problem and the install command without
+blocking hosted work.
+
+Completed streams can provide Ollama's generated token count (`eval_count`) and generation
+time in nanoseconds (`eval_duration`). When every completed stream provides these figures
+and total generation time is positive, Baton divides the total tokens by that time in seconds
+to report tokens per second.
+The saved attempt also records the model, thinking setting, elapsed time, result and whether
+hosted work took over. The job log and `baton show` display the figures and any fallback
+destination and reason.
 
 Page chat rebuilds the prompt from saved messages and uses the project reader. Planning has
 read-only tools. Worker edits are confined to the project, and approved commands run only if
@@ -308,14 +340,15 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 - **Reports.** Once a second the app looks at the jobs its chats started. One that ended gets its report posted once, also
   if it ended while the app was closed. One that never became a run is shown as refused, held back or
   failed, from baton's exit code and words. `--reviewed` is added only by your button, and only to a task baton refused in that chat.
-- **S3 uploads** (`uploads.py`). The refusal card offers individual files from the saved request and
-  shows its single S3 destination. The server checks the selection against that request and records
-  the click on the refusal. The queued step passes its reference to the starting job once. A balance
-  hold can carry it forward before a run exists. The internal `--s3-approval` argument identifies
-  the chat. The child checks the project, assigned job ID, exact task and saved approval before
-  storing the scope in the run. Each worker and takeover gets that scope. Plans and separate
-  repairs get no exception. A missing permission, network or credential stops the approved job
-  with the blocker shown, without an automatic repair. Tool settings and credentials stay unchanged.
+- **S3 uploads** (`uploads.py`, `s3.py`). Baton keeps a private copy in the chat's folder for the preview, the upload and the
+  check. If the picture or public address changed before your click, the card is refreshed for you to look at again.
+  Baton saves the click as a change to the card, with a terminal ID, before starting `aws s3api put-object`. The terminal
+  runner starts your login shell and passes the command as separate arguments. The shell runs `exec "$@"`, so it doesn't
+  parse the file name as shell text. The literal `--if-none-match *` makes S3 itself refuse to overwrite. Only **Replace it**
+  leaves it out. After a send, or if S3 says there's already a file, Baton fetches the public address over HTTPS and compares
+  every byte with the kept copy. Only a match makes the card live and lets waiting jobs go ahead. After a restart, Baton
+  follows the saved terminal or resumes checking the public address, without starting another upload. If it lost track of
+  the terminal, the card lets you check again. Models get the card's state and never see the AWS output.
 - **Sounds and notifications** (`sounds.py`). Once a second the server compares every run, and every background job that never
   became one, with how it was a second before. How things were when the app started is the starting point, so nothing older is heard.
   What stopped is held for 2 seconds, then told together. The server plays it with `afplay`; without that, the page makes a tone.
@@ -497,11 +530,15 @@ still unverified.
 | `baton/chatsize.py` | How much a chat re-reads, when to suggest a new one and why, and the averages in `baton stats`. |
 | `baton/carry.py` | The "Carried over" note a new chat starts with. |
 | `baton/pictures.py` | Pictures: what counts as one, their names, and uploads waiting for their message. |
+| `baton/s3.py` | Which pictures and destinations are allowed, the AWS arguments, and checking the public copy. |
+| `baton/uploads.py` | The app's upload cards, what their buttons do, following uploads across restarts, and jobs waiting for pictures. |
 | `baton/reader.py` | The chat's only tool: list, read and search one project's files, and look at its git. |
 | `baton/launch.py`, `baton/signin.py` | Only one app at a time and opening its page; the key, the cookie and the codes. |
 | `baton/background.py`, `baton/starter.py`, `baton/update.py` | Starting at login on a Mac, what macOS allows, and restarting with new code. |
 | `baton/sounds.py` | The app's sounds, and what its notifications say. |
 | `baton/watch.py` | What the app shows about runs: the list, one job's timeline, what you can do to it. |
+| `baton/blocked.py` | Tests Codex's sandbox stopped: whether they're all that's left of a job, and which ones baton runs itself. |
+| `baton/test_commands.py` | Which test commands baton may run itself, and running one without a shell. |
 | `baton/jobs.py` | Background jobs: starting one detached, and stopping a run with its worker. |
 | `baton/limits.json`, `limits.py` | The usage-limit wording for each tool, Grok's "too many requests" wording, and the code that matches them. |
 | `docs/logo/` | The logo in four colors. The app uses slate: the logo with no background, for light and dark, as the tab icon and in the header when that's the title bar, and `baton-icon.png` for the Dock, with two smaller sizes made from it. |

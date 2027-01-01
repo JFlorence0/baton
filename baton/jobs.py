@@ -149,8 +149,8 @@ def local_gone(att):
 
 
 def stop_reviewer(state):
-    """Stop the reviewer of a run, if one is going. True if it was."""
-    reviews = [*(state.get("reviews") or []), state.get("trial_review") or {}, state.get("shadow_process") or {}]
+    """Stop the reviewer of a run, or a test baton runs for it itself, if one is going. True if it was."""
+    reviews = [*(state.get("reviews") or []), state.get("trial_review") or {}, state.get("shadow_process") or {}, state.get("check_process") or {}]
     return any([stop_worker(r) for r in reviews if r.get("state") == "running"])
 
 
@@ -305,7 +305,7 @@ def stop(run):
     except (OSError, ValueError):
         return True, f"stopped {run.id}."
     if run.state["status"] == "running":  # it couldn't save that itself
-        from . import local_queue
+        from . import local_log, local_queue
         local_queue.interrupted(run.state, "stopped")
         stop_reviewer(run.state)  # one it started after the run was read above
         cut = [r for r in run.state.get("reviews") or [] if r.get("state") == "running"]
@@ -329,6 +329,8 @@ def stop(run):
         from . import qwen_log, trial
         trial.interrupt_shadow(run)
         trial.interrupt_worker(run)
+        if run.state["attempts"]:
+            local_log.finish(run.state["attempts"][-1])
         run.state["status"], run.state["message"] = stopped(run)
         measurements.terminal(run.state, run.state["status"])
         trial.record_takeovers(run.state, run.state["status"])
@@ -348,7 +350,7 @@ def left(run):
     that has ended. A program that left its group before the one that started it ended can't be found any more, so note first, stop
     then. "ours" is False for one that may only share the group, like the other end of a pipe in a terminal."""
     s, background = run.state, who(run.id)
-    reviews = [*(s.get("reviews") or []), s.get("trial_review") or {}, s.get("shadow_process") or {}]
+    reviews = [*(s.get("reviews") or []), s.get("trial_review") or {}, s.get("shadow_process") or {}, s.get("check_process") or {}]
     own = {r.get("pid") for r in reviews} | {background.get("pid")}  # who had a process group of their own
     leaders = [{"pid": x.get("pid"), "started": x.get("pid_started")} for x in [s, *s["attempts"], *reviews]] + [background]
     leaders = {p["pid"]: p for p in leaders if isinstance(p.get("pid"), int) and p.get("started")}
@@ -393,7 +395,7 @@ def confirm_stopped(run):
     """Fail closed before the page lets dependent work proceed."""
     state = run.state
     records = [state, *state["attempts"], *(state.get("reviews") or []),
-               state.get("trial_review") or {}, state.get("shadow_process") or {}]
+               state.get("trial_review") or {}, state.get("shadow_process") or {}, state.get("check_process") or {}]
     for record in records:
         if record.get("local_session") and not local_gone(record):
             raise ValueError("The local worker or a subprocess may still be running.")

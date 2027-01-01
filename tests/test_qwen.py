@@ -9,7 +9,7 @@ from unittest import mock
 
 from app_helpers import wait_for
 from browser import Browser
-from helpers import FAKES, ROOT, BatonTest
+from helpers import FAKES, LOCAL_MODEL, OTHER_MODEL, ROOT, BatonTest
 from sidebar_helpers import Made
 from test_dashboard import CHROME
 from test_ollama_chat import ChatPage
@@ -18,8 +18,8 @@ from test_ollama_protocol import end, frame, stream
 sys.path.insert(0, str(ROOT))
 from baton import app, config, dashboard, engine, watch
 
-QWEN = ("ollama", "qwen3.8:27b")
-OTHER = ("ollama", "qwen3.8:8b")
+QWEN = ("ollama", LOCAL_MODEL)
+OTHER = ("ollama", OTHER_MODEL)
 CLOUD = ("codex", "gpt-6-luna")
 LOCAL = f"ollama:{QWEN[1]} default"
 
@@ -40,10 +40,14 @@ class QwenJobs(Made, BatonTest):
                          started="2026-01-01T12:00:00", plan="first", files=[], tests=[]) for tool, model in workers]
         self.make_run(name, "Private task", status, attempts=attempts, **fields)
 
-    def counts(self, finished, rerouted, chat_replies=0, chat_rerouted=0):
+    def counts(self, finished, rerouted, chat_replies=0, chat_rerouted=0, *, other=0):
         plans = self.page.state({})["plans"]
         self.assertEqual([p["tool"] for p in plans], ["claude", "codex", "qwen"])
         local = finished + chat_replies
+        models = [dict(model=OTHER_MODEL, local=other, rerouted=0)] if other else []
+        if local - other or rerouted + chat_rerouted:
+            models.append(dict(model=LOCAL_MODEL, local=local - other, rerouted=rerouted + chat_rerouted))
+        self.assertCountEqual(plans[-1].pop("models"), models)
         self.assertEqual(plans[-1].pop("scorecard")["rows"], [])  # handled locally isn't the same as graded
         self.assertEqual(plans[-1], dict(tool="qwen", name="Qwen", jobs_finished=finished, jobs_rerouted=rerouted,
                                         chat_replies=chat_replies, chat_rerouted=chat_rerouted,
@@ -80,13 +84,13 @@ class QwenJobs(Made, BatonTest):
         self.page.select_project(str(other))
         self.counts(0, 0)
 
-    def test_no_assignments_and_grok_stays_on_the_dashboard(self):
+    def test_another_local_tag_counts_and_grok_stays_on_the_dashboard(self):
         self.job("waiting", status="needs_decision")
         self.job("cloud-only", CLOUD, CLOUD)
         self.job("another-tag", OTHER)
         self.job("another-tool", ("codex", QWEN[1]))
         self.job("grok", ("grok", "grok-4.7"))
-        self.counts(0, 0)
+        self.counts(1, 0, other=1)
         cards = dashboard.plan_cards(self.page.watch.runs(), self.page.watch.config(str(self.project)), time.time())
         self.assertEqual([p["tool"] for p in cards], ["claude", "codex", "grok"])
 
@@ -163,9 +167,9 @@ class QwenJobs(Made, BatonTest):
         self.reply(self.saved_chat(other))
         deleted = self.saved_chat(self.project)
         self.reply(deleted)
-        self.counts(1, 1, 3)
+        self.counts(1, 1, 4, other=1)
         self.page.delete({"chats": [{"id": deleted["id"]}]})
-        self.counts(1, 1, 2)
+        self.counts(1, 1, 3, other=1)
         self.assertNotIn("Private chat reply", json.dumps(self.page.state({})))
 
         self.page.select_project(str(other))
@@ -173,9 +177,9 @@ class QwenJobs(Made, BatonTest):
         self.page.chats.close()
         self.page = app.App(self.project)
         self.addCleanup(self.page.chats.close)
-        self.counts(1, 1, 2)
+        self.counts(1, 1, 3, other=1)
         self.page.restore({"chats": [deleted["id"]]})
-        self.counts(1, 1, 3)
+        self.counts(1, 1, 4, other=1)
 
     @unittest.skipUnless(CHROME, "needs Chrome or Chromium to run the page")
     def test_top_bar_and_open_details_refresh_together(self):
@@ -225,6 +229,7 @@ class QwenJobs(Made, BatonTest):
         self.assertIn("2 jobs finished", page.js(detail))
         self.assertEqual(page.js(detail).count("1 rerouted"), 2)
         self.assertIn("10 of 12 handled locally", page.js(detail))
+        self.assertIn(f"{LOCAL_MODEL} · 10 local · 2 rerouted", page.js(detail))
         self.assertIn("83%", page.js(detail))
         self.assertNotIn("Private task", page.js(detail))
         for box in ("#usage", "#usage-more"):

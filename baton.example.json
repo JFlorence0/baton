@@ -1,5 +1,5 @@
 {
-  "_about": "Generic baton config. A project's own .baton.json is laid on top of this: its top-level keys replace these, except 'refuse', where the project's rules come first and these still apply, and 'balance', 'chat_size', 'savings' and 'review', where the project's settings replace only the ones it names.",
+  "_about": "Generic baton config. A project's own .baton.json is laid on top of this: its top-level keys replace these, except 'refuse', where the project's rules come first and these still apply, and 'balance', 'chat_size', 'savings', 'review' and 'local_model', where the project's settings replace only the ones it names.",
 
   "routes": {
     "hard":    {"use_for": "sync, auth, payments, hard bugs, large features across several parts of the system", "first": "opus high",     "backup": "gpt-6.3-astra high", "cost": 5, "balance": "no"},
@@ -24,13 +24,18 @@
   "areas": {},
 
   "sorter": {"first": "gpt-6-luna low", "backup": "haiku low"},
-  "_ollama_how": "Ollama is opt-in. Use ollama:qwen3.8:27b default in a worker slot or chat pair with that tag installed locally and Ollama running at 127.0.0.1:11434. Replace the plan string to switch back. A project's routes object replaces this entire route table. See Ollama in the README.",
+  "_local_model_how": "The local Ollama model. Change name to swap models. A project's .baton.json may override any key, BATON_LOCAL_MODEL overrides the name, and 'ollama:local default' means this model.",
+  "local_model": {"name": "qwen4:35b-a3b-nvfp4", "context": 32768, "thinking": "low", "timeout": 180},
+  "_ollama_how": "Ollama is opt-in. Use ollama:local default in a worker slot or chat pair with the local_model tag installed locally and Ollama running at 127.0.0.1:11434. Replace the plan string to switch back. A project's routes object replaces this entire route table. See Ollama in the README.",
   "_chat_how": "The models you talk to in `baton app`. When the first hits its limit, the backup carries on from the saved conversation. Claude, Codex or Ollama.",
   "chat": {"first": "sonnet medium", "backup": "gpt-6.2-sol medium"},
-  "_simple_chat_how": "Optional Ollama plan for standalone knowledge questions, like 'ollama:qwen3.8:27b default'. If it fails, the chat pair answers. Leave null to use the pair for every message.",
+  "_simple_chat_how": "Optional Ollama plan for standalone knowledge questions, like 'ollama:local default'. If it fails, the chat pair answers. Leave null to use the pair for every message.",
   "simple_chat": null,
   "_qwen_trial_how": "Opt in from a project's own .baton.json with starts_at (UTC), writing_paths and frontend_paths, and if you like bulk_paths (renames and text swaps) and code_paths (small code changes). \"sampled_review\": true adds a pilot in which Codex grades only one in five exact replacements once 30 in a row have passed; it is false unless you set it. Leave null to opt out. See 30-day Qwen trial in the README.",
+  "_quick_repair_how": "Optional boolean inside qwen_trial, off by default. Set quick_repair to true only for a full-grade trial with bulk_paths and sampled_review off. Set a Local wait limit on the request. Every eligible omitted exact document edit gets one correction within the original budget. Compare with matched earlier handoffs while off. Grading and takeovers still use hosted plans.",
   "qwen_trial": null,
+  "_upload_destinations_how": "Where pictures may be uploaded on S3. Set it in a project's own .baton.json; anything put here is ignored. Each entry has a prefix, which is the S3 bucket and folder uploads go into, and a public_address, which is the web address where that same folder can be seen. For a bucket called example-bucket: {\"prefix\": \"s3://example-bucket/blog/\", \"public_address\": \"https://example-bucket.s3.us-east-2.amazonaws.com/blog/\"}. Both end in /. Use the bucket's real region in the address, since a redirect counts as not live: \"aws s3api get-bucket-location --bucket NAME\" says it, and null means us-east-1. Add \"cache_control\": \"public, max-age=86400\" if your files need that header. When more than one prefix fits, the longest wins. Leave the list empty to allow no uploads.",
+  "upload_destinations": [],
   "_chat_size_how": "When `baton app` suggests a new chat, in tokens the model re-reads with each message. From tip_from: when the work is finished, or the last message was more than away_minutes ago. Over warn_over: always, as a warning. Over firm_over: in firmer words.",
   "chat_size": {"tip_from": 50000, "warn_over": 120000, "firm_over": 200000, "away_minutes": 60},
   "sensitive_words": ["sync", "auth", "login", "log in", "sign in", "password", "token", "oauth", "payment", "billing", "subscription", "checkout", "stripe", "refund", "invoice"],

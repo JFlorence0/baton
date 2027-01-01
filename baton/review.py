@@ -161,6 +161,7 @@ def _untested(state):
                 ran = False
             elif action.get("test") and not next(tests, {}).get("blocked"):
                 ran = True
+        ran = ran or any(t.get("outside") for t in att["tests"])  # baton ran it after the worker's last edit
     return not ran
 
 
@@ -389,7 +390,7 @@ def _read_only(record, plan, cfg, instructions, message, files=(), *, run=None, 
     finished, interrupted, late = threading.Event(), threading.Event(), threading.Event()
     acted = completed = failed = False
     with tempfile.TemporaryDirectory(prefix="baton-review-") as desk, tempfile.TemporaryFile("w+", errors="replace") as stderr:
-        cmd = tools.chat_command(plan, project, instructions, shown=files, files_only=True)
+        cmd = tools.chat_command(plan, project, instructions, cfg, shown=files, files_only=True)
         sent = tools.stdin_for(plan, message, files)
         if cancelled and cancelled():
             return _skip(record, "interrupted")

@@ -16,13 +16,13 @@ SETTINGS = {"starts_at": "2026-12-31T00:00:00Z", "writing_paths": ["notes/"], "f
 class Replay(Made, BatonTest):
     def setUp(self):
         super().setUp()
-        self.make_run("doc", "Shorten docs/a.md", route="docs")
-        self.make_run("page", "Tidy web/src/webcal/a.py", route="small")
-        self.make_run("note", "Shorten notes/a.md", route="docs")
-        self.make_run("login", "Change the login in docs/a.md", route="hidden-from-this-config")
+        self.make_run("doc", "Shorten docs/a.md", route="docs", sorter_sensitive=False)
+        self.make_run("page", "Tidy web/src/webcal/a.py", route="small", sorter_sensitive=False)
+        self.make_run("note", "Shorten notes/a.md", route="docs", sorter_sensitive=False)
+        self.make_run("login", "Change the login in docs/a.md", route="hidden-from-this-config", sorter_sensitive=False)
         self.make_run("hard", "Shorten docs/a.md", route="hard")
-        self.make_run("binned", "Secret one in docs/a.md", binned=True)
-        self.make_run("cleared", "Secret two in docs/a.md", cleared=1)
+        self.make_run("binned", "Secret one in docs/a.md", binned=True, sorter_sensitive=False)
+        self.make_run("cleared", "Secret two in docs/a.md", cleared=1, sorter_sensitive=False)
 
     def snapshot(self):
         """Contents, times and permissions of everything in Baton's home and the project."""
@@ -75,8 +75,8 @@ class Replay(Made, BatonTest):
         other = (self.tmp / "other").resolve()
         other.mkdir()
         (other / ".baton.json").write_text("{}")
-        self.make_run("other-doc", "Shorten docs/private-other.md", project=other)
-        self.make_run("disappearing", "Shorten docs/private-deleted.md")
+        self.make_run("other-doc", "Shorten docs/private-other.md", project=other, sorter_sensitive=False)
+        self.make_run("disappearing", "Shorten docs/private-deleted.md", sorter_sensitive=False)
         self.make_chat("bin-me", "Delete this chat", jobs=["disappearing"])
         with mock.patch.dict(os.environ, self.env(), clear=True):
             page = app.App(self.project.resolve())
@@ -126,11 +126,11 @@ class Replay(Made, BatonTest):
             self.assertTrue(out.startswith("baton: "), out)
 
     def test_a_missing_or_broken_project_still_counts(self):
-        self.make_run("moved", "Shorten docs/b.md", project=str(self.tmp / "moved"))
+        self.make_run("moved", "Shorten docs/b.md", project=str(self.tmp / "moved"), sorter_sensitive=False)
         broken = self.tmp / "broken"
         broken.mkdir()
         (broken / config.PROJECT_FILE).write_text("{")
-        self.make_run("broken", "Shorten docs/b.md", project=str(broken))
+        self.make_run("broken", "Shorten docs/b.md", project=str(broken), sorter_sensitive=False)
         with mock.patch.dict(os.environ, self.env(), clear=True):
             found = replay.count()
         self.assertEqual({job["id"] for job in found["allowed"]}, {"doc", "page", "moved", "broken"})

@@ -19,8 +19,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import background, card, chats, checklist, commands, config, copied,dashboard, dots, gitcard, jobs, launch, onward, pictures, runs, shells, signin, sounds, starter, terminals, tools, trial, update, usage, watch
+from . import background, card, chats, checklist, commands, config, copied,dashboard, dots, gitcard, jobs, launch, onward, pictures, replay, runs, shells, signin, sounds, starter, terminals, tools, trial, update, usage, watch
 from .chats import No
+from . import benchmark, posttests
 from .config import ConfigError
 from .pictures import NotAPicture
 
@@ -221,12 +222,12 @@ class App:
     # What the page shows
     def listed(self, run, status, handled):
         """One job for a list, with its dot. handled: the ones baton sees to itself."""
-        j = dict(self.watch.brief(run, status), handled=run.id in handled)
+        j = dict(self.watch.brief(run, status), handled=run.id in handled or watch.finished_interruption(run, status))
         return dict(j, dot=dots.of(j, self.opened(run)))
 
     def state(self, _):
         project = self.project
-        report = trial.Report(self.watch.config_or_example(project))
+        report = trial.Report(self.watch.config_or_example(project), compare=True)
         with self.chats.lock:  # so a chat deleted right now takes its jobs along
             whole, every, mine = self.watch.runs(), self.chats.runs(), self.chats.jobs()  # whole: also the runs of deleted chats
             chat_activity = self.chats.chat_activity(project, watch.QWEN_CHAT, report)
@@ -257,6 +258,8 @@ class App:
             except ConfigError as e:
                 problem = f"This project's settings have a mistake, so nothing can start: {e}"
         plans, thresholds = self.watch.plans(project or "", every, report=report, **chat_activity)
+        if project and not problem and (experiments := benchmark.latest(report.cfg)):
+            plans[-1]["scorecard"]["benchmarks"] = experiments
         others = [j for j in reversed(here.values()) if j["id"] not in mine]
         rest = [j for j in others if not in_sight(j)]
         listed = self.chats.listed(project, here, whole)
@@ -271,7 +274,7 @@ class App:
                 "news": self.bell.told(), "chime": self.bell.chime,
                 "sounds": dict(self.settings["sounds"], names=sounds.NAMES, by="server" if sounds.player() else "page"),
                 "chats": listed, "deleted": self.chats.deleting.listed(project), "other": [j for j in others if in_sight(j)],
-                "done": {"count": len(rest), "failed": sum(j["status"] in watch.NEEDS_YOU and not j["dismissed"] for j in rest), "dot": dots.first(j["dot"] for j in rest)},
+                "done": {"count": len(rest), "failed": sum(j["status"] in watch.NEEDS_YOU and not (j["dismissed"] or j["handled"]) for j in rest), "dot": dots.first(j["dot"] for j in rest)},
                 "picked": self.picked(known_projects), "picks": PICKS,
                 "projects": [{"path": p, "name": project_name(p), "needs": needs.get(p, 0), "running": going.get(p, 0), "dot": dots.first(shown.get(p, ()))} for p in known_projects]}
 
@@ -287,6 +290,13 @@ class App:
         for project, report in reports.items():
             report.jobs(watch.countable(project, every))
         return trial.scorecard(list(reports.values()))
+
+    def eligible_jobs(self, query):
+        project = self.project
+        if not project or any(query.get(key, project) != project for key in ("project", "path")):
+            raise No("This preview is only available for the selected project.")
+        with self.chats.lock:
+            return replay.preview(project, self.chats.runs())
 
     def done(self, query):
         """The jobs behind "Show done", newest first: as many as its page has room for, and how many there are."""
@@ -346,6 +356,9 @@ class App:
     def stop_terminal(self, body):
         terminals.stop(terminals.only(body, "id"))
 
+    def keep_terminal(self, body):
+        terminals.keep_running(terminals.only(body, "id"))
+
     def terminal_again(self, body):
         return terminals.again(terminals.only(body, "id"))
 
@@ -357,8 +370,31 @@ class App:
             if self.closing or not self.project or body.get("project") != self.project:
                 raise No("This project is no longer open.")
             if action in ("open", "test"):
-                return self.shells.open(self.project, body, test=action == "test")
+                observe = None
+                if action == "test" and "job" in body:
+                    def observe(command):
+                        return self.observation(body, command)
+                return self.shells.open(self.project, body, test=action == "test", observe=observe)
             return self.shells.use(self.project, body, close=action == "close")
+
+    def observation(self, body, command, target=None):
+        run = self.watch.run(body.get("job"), self.project)
+        if not run or runs.gone(run.state) or os.environ.get("BATON_WORKER"):
+            raise No("Choose an available job in this project.")
+        return posttests.Observation(run, command, self.watch.config_or_example(self.project)["test_command_pattern"], target=target)
+
+    def report_test(self, body):
+        with self.lock:
+            if self.closing or not self.project or self.project != body.get("project"):
+                raise No("Choose a test in this project.")
+            field = "target" if "target" in body else "command"
+            if (set(body) != {"project", "job", field, "outcome"} or not isinstance(body[field], str)
+                    or not body[field] or body["outcome"] not in ("passed", "failed")):
+                raise No("Choose the test and whether it passed or failed.")
+            try:
+                self.observation(body, body.get("command", ""), body.get("target")).finish(reported=body["outcome"])
+            except (ValueError, OSError) as e:
+                raise No(f"Couldn't save this result. {e}")
 
     def close_shells(self):
         with self.lock:
@@ -371,8 +407,10 @@ class App:
             run = self.run(query.get("id"))
             chat = self.chats.jobs().get(run.id)
             job_part = self.chats.job_part(project, chat, run.id)
-        detail = self.watch.detail(run)
-        return dict(detail, chat=chat and {"id": chat["id"], "title": chat["title"]}, card=dict(detail["card"], job_part=job_part),
+            detail = self.watch.detail(run)
+            found = {r.id: r for r in self.watch.runs() if r.state["project"] == project}
+            finish_test = self.chats.finish_test_offer(chat, detail["card"], found)
+        return dict(detail, chat=chat and {"id": chat["id"], "title": chat["title"]}, card=dict(detail["card"], job_part=job_part, finish_test=finish_test),
                     dot=self.listed(run, watch.status_of(run), self.chats.onward.handled())["dot"])
 
     def changes(self, query):
@@ -380,10 +418,19 @@ class App:
         return {"diffs": card.changed_lines(self.run(query.get("id")))}
 
     def chat(self, query):
-        shown = self.chats.shown(self.project, query.get("id"))
-        found = {r.id: r for r in self.watch.runs() if r.state["project"] == self.project}
-        jobs_here = dict.fromkeys(m["job"] for m in shown["messages"] if m.get("job") in found)
-        return dict(shown, cards={job: self.watch.card(found[job]) for job in jobs_here})
+        with self.chats.lock:
+            project = self.project
+            shown = self.chats.shown(project, query.get("id"))
+            chat = self.chats.get(project, shown["id"])
+            found = {r.id: r for r in self.watch.runs() if r.state["project"] == project}
+            jobs_here = dict.fromkeys(m["job"] for m in shown["messages"] if m.get("job") in found)
+            cards = {job: self.watch.card(found[job]) for job in jobs_here}
+            for c in cards.values():
+                c["finish_test"] = self.chats.finish_test_offer(chat, c, found)
+            for part in (shown["parts"] or {}).get("parts", []):
+                if offer := part.get("finish_test"):
+                    part["finish_test"] = cards.get(offer["job"], {}).get("finish_test")
+            return dict(shown, cards=cards)
 
     def copy(self, query):
         """The text the copy icon of a job, a plan or an old report copies. A job is read as it stands at the click."""
@@ -406,7 +453,12 @@ class App:
         chat = text_of(body, "chat") if body.get("chat") else None
         added = body.get("pictures") or []
         carried = {"from": text_of(body, "from"), **{k: text_of(body, name) if body.get(name) else "" for k, name in (("text", "note"), ("more", "more"))}} if body.get("from") else None
-        return {"chat": self.chats.send(self.project, chat, "" if added and not body.get("text") else text_of(body, "text"), body.get("direct") is True, added, carried, body.get("keep") is not False)}
+        if "shortcut" in body:
+            if body.get("text") or added or carried:
+                raise No("Send a file action by itself.")
+            return {"chat": self.chats.send(self.project, chat, "", False, keep=body.get("keep") is not False,
+                                            shortcut=body["shortcut"], policy=body.get("policy"))}
+        return {"chat": self.chats.send(self.project, chat, "" if added and not body.get("text") else text_of(body, "text"), body.get("direct") is True, added, carried, body.get("keep") is not False, policy=body.get("policy"))}
 
     def carry(self, query):
         return self.chats.carry(self.project, query.get("id"), self.address)
@@ -439,7 +491,8 @@ class App:
         self.chats.stop(self.project, text_of(body, "chat"))
 
     def override(self, body):
-        self.chats.yours(self.project, text_of(body, "chat"), text_of(body, "message"), "refused")
+        self.chats.yours(self.project, text_of(body, "chat"), text_of(body, "message"), "refused",
+                         approve_s3=body.get("approve_s3"))
 
     def start(self, body):
         self.chats.yours(self.project, text_of(body, "chat"), text_of(body, "message"), "held")
@@ -516,6 +569,14 @@ class App:
 
     def mark_part_done(self, body):
         self.chats.mark_part_done(body.get("project"), text_of(body, "job"))
+
+    def finish_tested(self, body):
+        if body.get("confirmed") is not True:
+            raise No("Confirm that you ran the tests and they passed.")
+        run = self.run(text_of(body, "job"))
+        if run.state["project"] != body.get("project"):
+            raise No("That job isn't in this project.")
+        self.chats.finish_tested(run, body.get("part"), body.get("revision"))
 
     def offered(self, body, what):
         run = self.run(body.get("job"))
@@ -682,20 +743,23 @@ class App:
                 time.sleep(0.5)
 
     READS = {"api/state": state, "api/git": git, "api/done": done, "api/search": search, "api/scorecard": scorecard, "api/job": job, "api/job/changes": changes, "api/chat": chat, "api/chat/carry": carry, "api/chat/undo": undo, "api/copy": copy, "api/commands": saved_commands,
-             "api/terminals": terminals, "api/terminals/output": terminal_output}
+             "api/scorecard/eligible": eligible_jobs, "api/terminals": terminals, "api/terminals/output": terminal_output}
     ACTS = {"api/project": choose, "api/project/pick": pick, "api/project/add": add, "api/background": set_login, "api/restart": restart, "api/sounds": set_sounds, "api/sounds/hear": hear, "api/chat/send": send, "api/chat/stop": quiet, "api/chat/part": part, "api/chat/rename": rename, "api/chats/delete": delete, "api/chats/restore": restore, "api/chats/forget": forget, "api/chat/leaving": leaving, "api/chat/undo": do_undo,
             "api/chat/override": override, "api/chat/start": start, "api/chat/control": control, "api/chat/decide": decide, "api/chat/migrated": migrated, "api/seen": see,
             "api/job/stop": stop, "api/job/answer": answer, "api/job/retry": retry, "api/job/handover": hand_over, "api/job/stronger": stronger, "api/job/dismiss": dismiss,
-            "api/job/mark-part-done": mark_part_done,
+            "api/job/mark-part-done": mark_part_done, "api/job/finish-tested": finish_tested,
+            "api/job/test-result": report_test,
             "api/provider": set_provider, "api/commands/save": save_command, "api/commands/delete": delete_command,
             "api/shell/open": lambda self, body: self.shell_action(body, "open"),
             "api/shell/test": lambda self, body: self.shell_action(body, "test"),
             "api/shell/exchange": lambda self, body: self.shell_action(body, "exchange"),
             "api/shell/close": lambda self, body: self.shell_action(body, "close"),
-            "api/terminals/start": start_terminal, "api/terminals/stop": stop_terminal, "api/terminals/again": terminal_again, "api/terminals/close": close_terminal}
+            "api/terminals/start": start_terminal, "api/terminals/stop": stop_terminal, "api/terminals/keep": keep_terminal,
+            "api/terminals/again": terminal_again, "api/terminals/close": close_terminal}
     ANYWHERE = ("api/project", "api/project/pick", "api/project/add", "api/background", "api/restart", "api/sounds", "api/sounds/hear",
                 "api/provider",
-                "api/commands/save", "api/commands/delete", "api/terminals/start", "api/terminals/stop", "api/terminals/again", "api/terminals/close")  # the ones that aren't about the project the page is showing
+                "api/commands/save", "api/commands/delete", "api/terminals/start", "api/terminals/stop", "api/terminals/keep",
+                "api/terminals/again", "api/terminals/close")  # the ones that aren't about the project the page is showing
 
     def act(self, path, body):
         if path not in self.ANYWHERE and body.get("project") != self.project:
@@ -781,7 +845,8 @@ class Handler(BaseHTTPRequestHandler):
             read = App.READS.get(url.path.lstrip("/"))
             if not read:
                 return self.json({"error": "There's nothing here."}, 404)
-            return self.json(read(self.server.app, asked))
+            with posttests.page_read():
+                return self.json(read(self.server.app, asked))
         except (No, NotAPicture) as e:
             return self.json({"error": str(e)}, 400)
         except (BrokenPipeError, ConnectionResetError):

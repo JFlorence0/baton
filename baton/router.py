@@ -11,8 +11,9 @@ reached. --reviewed (your override, for one run) skips the refusal, and says so.
 """
 import json
 import re
+import time
 
-from . import runs, tools
+from . import measurements, runs, tools
 from .config import ConfigError, plan
 
 SORT_PROMPT = """You sort coding tasks into routes. Do not use any tools. Reply with one JSON object only:
@@ -155,6 +156,13 @@ def judge(task, found, cfg, plan="", part=False):
 
 
 def choose(task, cfg, route_flag=None, context="", reviewed=False, plan="", pictures=0, part=False):
+    started = measurements.now()
+    choice = _choose(task, cfg, route_flag, context, reviewed, plan, pictures, part)
+    choice["timing"] = measurements.submission(started, routing_started=started, routing_ended=measurements.now())
+    return choice
+
+
+def _choose(task, cfg, route_flag, context, reviewed, plan, pictures, part):
     """Returns a dict: route, task (without any route prefix), reason, sorted, refuse (None, or a list
     of matches: {"rule", "words", "where"}), notes (lines to print: why a match was allowed), and, unless
     refused, sensitive (see `sensitive`).
@@ -235,15 +243,23 @@ def _ask_sorter(prompt, cfg, what, usable):
     problems = []
     for which in ("first", "backup"):
         p = plan(cfg["sorter"][which], cfg)
+        start, tick = measurements.now(), time.monotonic()
         try:
             tools.require_enabled(p["tool"])
             text, problem, tokens = tools.ask(p, prompt, cfg)
-            runs.log_sorter(cfg, p, what, tokens, problem)
         except tools.ToolMissing as e:
-            text, problem = "", {"error": str(e)}
-        answer = _json_in(text)
-        if isinstance(answer, dict) and usable(answer):
-            return answer, p["model"]
+            problem = {"error": str(e)}  # unavailable before launch
+        except BaseException as exc:
+            runs.log_sorter(cfg, p, what, None, None, outcome="interrupted" if isinstance(exc, KeyboardInterrupt) else "error",
+                            timing=dict(version=1, started=start, ended=measurements.now(), elapsed=time.monotonic() - tick))
+            raise
+        else:
+            answer = _json_in(text)
+            valid = isinstance(answer, dict) and usable(answer)
+            runs.log_sorter(cfg, p, what, tokens, problem, outcome="invalid" if not valid and not problem else None,
+                            timing=dict(version=1, started=start, ended=measurements.now(), elapsed=time.monotonic() - tick))
+            if valid:
+                return answer, p["model"]
         why = "usage limit" if problem and "limit" in problem else (problem or {}).get("error", "unreadable answer")
         problems.append(f"{p['model']}: {why}")
     return None, "; ".join(problems)

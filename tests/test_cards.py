@@ -3,8 +3,11 @@ import json
 import os
 import subprocess
 import unittest
+from unittest import mock
 
 import app_helpers
+
+from baton import progress
 
 LIST = "TITLE: Let the chat read git\n- [{}] Show the branch\n- [{}] Hide secret files\n- [{}] Update the README\n"
 DONE = LIST.format("x", "x", "x")
@@ -145,6 +148,122 @@ class WhatIsKnown(CardTest):
         code, shown = self.baton("show", self.runs()[-1].name)
         self.assertEqual(code, 0)
         self.assertIn("test_git.py", shown)
+
+
+def attempt(tool, model, start, end, outcome="done", **more):
+    row = dict(plan=tool, tool=tool, model=model, effort="medium", outcome=outcome, files=[], tests=[],
+               timing=dict(version=1, started=start, ended=end))
+    return dict(row, **more)
+
+
+def record(*attempts, status="done", waits=(), **more):
+    timing = dict(version=1, submitted=100, selected=102, terminal=200, outcome=status, waits=list(waits))
+    return dict(id="run", project="/p", route="feature", reason="passed with --route", status=status, created=102,
+                timing=timing, attempts=list(attempts), **more)
+
+
+def told(journey):
+    return [" ".join([s["title"], *s["facts"]]) for s in journey["steps"]]
+
+
+class Journey(unittest.TestCase):
+    """The card's "How this job ran", from saved records alone."""
+
+    def test_a_named_route_has_no_sorter_and_reports_only_what_was_observed(self):
+        state = record(attempt("claude", "sonnet", 103, 150, files=["a.py"],
+                               tests=[dict(command="pytest", failed=False)]))
+        found = progress.journey(state, "done", [])
+        said = told(found)
+        self.assertEqual([s["title"] for s in found["steps"]],
+                         ["Route “feature” selected", "Worker: Claude (sonnet) · medium effort", "The job finished"])
+        self.assertIn("You selected this route with --route.", said[0])
+        self.assertIn("Edited 1 file. Checks: 1 passed.", said[1])
+        self.assertEqual((found["steps"][1]["seconds"], found["seconds"], found["since"]), (47, 100, None))
+
+    def test_the_sorter_the_queue_and_a_takeover_are_told_in_order(self):
+        calls = [dict(run="run", project="/p", what="route", tool="codex", model="small", outcome="ok",
+                      timing=dict(started=100, ended=101))]
+        state = record(attempt("ollama", "qwen3.8:27b", 144, 150, "checks_failed"),
+                       attempt("codex", "gpt", 151, 190))
+        state["timing"]["local"] = dict(queued=102, started=144, ended=150)
+        said = told(progress.journey(state, "done", calls))
+        self.assertTrue(said[0].startswith("Sorted by Codex (small)"))
+        self.assertEqual(said[2], "Qwen waited 42 seconds In the local queue.")
+        self.assertIn("The checks failed.", said[3])
+        self.assertIn("Codex (gpt) · medium effort took over", said[4])
+        self.assertIn("failed the checks", said[4])
+
+    def test_a_queue_expiry_invents_no_qwen_attempt(self):
+        state = record(attempt("codex", "gpt", 163, 190, dispatch_reason="The local time limit was reached while waiting for Qwen"))
+        state["timing"]["local"] = dict(queued=102, ended=162, bypass=True, reason="queue_expired")
+        said = told(progress.journey(state, "done", []))
+        self.assertEqual(said[1], "Qwen waited 1 minute The local time limit was reached before Qwen could start.")
+        self.assertTrue(said[2].startswith("Worker: Codex (gpt)"))
+        self.assertIn("while waiting for Qwen", said[2])
+
+    def test_a_combined_review_and_grade_is_one_step_and_a_correction_is_named(self):
+        event = dict(event_id="e", outcome="done", judgment=dict(total=9), reviewer=dict(status="ok", model="gpt", review_ref="r"))
+        review = dict(state="done", model="gpt", trial_event_id="e", findings=[], timing=dict(started=151, ended=160))
+        state = record(attempt("ollama", "qwen", 103, 150, trial=event), attempt("claude", "sonnet", 161, 170, fixes=True),
+                       reviews=[review])
+        found = progress.journey(state, "done", [])
+        titles = [s["title"] for s in found["steps"]]
+        self.assertEqual(titles[2:4], ["Review and grade by gpt, in one call", "Correction by Claude (sonnet) · medium effort"])
+        self.assertIn("9.0/10", told(found)[2])
+        self.assertFalse([t for t in titles if t.startswith("Graded")])
+
+    def test_a_separate_grade_skips_and_shadow_are_labelled(self):
+        event = dict(event_id="e", outcome="done", judgment=dict(total=9),
+                     reviewer=dict(status="ok", model="gpt", timing=dict(started=151, ended=155)))
+        state = record(attempt("ollama", "qwen", 103, 150, trial=event), out=["codex"],
+                       initial_skips=[dict(tool="grok", model="grok")],
+                       trial_shadow=dict(model="qwen", outcome="invalid", timing=dict(started=102, ended=104)))
+        said = " | ".join(told(progress.journey(state, "done", [])))
+        for words in ("Graded by gpt", "Not used: Grok (grok)", "Shadow routing (advisory only) No suggestion was recorded."):
+            self.assertIn(words, said)
+        self.assertNotIn("Codex was unavailable", said)  # the limit list doesn't show that a provider was never called
+        state["trial_shadow"]["recommendation"] = dict(route="feature")
+        self.assertIn("qwen suggested a route", " ".join(told(progress.journey(state, "done", []))))
+
+    def test_an_attempt_that_never_launched_is_not_shown_as_work(self):
+        state = record(attempt("ollama", "qwen", None, None, "error", launched=False, detail="the local worker could not start",
+                               started="2026-01-01T10:00:00", ended="2026-01-01T10:00:09"))
+        del state["attempts"][0]["timing"]
+        steps = {s["title"]: s["seconds"] for s in progress.journey(state, "done", [])["steps"]}
+        self.assertIsNone(steps["Qwen via Ollama (qwen) · medium effort did not start"])
+        self.assertFalse([t for t in steps if t.startswith("Worker")])
+
+    def test_a_later_trial_exclusion_stays_with_its_attempt(self):
+        state = record(attempt("claude", "sonnet", 103, 120), attempt("codex", "gpt", 130, 150),
+                       trial_exclusions=[dict(attempt=2, reason="unlisted", at="1970-01-01T00:02:05Z")])
+        with mock.patch.dict(progress.trial.EXCLUSION_REASONS, unlisted="of the test"):
+            titles = [s["title"] for s in progress.journey(state, "done", [])["steps"]]
+        self.assertEqual(titles.index("Qwen trial skipped"), 2, titles)
+
+    def test_routing_and_exact_verification_show_their_measured_time(self):
+        state = record(attempt("claude", "sonnet", 110, 150, verification=dict(kind="exact_replacement", outcome="passed",
+                                                                             started=140, ended=147)))
+        state["timing"].update(routing_started=100, routing_ended=102)
+        found = progress.journey(state, "done", [])
+        self.assertEqual(found["steps"][0]["seconds"], 2)
+        self.assertIn("Verification took 7 seconds.", told(found)[1])
+
+    def test_work_and_waiting_are_live_from_their_own_start(self):
+        state = record(attempt("claude", "sonnet", 103, None, None), status="running")
+        state["timing"] = dict(version=1, submitted=100)
+        del state["attempts"][0]["timing"]["ended"]
+        found = progress.journey(state, "running", [])
+        self.assertEqual((found["since"], found["seconds"], found["steps"][-1]["since"]), (100, None, 103))
+        asked = record(status="needs_decision", waits=[dict(reason="decision", started=150, human=True)])
+        self.assertEqual(progress.journey(asked, "needs_decision", [])["steps"][-1]["since"], 150)
+
+    def test_older_and_cleared_records(self):
+        old = dict(id="old", status="done", attempts=[dict(tool="claude", model="sonnet"), dict(tool="codex", model="gpt",
+                                                          started="2026-01-01T10:00:00", ended="later")])
+        found = progress.journey(old, "done", [])
+        self.assertEqual([s["seconds"] for s in found["steps"]], [None] * 3)
+        self.assertIsNone(found["seconds"])
+        self.assertIsNone(progress.journey(dict(old, cleared=True), "done", []))
 
 
 class DoneCheckATest(CardTest):

@@ -54,6 +54,11 @@ class Configuration(unittest.TestCase):
                       dict(starts_at=SETTINGS["starts_at"], bulk_paths=[], code_paths=[])):
             with self.assertRaisesRegex(config.ConfigError, "qwen_trial", msg=wrong):
                 self.load(wrong)
+        for on in (True, False):
+            self.assertIs(self.load(dict(SETTINGS, sampled_review=on))["qwen_trial"]["sampled_review"], on)
+        for wrong in (None, 1, 0, "true", [], {"on": True}):
+            with self.assertRaisesRegex(config.ConfigError, "sampled_review", msg=wrong):
+                self.load(dict(SETTINGS, sampled_review=wrong))
         for start in (None, 0, True, "", "2026-12-31", "2026-12-31T00:00:00", "2026-12-31T00:00:00-08:00",
                       "2026-02-29T00:00:00Z", "2026-12-31 00:00:00Z", "9999-12-31T00:00:00Z"):
             with self.assertRaisesRegex(config.ConfigError, "starts_at", msg=start):

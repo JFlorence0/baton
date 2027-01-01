@@ -90,6 +90,36 @@ class SignedIn(PageTest):
         page.wait("!!document.getElementById('composer')", 15)  # it looks again by itself
 
 
+class Route(PageTest):
+    def test_the_choice_goes_with_send_and_goes_back_to_auto(self):
+        self.open_app()
+        self.post("project/add", path=str(self.project))
+        self.post("project", path=str(self.project.resolve()))
+        page = self.browse()
+        page.wait(READY)
+        page.js("var real = window.fetch; window.posted = []; window.refuse = true; window.fetch = function (path, more) {"
+                " if (path !== 'api/chat/send') return real(path, more); posted.push(JSON.parse(more.body));"
+                " return Promise.resolve(new Response(JSON.stringify(refuse ? { error: 'Not now' } : {}), { status: refuse ? 400 : 200 })); }")
+        page.js("function put(id, value) { var e = document.getElementById(id); e.value = value;"
+                " e.dispatchEvent(new Event(e.tagName === 'SELECT' ? 'change' : 'input')); }"
+                " put('route-mode', 'prefer_qwen'); put('local-limit', '3'); put('text', 'hello')")
+        chosen = "[document.getElementById('route-mode').value, document.getElementById('local-limit').value]"
+        send = "document.getElementById('composer').requestSubmit()"
+        page.js(send)
+        page.wait("posted.length === 1 && !document.getElementById('send').disabled")
+        self.assertEqual(page.js("posted[0].policy"), {"mode": "prefer_qwen", "local_limit_seconds": 180})
+        self.assertEqual(page.js(chosen), ["prefer_qwen", "3"])  # not sent, so it stays
+        page.js("refuse = false; " + send)
+        page.wait("posted.length === 2 && document.getElementById('route-mode').value === ''")
+        self.assertEqual(page.js(chosen), ["", ""])
+        page.wait("!document.getElementById('send').disabled")
+        page.js("document.getElementById('text').value = 'again'; " + send)
+        page.wait("posted.length === 3")
+        self.assertFalse(page.js("'policy' in posted[2]"))  # plain Auto is the request as it was
+        page.do("Emulation.setDeviceMetricsOverride", width=390, height=800, deviceScaleFactor=1, mobile=True)
+        self.assertTrue(page.js("document.getElementById('route-row').scrollWidth <= document.getElementById('route-row').clientWidth"))
+
+
 class Updating(PageTest):
     def restart(self, page):
         page.wait("/Update ready/.test(document.getElementById('update-says').textContent)")

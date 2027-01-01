@@ -9,9 +9,9 @@ undercounted: it used more than it says.
 """
 import json
 
-from . import reviewed, runs
+from . import measurements, reviewed, runs
 
-NUMBERS = ("input", "cached", "output")
+NUMBERS = measurements.NUMBERS
 APART = (("compaction", "compaction (Claude)"), ("helpers", "helper agents (Claude)"), ("reviews", "reviews"), ("sorter", "sorter calls"),
          ("chat", "chat replies"), ("checks", "usage checks"))
 CAME_OF_IT = ("found", "fixed", "rejected", "open")
@@ -158,10 +158,9 @@ def of_run(run, short):
         for kind, tokens in ((who, a["tokens"]), *(a.get("extra") or {}).items()):
             for k in NUMBERS:
                 rows[kind][k] += tokens[k]
-    for entry in runs.sorter_calls():
-        if entry.get("run") == run.id and isinstance(entry.get("tokens"), dict):
-            for k in NUMBERS:
-                rows["sorter"][k] += entry["tokens"][k]
+    for entry in measurements.sorter_calls(run.state):
+        for k in NUMBERS:
+            rows["sorter"][k] += (entry.get("tokens") or {}).get(k) or 0
     names = dict(APART, workers="workers")
     out = ["tokens (new input · re-read from cache · output):"]
     out += [f"  {names[kind]:24}{short(row['input'])} · {short(row['cached'])} · {short(row['output'])}" for kind, row in rows.items() if kind == "workers" or any(row.values())]

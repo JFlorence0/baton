@@ -26,6 +26,9 @@ def job(run, shown):
         blocks.append(f"Now: {shown['doing']}")
     blocks += [tasks(shown["tasks"]), files(found["files"], found["totals"], on), tests(shown["tests"], shown["state"], full["failing_before"], on),
                *review(shown["review"], full["review"]), section("Decided for you", [f"- {x}" for x in shown["decided"]]), section("For you", [f"- {x}" for x in shown["for_you"]])]
+    blocks.append(section("Later tests", [
+        f"- {'User-reported' if row['source'] == 'user' else 'Baton-observed'} {row['outcome']} · {row['command'] or row['targets'][0]}"
+        + (f" ({row['reason']})" if row.get("reason") else "") for row in shown.get("test_history", [])]))
     asked = [(card.plain_question(a["asked"]), a["answer"]) for a in s.get("answers", [])]
     if shown["question"]:
         asked.append((shown["question"], ""))
@@ -87,6 +90,8 @@ def tests(t, state, before, on):
     n, some = t["count"], "test" if t["count"] == 1 else "tests"
     count = f"{n} {some}" if n else "Tests"
     said = f"⚠︎ {count} to check" if state == "check" else {"passed": "✓ Tests passed", "failed": f"✕ {count} failed", "before": "Tests not run after the change"}.get(t["state"], "")
+    if t["state"] == "passed" and t.get("reported"):
+        said += " (user-reported)"
     out = [section("Tests", [said + (" so far" if on and t["state"] in ("passed", "failed") else "")] if said else [])]
     if state == "check":
         out.append(section("Tests to check", ["The worker reports these were failing before this job. Baton didn't see that itself.", "",

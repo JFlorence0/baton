@@ -14,7 +14,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import balance, changes, chatsize, config, footprint, limits, prompts, reader, reviewed, router, runs, tools, usage, workers
+from . import balance, changes, chatsize, config, footprint, limits, measurements, prompts, reader, reviewed, router, runs, tools, usage, workers
 
 SECONDS = 600          # the reviewer is stopped after this
 MOST_DIFF = 150_000    # characters of diff it is given
@@ -309,7 +309,7 @@ def _unavailable(run, plan, cfg):
         return "missing", why
 
 
-def codex(cfg, record, instructions, message, *, run=None, cancelled=None, track=False):
+def codex(cfg, record, instructions, message, *, run=None, cancelled=None, track=False, launched=None):
     """A separate judgment. Return only the answer, leaving usage and failure details in the caller's
     scratch record even on interruption. Never add a worker review or try an alternate provider."""
     plan = config.plan(cfg["review"]["codex"], cfg)
@@ -322,7 +322,8 @@ def codex(cfg, record, instructions, message, *, run=None, cancelled=None, track
         if track:
             run.state["trial_review"] = record
             run.save()
-        answer = _read_only(record, plan, cfg, instructions, message, cancelled=cancelled, run=run, standalone=True, track=track)
+        answer = _read_only(record, plan, cfg, instructions, message, cancelled=cancelled, run=run, standalone=True,
+                            track=track, launched=launched)
         if answer is not None:
             record.update(state="done", ended=runs.now())
         return answer
@@ -378,7 +379,7 @@ def _watch_cancel(proc, cancelled, finished, interrupted):
         return
 
 
-def _read_only(record, plan, cfg, instructions, message, files=(), *, run=None, cancelled=None, standalone=False, track=False):
+def _read_only(record, plan, cfg, instructions, message, files=(), *, run=None, cancelled=None, standalone=False, track=False, launched=None):
     """One fresh, files-only session. Both ordinary reviews and separate judgments use this call."""
     project = run.state["project"] if run is not None else cfg["project"]
     att = {"tokens": {"input": 0, "output": 0, "cached": 0}, "files": [], "tests": [], "messages": [], "errors": [], "blocked": [],
@@ -392,13 +393,16 @@ def _read_only(record, plan, cfg, instructions, message, files=(), *, run=None, 
         sent = tools.stdin_for(plan, message, files)
         if cancelled and cancelled():
             return _skip(record, "interrupted")
+        started = measurements.now()
         proc = tools.launch(plan["tool"], cmd, cwd=desk, env=tools.clean_env(), umask=tools.USER_UMASK, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=stderr, text=True, errors="replace", start_new_session=True)
-        if standalone:
-            record["counted"] = False
+        measurements.begin(record, started)
+        record["counted"] = False
         timer = threading.Timer(SECONDS, lambda: (late.set(), _end(proc)))
         try:
             timer.start()
+            if launched:
+                launched(record["timing"])
             if cancelled:
                 threading.Thread(target=_watch_cancel, args=(proc, cancelled, finished, interrupted), daemon=True).start()
             if run is not None and (not standalone or track):
@@ -435,13 +439,14 @@ def _read_only(record, plan, cfg, instructions, message, files=(), *, run=None, 
             timer.cancel()
             _end(proc)
             proc.wait()
+            measurements.end(record)
             proc.stdout.close()
             try:
                 proc.stdin.close()
             except OSError:
                 pass
             _count(record, plan, att, events, standalone)
-            if standalone and not completed:
+            if plan["tool"] == "codex" and not completed:
                 record["counted"] = False  # a session snapshot may omit an interrupted request
         stderr.seek(0)
         errors = "\n".join(att["errors"] + [stderr.read()])
@@ -502,7 +507,7 @@ def _count(record, plan, att, events, standalone=False):
     else:
         record["model_id"] = att.get("model_id")
     record.update(tokens=att["tokens"], extra=att.get("extra") or {},
-                  counted=bool(events.totals or not (standalone or att["actions"] or att["messages"])))
+                  counted=bool(events.totals))
 
 
 def _end(proc):

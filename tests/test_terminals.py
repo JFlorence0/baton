@@ -40,7 +40,7 @@ class Terminals(TerminalTest):
             self.post("terminals/start", 400, name=name)
         self.assertIn("Give the name", self.post("terminals/start", 400, name=" . ")["error"])
         self.assertEqual((self.get("terminals"), self.folders()), ({"terminals": []}, []))
-        for path in ("start", "stop", "again", "close"):
+        for path in ("start", "stop", "keep", "again", "close"):
             body = {"name": "Bake"} if path == "start" else {"id": "x"}
             self.assertEqual(self.ask("POST", f"/api/terminals/{path}", body, secret=False)[0], 403)
             self.assertEqual(self.ask("POST", f"/api/terminals/{path}", body, headers={"Origin": "http://evil.test"})[0], 403)
@@ -299,6 +299,53 @@ class Alone(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="baton-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_only_clear_foreground_docker_runs(self):
+        for command in ("docker run redis", "docker container run --rm -it alpine sh",
+                        "docker run --name=shop -p 8000:80 -e 'LABEL=two words' localhost:5000/web:latest",
+                        "docker run --rm alpine echo -d"):
+            self.assertTrue(terminals.foreground_docker(command), command)
+        for command in ("docker run", "docker run --rm", "docker run --name redis", "docker run -d redis",
+                        "docker run -itd redis", "docker container run --detach redis", "docker run --detach=true redis",
+                        "docker run --sig-proxy=false redis", "docker run --unknown redis", "docker run $FLAGS redis",
+                        "docker run 'bad", "docker build .", "docker ps", "docker compose run web", "docker logs -f web",
+                        "echo docker run alpine", "sudo docker run alpine", "sh -c 'docker run redis'", "docker run redis &",
+                        "docker run redis | cat", "docker run redis && sleep 1", "docker run redis\nsleep 1", "docker run $(echo redis)"):
+            self.assertFalse(terminals.foreground_docker(command), command)
+
+    def test_reminder_needs_the_actual_workload_and_stop(self):
+        helper = {"pid": 40, "started": "mac:helper"}
+        leader = {"pid": 42, "started": "mac:leader"}
+        table = {40: dict(helper, parent=1, group=40), 42: dict(leader, parent=40, group=42)}
+        state = keeper.beginning(helper=helper, group=42, processes=[leader])
+        docker = dict(on=True, ready=True, active=True, detached=True, failed=False, line="Ready")
+
+        def asks(command="docker run redis", running=table, **changes):
+            (self.tmp / "about.json").write_text(json.dumps(dict(name="Docker" if command.startswith("sleep") else "Cache", command=command, began=1)))
+            (self.tmp / "state.json").write_text(json.dumps(dict(state, **changes)))
+            t = terminals.Terminal(self.tmp)
+            with mock.patch.object(jobs, "terminal_start", return_value=leader["started"]):
+                t.look(running)
+            return t.card()["ask_docker"]
+
+        self.assertTrue(asks())
+        self.assertFalse(asks("sleep 10000"))
+        self.assertFalse(asks("docker compose up"))
+        self.assertFalse(asks("docker run -d redis"))
+        self.assertFalse(asks(stopping=True))
+        self.assertFalse(asks(ended=2, code=0))  # a leftover process still allows Stop
+        self.assertFalse(asks(running={40: table[40]}))  # only the helper
+        self.assertFalse(asks(running={40: table[40], 42: dict(table[42], started="mac:reused")}))
+        detached = dict(ended=2, code=0, processes=[])
+        self.assertTrue(asks("docker-compose up -d", docker=docker, **detached))
+        self.assertFalse(asks("echo docker compose up", docker=docker, **detached))
+        self.assertFalse(asks("docker compose up -d", docker=docker, running={}, **detached))
+        self.assertFalse(asks("docker compose up -d", docker=dict(docker, on=False), **detached))
+        self.assertFalse(asks("docker compose up -d", docker=dict(docker, active=False), **detached))
+        self.assertFalse(asks("docker compose up -d", docker=docker, stopping=True, **detached))
+        del docker["active"]  # a helper from before the update
+        self.assertTrue(asks("docker compose up -d", docker=docker, **detached))
+        self.assertFalse(asks("docker compose up -d", docker=dict(docker, ready=False), **detached))
 
     def test_cards_use_the_saved_folder_and_the_most_specific_known_project(self):
         parent = self.tmp / "bakery"

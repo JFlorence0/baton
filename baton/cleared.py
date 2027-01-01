@@ -14,7 +14,7 @@ import shutil
 import time
 from pathlib import Path
 
-from . import config, finding, overview, reviewed, runs
+from . import config, finding, overview, qwen_log, reviewed, runs
 
 STATUSES = ("done", "needs_decision", "stopped", "interrupted", "error", "not_finished", "checks_failed", "out_of_plans",
             "limit_stopped", "missing")
@@ -37,6 +37,7 @@ def clear_run(folder, keep_plan=False):
         if s["status"] == "running" and runs.at_work(s):
             raise ValueError(f"run {run.id} is still running")
         runs.save_private(run.dir / "state.json", _run_numbers(run))
+    qwen_log.refresh(s["project"])  # retry even when a crash left only the numbers
     for entry in run.dir.iterdir():
         if entry.name != "state.json" and not (keep_plan and entry.name == "plan.md"):
             _remove(entry)
@@ -50,8 +51,10 @@ def clear_chat(path):
     path = Path(path)
     chat = json.loads(path.read_text())
     if not chat.get("cleared"):
+        qwen_log.before_clear_chat(chat)
         chat = chat_numbers(chat)
         runs.save_private(path, chat)
+    qwen_log.refresh(chat["project"])
     _remove(path.with_suffix(""))  # the folder with its pictures
     _remove(path.with_name(path.name + ".tmp"))
     _forget_elsewhere(f"chat {chat['id']}")

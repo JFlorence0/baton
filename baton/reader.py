@@ -10,10 +10,12 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 READ_LINES, READ_CHARS = 600, 60000
@@ -61,6 +63,49 @@ TOOLS = [
 for tool in TOOLS:
     tool["annotations"] = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
 FILE_TOOLS = [tool for tool in TOOLS if not tool["name"].startswith("git_")]
+NAMED_TOOLS = [tool for tool in FILE_TOOLS if tool["name"] == "read_file"]
+
+
+@contextmanager
+def directory(root, parts=()):
+    """Open each directory without following links and keep the final descriptor pinned."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(root, flags)
+    try:
+        for part in parts:
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def named_file(project, path):
+    parts = path.split("/")
+    if any(not part or part.startswith(".") for part in parts) or project.inside(path) != project.root.joinpath(*parts):
+        raise No("Give a literal visible file path without links.")
+    with directory(project.root, parts[:-1]) as folder:
+        info = os.stat(parts[-1], dir_fd=folder, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise No("Only existing regular files without links are allowed.")
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        with os.fdopen(fd, "rb") as f:
+            if not os.path.samestat(info, os.fstat(fd)):
+                raise No("The file changed while opening it.")
+            yield f
+            with directory(project.root, parts[:-1]) as current:
+                if not os.path.samestat(os.fstat(current), os.fstat(folder)):
+                    raise No("The parent folder changed while reading the file.")
+                now = os.stat(parts[-1], dir_fd=current, follow_symlinks=False)
+                if not os.path.samestat(info, now) or info.st_ctime_ns != now.st_ctime_ns:
+                    raise No("The file changed while reading it.")
+
+
+def only_file(project, path):
+    with named_file(project, path):
+        pass
 
 
 class No(Exception):
@@ -164,6 +209,9 @@ class Project:
             raise No(f"There's no file '{path}' in this project.")
         with open(real, "rb") as f:
             raw = f.read(20 * BIG)
+        return self.file_lines(path, start, raw)
+
+    def file_lines(self, path, start, raw):
         if b"\0" in raw[:8000]:
             raise No(f"'{path}' isn't text.")
         rows = raw.decode(errors="replace").splitlines()
@@ -666,7 +714,7 @@ def hidden(name):
     return name not in SHOWN and any(fnmatch.fnmatchcase(name, p) for p in HIDDEN)
 
 
-def answer(project, call, tools=TOOLS):
+def answer(project, call, tools=TOOLS, targets=None):
     """The reply to one message, or None when it wants none. tools is the ones offered; no other can be called."""
     if not isinstance(call, dict) or "id" not in call or "method" not in call:
         return None
@@ -685,7 +733,15 @@ def answer(project, call, tools=TOOLS):
     try:
         if not tool or not isinstance(args, dict) or set(args) - set(tool["inputSchema"]["properties"]) or set(tool["inputSchema"].get("required", [])) - set(args):
             raise No("There's no such tool, or it doesn't take that.")
-        text, wrong = getattr(project, name)(**args), False
+        if targets is not None:
+            path = args.get("path")
+            if name != "read_file" or not isinstance(path, str) or path not in targets:
+                raise No("Only the named files can be read.")
+            with named_file(project, path) as f:
+                text = project.file_lines(path, args.get("start", 1), f.read(20 * BIG))
+        else:
+            text = getattr(project, name)(**args)
+        wrong = False
     except No as e:
         text, wrong = str(e), True
     except OSError as e:
@@ -696,10 +752,11 @@ def answer(project, call, tools=TOOLS):
 def main():
     flags = sys.argv[2:]
     project = Project(sys.argv[1], flags[flags.index("--keep-out") + 1] if "--keep-out" in flags else None)
-    tools = FILE_TOOLS if "--files-only" in flags else TOOLS
+    targets = json.loads(flags[flags.index("--targets") + 1]) if "--targets" in flags else None
+    tools = NAMED_TOOLS if targets is not None else FILE_TOOLS if "--files-only" in flags else TOOLS
     for line in sys.stdin:
         try:
-            said = answer(project, json.loads(line), tools)
+            said = answer(project, json.loads(line), tools, targets)
         except ValueError:
             continue
         if said:

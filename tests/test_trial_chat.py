@@ -11,7 +11,7 @@ from test_ollama_chat import ChatPage, LOCAL, QUESTION, block
 from test_ollama_protocol import end, frame, read, stream
 from test_trial import GOOD, SETTINGS, START
 
-from baton import chats, reader, trial
+from baton import chats, local_queue, reader, trial
 
 
 ASK = "Can I combine SSH, cd into the SoKal project directory, and running deploy.sh into one command?"
@@ -69,6 +69,70 @@ class TrialChat(ChatPage):
     def activity(self, local, rerouted):
         self.assertEqual(self.page.chats.chat_activity(str(self.project), LOCAL),
                          {"chat_replies": local, "chat_rerouted": rerouted})
+
+    def test_stop_while_queued_does_not_start_or_grade(self):
+        with local_queue.Request("worker", {}, lambda: None, lambda: False) as busy:
+            self.assertTrue(busy.acquire())
+            chat = self.say(QUESTION)
+            turn = self.page.chats.all[chat]["messages"][0]
+            wait_for(lambda: local_queue.local(turn).get("position") == 2)
+            self.post("stop", chat=chat)
+            self.assertEqual(self.ended(chat)[-1]["text"], "You stopped the answer.")
+        self.assertEqual(local_queue.local(turn)["reason"], "stopped")
+        self.assertNotIn("attempts", turn)
+        self.assertNotIn("qwen_trial", turn)
+        self.assertFalse(self.calls())
+
+    def test_close_during_local_chat_allows_hosted_pickup_without_repeating_qwen(self):
+        trace = self.simulate("hang")
+        chat = self.post("send", text=ASK, keep=True)["chat"]
+        wait_for(trace.exists)
+        with self.page.chats.lock:
+            self.page.chats.close()
+            busy = json.loads((self.home / "chats" / f"{chat}.json").read_text())
+            self.assertTrue(busy["busy"])
+            self.assertNotIn("stop_requested", busy["messages"][0])
+        wait_for(lambda: not self.page.chats.all[chat]["busy"])
+        self.assertTrue(self.page.chats.all[chat]["again"])
+        self.open_page()
+        saved = self.page.chats.all[chat]
+        self.page.chats.onward.answer_again(saved)
+        self.assertEqual(self.ended(chat)[-1]["text"], "Hosted answer.")
+        self.assertEqual([a["tool"] for a in saved["messages"][0]["attempts"]], ["ollama", "codex"])
+
+    def test_bypass_has_no_attempt_grade_or_local_activity(self):
+        with mock.patch.object(local_queue.Request, "remaining", return_value=0):
+            chat = self.say(ASK)
+            self.assertEqual(self.ended(chat)[-1]["model"], "gpt-6.2-sol medium")
+        turn = self.page.chats.all[chat]["messages"][0]
+        self.assertTrue(local_queue.local(turn)["bypass"])
+        self.assertNotIn("qwen_trial", turn)
+        self.assertEqual([a["tool"] for a in turn["attempts"]], ["codex"])
+        self.assertFalse(self.calls("review"))
+        self.activity(0, 0)
+
+    def test_hung_trial_grades_before_hosted_takeover(self):
+        trace = self.simulate("hang")
+        with mock.patch.object(local_queue.Request, "remaining", lambda _: 0 if trace.exists() else 1):
+            chat = self.say(ASK)
+            self.assertEqual(self.ended(chat)[-1]["model"], "gpt-6.2-sol medium")
+        turn = self.page.chats.all[chat]["messages"][0]
+        self.assertEqual(local_queue.local(turn)["reason"], "runtime_expired")
+        self.assertTrue(turn["attempts"][0]["exit_confirmed"])
+        self.assertEqual(self.event(chat)["stopped"], "timed_out")
+        self.assertEqual([c["tool"] for c in self.calls()], ["review", "chat"])
+
+    def test_ordinary_local_chat_deadline_respects_only_opus_or_disabled_backup(self):
+        self.clock.return_value = START + timedelta(days=31)
+        for backup in ("opus high", "sonnet medium", LOCAL):
+            self.set_config(qwen_trial=None, chat={"first": LOCAL, "backup": backup})
+            self.page.set_provider(dict(tool="claude", enabled=backup != "sonnet medium"))
+            trace = self.simulate("hang")
+            with mock.patch.object(local_queue.Request, "remaining", lambda _: 0 if trace.exists() else 1):
+                chat = self.say(ASK)
+                self.assertIn("Your message is saved", self.ended(chat)[-1]["text"])
+            self.assertEqual(len(self.page.chats.all[chat]["messages"][0]["attempts"]), 1)
+        self.assertFalse(self.calls())
 
     def test_sokal_search_read_explain_and_verify_with_keep_going(self):
         trace = self.local()

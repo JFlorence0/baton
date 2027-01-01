@@ -1,5 +1,6 @@
 """Extra tools supplied only to a local worker that may edit the project."""
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -8,7 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from pathlib import Path
 
 if __package__:
@@ -34,19 +35,7 @@ EXTRA = [
 ]
 
 
-@contextmanager
-def directory(root, parts=()):
-    """Keep the checked folder open so replacing a parent with a link can't redirect a write."""
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = os.open(root, flags)
-    try:
-        for part in parts:
-            child = os.open(part, flags, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        yield fd
-    finally:
-        os.close(fd)
+directory = reader.directory
 
 
 def write(folder, name, data, mode=None, before=None, check_parent=None):
@@ -54,10 +43,10 @@ def write(folder, name, data, mode=None, before=None, check_parent=None):
     tmp = ".baton-" + secrets.token_hex(12)
     with os.fdopen(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666, dir_fd=folder), "wb") as f:
         try:
-            if mode is not None:
-                os.fchmod(f.fileno(), mode)
             f.write(data)
             f.flush()
+            if mode is not None:
+                os.fchmod(f.fileno(), mode)
             if check_parent:
                 check_parent()
             if mode is None:
@@ -79,7 +68,56 @@ def permitted(path, paths):
             and any(config.trial_path(p) and (path.startswith(p) if p.endswith("/") else path == p) for p in paths))
 
 
-def edit(root, path, old, new, *, scoped=False):
+def fingerprint(raw, info, folder):
+    parent = os.fstat(folder)
+    return {"sha256": hashlib.sha256(raw).hexdigest(), "mode": stat.S_IMODE(info.st_mode),
+            "file": [info.st_dev, info.st_ino, info.st_ctime_ns], "parent": [parent.st_dev, parent.st_ino]}
+
+
+def original(folder, name):
+    info = os.stat(name, dir_fd=folder, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise reader.No("Only ordinary text files with a single link can be edited.")
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    with os.fdopen(fd, "rb") as f:
+        opened = os.fstat(fd)
+        if not os.path.samestat(info, opened) or info.st_ctime_ns != opened.st_ctime_ns:
+            raise reader.No("File changed while opening. Read it again.")
+        raw = f.read(MAX_FILE + 1)
+        if info.st_ctime_ns != os.fstat(fd).st_ctime_ns:
+            raise reader.No("File changed while reading. Submit the replacement again.")
+    if len(raw) > MAX_FILE or b"\0" in raw:
+        raise reader.No("Only text files up to 512 KiB can be edited.")
+    return info, raw
+
+
+def replacement(raw, old, new, *, overlapping=True):
+    text = raw.decode()
+    first = text.find(old)
+    if not old or first < 0 or text.find(old, first + (1 if overlapping else len(old))) >= 0:
+        raise reader.No("Old text must match exactly once. Check the current file.")
+    data = text.replace(old, new, 1).encode()
+    if len(data) > MAX_FILE:
+        raise reader.No("Result exceeds the 512 KiB file limit.")
+    return data
+
+
+def snapshot(root, path, old=None, new=None):
+    file = root.inside(path)
+    relative = Path(path)
+    if file != root.root / relative or file.is_symlink():
+        raise reader.No("Cannot edit through links.")
+    with directory(root.root, relative.parts[:-1]) as folder:
+        info, raw = original(folder, file.name)
+        saved = fingerprint(raw, info, folder)
+        if old is not None:
+            if not os.access(file.name, os.W_OK, dir_fd=folder):
+                raise reader.No("Only writable text files can be edited.")
+            saved["expected"] = hashlib.sha256(replacement(raw, old, new)).hexdigest()
+        return saved
+
+
+def edit(root, path, old, new, *, scoped=False, expected=None):
     relative = Path(path)
     if (not relative.parts or relative.is_absolute() or ".." in relative.parts or any(p.startswith(".") for p in relative.parts)
             or not path.isprintable() or len(path) > 500 or "\0" in new or old == new):
@@ -97,23 +135,17 @@ def edit(root, path, old, new, *, scoped=False):
 
         info, data = None, new.encode()
         if old:
-            info = os.stat(file.name, dir_fd=folder, follow_symlinks=False)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not os.access(file.name, os.W_OK, dir_fd=folder):
+            if not os.access(file.name, os.W_OK, dir_fd=folder):
                 raise reader.No("Only writable, ordinary text files can be edited.")
-            fd = os.open(file.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
-            with os.fdopen(fd, "rb") as f:
-                if not os.path.samestat(info, os.fstat(fd)):
-                    raise reader.No("File changed while editing. Read it again.")
-                raw = f.read(MAX_FILE + 1)
-            if len(raw) > MAX_FILE or b"\0" in raw:
-                raise reader.No("Only text files up to 512 KiB can be edited.")
-            text = raw.decode()
-            if text.count(old) != 1:
-                raise reader.No("Old text must match exactly once. Check the current file.")
-            data = text.replace(old, new, 1).encode()
+            info, raw = original(folder, file.name)
+            if expected and any(expected[k] != v for k, v in fingerprint(raw, info, folder).items()):
+                raise reader.No("File changed since the replacement was submitted.")
+            data = replacement(raw, old, new, overlapping=expected is not None)
+            if expected and hashlib.sha256(data).hexdigest() != expected["expected"]:
+                raise reader.No("The replacement does not match the submitted result.")
         if len(data) > MAX_FILE:
             raise reader.No("Result exceeds the 512 KiB file limit.")
-        write(folder, file.name, data, info.st_mode & 0o777 if info else None, info, check_parent if scoped else None)
+        write(folder, file.name, data, stat.S_IMODE(info.st_mode) if info else None, info, check_parent if scoped else None)
 
 
 def matches(rules, command, deny=False):
@@ -210,6 +242,7 @@ def run_command(root, rules, command):
 
 def tools(root, folder, rules, schemas, read, send):
     edits = rules.get("edits")
+    exact = rules.get("exact")
 
     def dispatch(name, args):
         try:
@@ -221,7 +254,12 @@ def tools(root, folder, rules, schemas, read, send):
                         if send:
                             send({"type": "ollama.scope_refused"})
                         raise reader.No("Outside the approved files for this job.")
-                edit(root, path, args["old"], args["new"], scoped=edits != "project")
+                if exact and (args["old"], args["new"]) != (exact["old"], exact["new"]):
+                    if send:
+                        send({"type": "ollama.scope_refused"})
+                    raise reader.No("Use the exact submitted old and new text.")
+                edit(root, path, args["old"], args["new"], scoped=edits != "project",
+                     expected=exact["files"][path] if exact else None)
                 return "Edited.", False
             if name == "save_progress":
                 if args["file"] not in ("note.md", "tasks.md") or len(args["content"].encode()) > 8000:
@@ -230,6 +268,8 @@ def tools(root, folder, rules, schemas, read, send):
                     write(target, args["file"], args["content"].encode(), 0o600)
                 return "Saved.", False
             if name == "run_command":
+                if exact:
+                    raise reader.No("Baton checks the exact replacement directly.")
                 output, failed, blocked = run_command(root, rules, args["command"])
                 send({"type": "ollama.command", "command": args["command"][:500], "failed": failed,
                       "blocked": blocked, "output": output})
@@ -238,4 +278,4 @@ def tools(root, folder, rules, schemas, read, send):
         except (reader.No, OSError, ValueError) as e:
             return f"Tool refused: {e}", True
 
-    return [*schemas, *EXTRA], dispatch
+    return [*schemas, *(EXTRA[:2] if exact else EXTRA)], dispatch

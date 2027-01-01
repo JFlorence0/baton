@@ -133,9 +133,26 @@ class Run:
         self.state = json.loads((self.dir / "state.json").read_text())
         if not isinstance(self.state, dict) or any(k not in self.state for k in REQUIRED):
             raise ValueError(f"{self.dir} doesn't hold a baton run")
+        self._hidden = gone(self.state)
+
+    @contextlib.contextmanager
+    def claim(self):
+        """Exclude a concurrent continuation, including a reader of an older pause."""
+        with (self.dir / "writer.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+            saved = Run(self.dir).state
+            if gone(saved) or any(saved.get(k) != self.state.get(k) for k in ("writer_epoch", "status", "updated")):
+                yield False
+                return
+            self.state["writer_epoch"] = secrets.token_hex(12)
+            yield True
 
     @classmethod
-    def create(cls, project, task, route, reason, plan_text=""):
+    def create(cls, project, task, route, reason, plan_text="", *, timing=None):
         global _next
         run_id, _next = this_id(), None
         folder = home() / "runs" / run_id
@@ -152,6 +169,8 @@ class Run:
             "decision": None, "message": "",
             "counted": COUNTED,          # what its token numbers cover; see counting.py
         }
+        if timing is not None:
+            state["timing"] = timing
         (folder / "state.json").write_text(json.dumps(state, indent=1))
         return cls(folder)
 
@@ -257,6 +276,10 @@ class Run:
         tmp = self.dir / "state.json.tmp"
         tmp.write_text(json.dumps(self.state, indent=1))
         tmp.replace(self.dir / "state.json")
+        if gone(self.state) != self._hidden:
+            from . import qwen_log
+            self._hidden = gone(self.state)
+            qwen_log.refresh(self.state["project"])
 
     def save(self):
         self.read_tasks()
@@ -277,14 +300,27 @@ class Run:
     def tests(self):
         return [t for a in self.state["attempts"] for t in a["tests"]]
 
-    def not_run(self):
+    def test_pattern(self):
+        """Use the shipped pattern if the saved job's project settings are no longer usable."""
+        from . import config
+        try:
+            cfg = config.load(self.state["project"])
+        except (KeyError, config.ConfigError):
+            cfg = config.load(config.BATON_DIR / "baton")
+        return cfg["test_command_pattern"]
+
+    def not_run(self, pattern=None):
         """Tests a worker couldn't run, until a later attempt runs the same command and it passes."""
+        from . import testruns
         left = []
         for a in self.state["attempts"]:
             passed = {plain(t["command"]) for t in a["tests"] if not t.get("blocked") and not t["failed"]}
             left = [c for c in left if c not in passed]
             left += [c for c in a.get("not_run", []) if c not in left and c not in passed]
-        return left
+        # Older attempts included blocked inspections. Filter on read without rewriting history.
+        if not left:
+            return []
+        return testruns.suggestions(left, pattern if pattern is not None else self.test_pattern())
 
     def handoff(self):
         s = self.state
@@ -299,9 +335,13 @@ class Run:
         lines += ["", "## Test runs, oldest first"]
         lines += [f"- `{t['command']}` → {'NOT RUN (the sandbox stopped it)' if t.get('blocked') else 'FAILED' if t['failed'] else 'passed'}"
                   f"{' (before any edit)' if t['before_edits'] else ''}" for t in self.tests()[-12:]] or ["- none yet"]
-        if self.not_run():
+        for att in s["attempts"]:
+            for command in att.get("interrupted_checks", []):
+                lines.append(f"- `{command}` was interrupted before reporting a result.")
+        left = self.not_run()
+        if left:
             lines += ["", "## Tests not run yet (the sandbox stopped them; run them if you can)"]
-            lines += [f"- `{c}`" for c in self.not_run()]
+            lines += [f"- `{c}`" for c in left]
         actions = [a for att in self.state["attempts"] for a in att.get("actions", [])]
         lines += ["", "## What the workers did last (from their events, newest last)"]
         for a in actions[-12:]:
@@ -319,7 +359,13 @@ class Run:
             if not grade and status in (None, "pending"):
                 continue
             lines += ["", "## Codex's grade of Qwen's attempt"]
-            if grade:
+            if status == "unsampled":
+                check = (event.get("pilot") or {}).get("verification") or {}
+                if check.get("outcome") == "passed" and event["outcome"] == "done":
+                    lines.append("- Not graded on purpose. Baton verified the exact replacement itself.")
+                else:
+                    lines.append("- Grading was skipped. Baton withdrew acceptance of the replacement.")
+            elif grade:
                 lines.append(f"- {grade['total']:g}/10, {'usable as is' if grade['usable_as_is'] else 'not usable as is'}, "
                              f"problem: {grade.get('problem', 'not named')}")
                 lines.append(f"- Reason: {grade['reason']}")
@@ -424,11 +470,16 @@ class GrokTurn:
                     break
                 except BlockingIOError:
                     if not told:
+                        from . import measurements
+                        measurements.waiting(run.state.setdefault("timing", {"version": 1}), "grok", measurements.now())
+                        run.write_state()
                         who = self._read(file)
                         named = f" (run {who['run']} in {Path(who['project']).name})" if "run" in who else ""
                         print(f"baton: another Grok worker is running{named}, and only one runs at a time. Waiting for it.", flush=True)
                         told = True
                     time.sleep(0.5)
+            if told:
+                measurements.waiting(run.state["timing"], None, measurements.now())
             left = self._read(file)
             self._stop_leftover(left)
             self._rescue_note(left)
@@ -531,10 +582,15 @@ def _rows(name):
     return found
 
 
-def log_sorter(cfg, plan, what, tokens, problem):
+def log_sorter(cfg, plan, what, tokens, problem, *, timing=None, outcome=None):
     """Every call to the sorter, answered or not, with what it used. tokens is None when the tool didn't say."""
     entry = {"at": time.time(), "project": cfg.get("project"), "run": this_id(), "what": what, "tool": plan["tool"], "model": plan["model"],
              "effort": plan["effort"], "tokens": tokens, "outcome": "ok" if not problem else "usage limit" if "limit" in problem else "error"}
+    entry["call_id"] = secrets.token_hex(12)
+    if timing:
+        entry["timing"] = timing
+    if outcome:
+        entry["outcome"] = outcome
     try:
         home().mkdir(parents=True, exist_ok=True)
         with open(home() / "sorter.jsonl", "a") as f:

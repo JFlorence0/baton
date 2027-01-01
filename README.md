@@ -80,6 +80,9 @@ Everything baton saves goes in `~/.baton/`, never in your project:
   the output of commands they ran), baton's handoff note and the worker's own note.
 - `runs/<id>/start/`, `changes.json` and `changes.diff.json`: private copies of the files that had uncommitted changes when
   the run started (up to 2 MB each and 60 MB in all, never hidden or ignored files), and the lines the run changed since.
+- `runs/<id>/test-results/` holds later test results. Each private file records the job, project, checkout fingerprint,
+  command, targets, time, source, outcome and, for an observed run, exit status and parsed counts when available.
+  Terminal output stays out of these files. Keep secrets out of commands.
 - `runs/<id>/start/project.json.gz` and `end.json`: names, sizes, times and hashes of the project's files when the job
   started and ended (hidden files by size and time only), so an undo can tell what the job changed. `runs/<id>/undo/`:
   the job's version of what an undo put back, as copies and a patch.
@@ -148,6 +151,7 @@ work to baton and answers quick questions itself. If a chat dies, open the other
 | `baton stop [RUN]` | Stop a running run and its worker, and save it so `baton continue` picks it up where it left off. Without RUN it stops the one running here. It only ever stops processes baton started. |
 | `baton wait [RUN]` | Wait for a `--background` run (up to 9 minutes per call) and print its report. |
 | `baton status [--all]` | Recent runs in this project. |
+| `baton test RUN 'command'` | Confirm and run a [test for a finished job](#checking-a-test-after-a-job) locally. Use the full job ID. |
 | `baton stats [--all]` | Runs, tokens, limits hit, backups used and moves up, per route and tool, all tokens with compaction, helper agents, sorter calls and chat replies apart, and how much workers look around before their first edit, with and without an area. For the app's chats: average size, what's re-read after long breaks, and how often you used "Start a new chat". |
 | `baton usage [--days 7] [--all]` | Plan usage left as each tool last reported it, the runs in the period (including the ones balancing started on the backup, and baton's usage checks), and the last 10 runs. Read-only. |
 | `baton show RUN` | The evidence for one run: the balancing decision and its numbers, models asked for and reported, the savings settings, its tokens, searches and files read before the first edit, sessions, files, tests, handoffs. Read-only. |
@@ -316,6 +320,17 @@ editor. Ctrl-C closes it. Jobs carry on without it, and the next `baton app` sho
   arrives in one piece.
 - **Starting a job.** The chat writes a request, and baton starts it as an ordinary background run, with every refusal,
   route and limit. The chat can't pick the route. "Send straight to baton" skips the chat model.
+- **Route and local wait limit**, beside Send. They apply to the message you send, to the jobs and plan parts that come from it, and go back to
+  Auto once it's sent.
+  - **Auto** is baton's usual choice.
+  - **Prefer Qwen** asks a permitted Qwen choice first. It never enrolls a project, extends a trial, widens its paths or takes sensitive work.
+    When it can't be honored, you're told why.
+  - **Fastest** compares the measured time to a usable result, including queueing, grading and takeovers. It needs 10 comparable finished
+    results for Qwen and for a hosted model. Without them it takes the hosted choice, if one is available.
+  - **Local wait limit**, 1 to 60 whole minutes, empty by default. It covers waiting in the local queue and Qwen's work, separately for each job
+    or reply. When it runs out, baton stops Qwen safely and hands over to an eligible hosted model.
+  - While a request waits for Qwen, you see its place in the queue, how much of the limit is left and a Stop button. A start estimate appears only
+    when there are at least 10 recent times for everything ahead of it.
 - **Keep going**, a switch above the message box, on by default for each chat. Baton works through everything you asked for without waiting for you
   between jobs. See [Keep going](#keep-going). With it off, only jobs that touch different parts of the project start together. Otherwise the first
   one starts, and the next waits for your click.
@@ -324,7 +339,8 @@ editor. Ctrl-C closes it. Jobs carry on without it, and the next `baton app` sho
   major decisions are asked all at once. With Keep going off, no other job of that chat starts until you've written after the plan. Each part's job gets
   the whole plan and is sorted like any other task. The chat model judges what is big; baton enforces the rest. A new chat takes an unfinished plan along. Turn it off with
   `plan_big_chat_work` ([Using less](#using-less)).
-- **Refusals.** Only you can override one, with the button under it. The chat has no way to.
+- **Refusals.** Only you can override one, with the button under it. For an [S3 upload](#refusals),
+  check the files you approve before pressing the button. Leave them unchecked to skip only the refusal.
 - **A job's card** is in the chat that started it and on top of the job's page. It shows how the job is going, its tasks, the
   files and lines it changed, its tests, and what you have to do yourself, if anything. You can stop it, try it again, hand it
   to another model or answer its question there. The chat reads the job's report with your next message.
@@ -353,6 +369,28 @@ editor. Ctrl-C closes it. Jobs carry on without it, and the next `baton app` sho
 - **Notifications**, if you allow them under Settings, while the page is open. A dot on Settings says when they're blocked. Each says which chat the job belongs to and how many of its
   jobs still run, and opens the job when you click it. Browsers slow down a hidden tab, so one can be
   up to a minute late.
+
+### Checking a test after a job
+
+On the job card, find the suggested command under **For you** or **Run or record a test**.
+Choose **Open in terminal**, check the command and project, then press **Enter** to launch it.
+Editing the draft unlinks it. Commands typed into the ordinary terminal stay private to that session.
+If you've already run the test on this checkout, choose **Record result**, check the target and select
+**Passed** or **Failed**. The card labels those results **User-reported** and local launches **Baton-observed**.
+
+From the project folder you can also run a matching test using the full job ID and one quoted command.
+For example, replace the example ID with yours and answer `y` at the prompt.
+
+```sh
+baton test 20261222-104614-6d5c 'python3 -m unittest discover -s tests -p "test_refusals.py"'
+```
+
+Both local launch paths work without a hosted worker. An observed pass needs a successful exit and a positive
+test count. A pass for `test_refusals.py` leaves `test_areas.py` and `test_app_page.py` open. A later failure
+reopens the matching check. Compound commands, interrupted tests and uncertain coverage cannot clear warnings.
+The card and checklist reflect current results while the original worker report stays as written.
+After a checkout change or a job continuation the old results remain visible with a reason. Git projects use
+the branch, commit and details of changed and untracked files. Git-ignored files are outside that comparison.
 
 ### Terminals and Git
 
@@ -428,6 +466,12 @@ successfully and still count. Detached launches must finish successfully first. 
 launch, existing containers count once Compose reports it attached and kept them running.
 Ready words, if set, replace the ready line. The card can report a container going down later.
 Commands outside the supported Compose syntax run as ordinary commands.
+
+After an hour, the card asks whether you still need Docker. This applies to watched Compose
+containers, including detached launches, and simple foreground `docker run` and
+`docker container run` commands. **Stop Docker** uses that card’s **Stop** action and leaves
+Docker Desktop running. **Keep running** dismisses the question for this run, even after a
+reload. **Run again** starts a new timer.
 
 Git **Details** shows working changes and other branches. The unpushed count uses remote branches
 already known to this Mac. Reading status makes no network requests. The last push comes from local Git
@@ -711,9 +755,9 @@ area: shopping-list (+2 from earlier runs) · named in the task
 
 ## Refusals
 
-Baton won't do these itself: publish or upload files, deploy, release to a store or as an OTA
-update, run migrations, post to social media, or touch production. It refuses a task that asks
-for one of them, and it doesn't refuse a task that only mentions one.
+Baton refuses requests to publish or upload files, deploy, release to a store or as an OTA
+update, run migrations, post to social media, or touch production. A task that only mentions
+one of these can still run. The app offers one narrow exception for an S3 upload you approve.
 
 1. **The `refuse` patterns find the words.** Every pattern is matched against the task and the
    `--plan` file, and every match is kept with its exact words (marked "in the plan" when it's
@@ -776,6 +820,23 @@ mentions the action, send the same task again with `--reviewed`. Baton skips the
 run only, prints the matches it skipped, and saves that line with the run (`baton show` lists it
 under "refusal check"). It doesn't change what the worker may run: `claude_denied_tools` and the
 Codex sandbox are the same as always, and the worker is still told not to deploy or publish.
+
+**Approving an S3 upload in the app.** For example, a refused request might say
+`Upload images/cover.jpg and images/map.png to s3://example-bucket/public/`.
+Check the destination and tick only the files you want uploaded. Then press **I've checked it,
+run it anyway**. With no files checked the button only skips the refusal, just like `--reviewed`.
+The files may become public under the destination's existing settings. This gives no permission
+to change access, sync a folder, delete objects, deploy or take any other external action.
+
+The card looks for literal project-relative filenames with extensions and one `s3://` address
+in the refused task itself. Quote paths containing spaces and end a destination for multiple
+files with `/`. If the names or destination aren't shown correctly, leave the boxes unchecked.
+The approval follows this run through handoffs and continuations. It doesn't carry into plans,
+separate repairs, later checklist parts or other jobs, even with **Keep going** on.
+
+This changes the worker's instructions only. Baton grants no tools, network access or credentials.
+If one of those blocks the upload, the worker should report the specific blocker and leave the job
+unfinished. An approval on the card doesn't mean the upload succeeded.
 
 ## Balancing
 
@@ -917,12 +978,13 @@ return up to 200 lines or 8,000 characters at a time. Baton shortens tool result
 to fit the remaining budget and stops when even a short result would exceed it.
 
 Baton requests a Codex judgment for every trial chat or worker attempt, including
-failures. An applicable ordinary Codex worker review supplies the grade in the same
-call. Baton validates half-point scores and calculates the total. New grades name
-the kind of problem, and Baton records its own stop reason separately when it ends
-an attempt.
+failures. The one exception is the opt-in
+[sampled grading pilot](#sampled-grading-pilot). An applicable ordinary Codex worker
+review supplies the grade in the same call. Baton validates half-point scores and
+calculates the total. New grades name the kind of problem, and Baton records its own
+stop reason separately when it ends an attempt.
 
-Qwen gets one worker attempt. Baton accepts finished work only when Codex marks
+Qwen gets one worker attempt. Outside that pilot, Baton accepts finished work only when Codex marks
 it usable as is, the grade is **at least 8.0 out of 10**, and any applicable review
 finds nothing to fix. Otherwise the route's Codex worker takes over, even for a
 7.5 marked usable. It gets any grade, the handoff reason, Qwen's diff and its note.
@@ -971,6 +1033,40 @@ history for the same project and task type, with sample sizes and measured trial
 overhead. The estimate can be negative. When coverage is insufficient, use the
 measured usage figures.
 
+### Sampled grading pilot
+
+By default Codex grades every trial attempt. A project can let Baton skip some of those grades for one narrow
+kind of work by adding `"sampled_review": true` to its own `qwen_trial`. It is `false` unless you set it, and it
+ends with the trial.
+
+Only the composer's **Replace exact text** action qualifies, for one existing `.md`, `.markdown`, `.rst` or `.txt`
+file in `bulk_paths`. Sensitive work, work with a plan, pictures, answers or a repair, files with an unresolved
+merge, and jobs that need an independent review stay out and are graded as before.
+
+1. **Full grading.** Codex grades every eligible replacement until 30 in a row, from at least 10 jobs, have passed
+   with a usable grade of 8 or more, no reported problem and no takeover.
+2. **Sampling.** Each eligible job has a one-in-five chance of a Codex grade. The trial event ID and policy
+   version determine the choice, so a restart can't change it. While any grade is pending, every job gets a grade.
+
+Before skipping a grade, Baton rebuilds the expected bytes from the original file, checks the unique match
+and compares the entire result, its permissions and its folder. Baton also checks Git's index, the recorded
+edits and the rest of the project, including metadata for ignored files. Incomplete evidence, an unresolved
+merge or an unrelated change requires full grading. If an area in `areas` covers the file, its `tests` must
+also pass in Baton's sandbox, which only runs
+`python3 -m unittest` commands. If the remaining local budget cannot cover a check's 60-second timeout,
+Baton requests a full grade. A busy project, or an area with other test commands, may never reach sampling.
+
+A failed check, a grade that doesn't pass, or a finished `--repair` job that changes the same file returns the
+project to full grading at once, and it needs 30 new passes in a row. A missing grade or an unclear result suspends
+sampling until the next eligible job passes a full grade. Before sampling has begun, it starts the count again.
+Changing the trial window, worker or grader model, prompt (including project instructions), approved
+bulk paths, required checks or verifier starts a fresh count.
+
+The scorecard shows **Mechanically verified**, **Sampled and passed**, **Full grading** and **Returned to full grading**
+separately. Intentionally ungraded results stay out of the graded pass rate, average, verdict and missing-grade count.
+Baton keeps the streak in `~/.baton/pilot.json` using project paths, IDs, fingerprints and status information.
+Clearing history cannot restore a revoked streak. A lost record or interrupted update requires fresh evidence.
+
 ### SoKal opt-in
 
 Merge this property into SoKal's existing `.baton.json`, preserving its other settings.
@@ -1002,6 +1098,33 @@ own documentation.
 
 ### Replay eligibility
 
+In the app, open **Usage → Qwen scorecard → This project** to compare measured
+completion times and hosted usage. Rows group work by task type, route, number
+of named targets, model, and routing policy. Trial rows also identify the trial
+window. Completion time runs from submission through the final usable result.
+The median and 90th percentile exclude explicit waits for you, which have
+their own figures. Ordinary Qwen outcomes appear alongside the separately
+graded trial outcomes.
+
+Estimated net hosted savings use the average usage of comparable completed
+hosted work, multiplied by the number of completed Qwen-route dispatches.
+Baton subtracts the recorded hosted usage of every dispatch in the Qwen group,
+including failed attempts and takeovers. Shared planning usage appears
+separately. Missing counters or a missing baseline leave the estimate
+unavailable. Older trial figures retain their historical accounting.
+
+**Prefer Qwen** requires ten comparable measured completions on each side, at
+least 80% passing among the latest 10–20 graded results, positive estimated
+savings, and a median within 1.5 times the hosted median. Persistently poor
+grades, negative savings with enough hosted history, or a median above twice
+the hosted median can support **Keep hosted**. These recommendations are advisory.
+
+Choose **Preview eligible jobs** on the project scorecard to check the saved
+jobs you can see against the current trial settings. The preview shows
+qualifying jobs, their target files and the counts for each exclusion reason.
+Projects without trial settings use the labeled SoKal example. Previewing
+reads history without rerunning or grading work.
+
 `baton trial-replay` is read-only and counts which saved jobs would qualify under
 the current rules, even while the trial is off. It reports eligible jobs by type
 and route and counts exclusions by reason. Jobs from deleted chats contribute only
@@ -1017,6 +1140,81 @@ Replay uses each project's trial settings when available and the SoKal example a
 otherwise. `--settings FILE` overrides both for every project and accepts either the
 trial settings object or a JSON file containing `qwen_trial`. `--list` shows the
 qualifying tasks and their target files.
+
+### Local Qwen benchmark
+
+Run these from the project whose scorecard you want to use. The first command
+only counts visible Qwen failures by task type, stop code and takeover outcome.
+The second runs scripted cases offline. The third checks saved proposals against
+the current settings. None starts a hosted worker or changes project settings.
+
+```sh
+baton qwen-benchmark --failures
+baton qwen-benchmark --repeat 2 --minutes 3
+baton qwen-benchmark --show
+```
+
+For a custom fixture, write a new JSON file by hand, for example
+`{"version":1,"cases":[["disconnect",3],["outside",8],["missing",2]]}`.
+Use `baton qwen-benchmark --fixture cases.json`. Each pair selects a pattern
+from [the example collection](tests/fixtures/qwen/cases.json) and a line number
+from 1 through 180. Up to 40 distinct pairs are allowed. These choices generate
+a label, an exact replacement or a question, and a protected second file.
+There are no fields for task text, file paths, secrets or commands.
+
+Each attempt starts in a fresh synthetic tree with private temporary state,
+the normal reader, exact edit guards and local supervisor. The simulated
+transport exercises the real Ollama protocol. It injects failures such as a
+lost connection after a saved edit, a refused second edit and missing citations.
+A 7.5 grade, invalid judgment, failed check and review finding are scripted
+outcomes. Simulation timings measure the harness and cannot support promotion.
+
+**Optional local measurement.** With the installed `qwen3.8:27b` tag and
+tool support on Ollama at `127.0.0.1:11434`, run the following to measure
+responses to the generated tasks without injecting the failures.
+
+```sh
+baton qwen-benchmark --live --repeat 3 --minutes 3
+```
+
+This uses the shared local queue. It can take a while, with 48 local attempts
+per repetition of the shipped set. Stop with Ctrl-C. Use 1–20 repetitions and
+a candidate budget of 1–60 whole minutes. For a shorter six-attempt smoke test
+from the Baton source tree use
+`python3 -m unittest discover -s tests -p live_benchmark.py`.
+The model sees only generated material. Neither workflow calls a real grader.
+
+JSON on stdout contains the observations. The latest compact report of each
+kind lives under `~/.baton/benchmarks` (or `BATON_HOME/benchmarks`).
+Open **Qwen scorecard → This project** and expand the simulation or local model
+benchmark. Each alternative changes one setting. Order rotates to spread cold
+starts. The report pins the fixture digest, tag, runner limits and versions.
+The sample flag is a reproducible pilot selection for each pair and has no
+effect on grading. A completed local case needs a finished response, verified
+bytes or the exact supported answer, and no disqualifying result.
+
+Time is in seconds. Modeled total time adds the median remaining journey from
+comparable full-grade Auto history to measured local time. The remaining
+journey excludes the local interval and human waits. It includes preparation,
+grading, reviews and any hosted takeover, with separate estimates for cases
+that need a successor. Net hosted tokens saved use mean pre-trial hosted cost
+times the historical completion fraction, less mean attributable hosted spend
+including failed work. Missing evidence leaves estimates unavailable. These
+are projections, and repeated fixtures can overstate confidence. Advice needs
+at least ten pairs completed on both sides and ten comparable completions per
+historical group used. Safety failures, lost correct results, substantial
+slowdowns or worse savings block a recommendation.
+
+**Accept or roll back manually.** Check `--show` first. Rerun stale comparisons.
+Choose one proposal. For one-file exact trial replacements, merge its
+`change` into the project's top-level `.baton.json`, for example
+`{"qwen_exact_style":"focused"}` for a brief about the guarded match.
+`concise` requests a short direct edit. To undo, restore the value in
+`undo`, removing the key if it says `null`. The default is `standard`.
+Changing the prompt separates sampled-review evidence. For a deadline proposal,
+select Auto and enter the proposed minutes beside Send for the indicated
+request. Clear the limit to roll back. The composer already resets after
+submission. No proposal enrolls a project or changes eligibility.
 
 ### Activation verification
 
@@ -1158,6 +1356,7 @@ where the settings you name replace only those ones.
 | `chat` | The `first` and `backup` plans for `baton app`. Choose Claude, Codex or Ollama. |
 | `simple_chat` | Optional Ollama plan for standalone knowledge questions. Defaults to `null`. Falls back to `chat` on failure. |
 | `qwen_trial` | Optional per-project 30-day Qwen trial. Defaults to `null`. See [30-day Qwen trial](#30-day-qwen-trial). |
+| `qwen_exact_style` | Optional wording for one-file trial replacements. Defaults to `standard`. See [Local Qwen benchmark](#local-qwen-benchmark). |
 | `chat_size` | When the app suggests a new chat, in tokens: `tip_from` (50000), `warn_over` (120000), `firm_over` (200000: firmer words), and `away_minutes` (60). |
 | `sorter`, `test_command_pattern` | The sorting plans, and how baton spots test commands in a worker's events. |
 

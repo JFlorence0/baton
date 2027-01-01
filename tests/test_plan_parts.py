@@ -2,11 +2,15 @@
 import json
 import time
 import unittest
+from unittest import mock
 
 from app_helpers import wait_for
 from test_card_page import PageTest
 from test_checklist import OK, ListTest, block, job
 from test_dashboard import CHROME
+import test_onward as scheduler_fixture
+
+from baton import cli, config, prompts, router, trial
 
 PLAN = "## What will change\nThe helpers get files of their own, all <b>90</b>.\n## Parts\n" + "\n".join(f"{i}. helper {i}" for i in range(1, 91)) + "\n## Questions\nnone"
 PLANS = {"do": "ok", "no_edit": True, "answer": PLAN + "\nRESULT: finished\nSUMMARY: Two parts.\nCHECKS: none"}
@@ -24,6 +28,36 @@ class PlanTest(ListTest):
     def planned(self):
         self.says("split all the helpers")
         return wait_for(self.plans, what="the plan")[-1]
+
+
+class VerifiableParts(scheduler_fixture.Pretend):
+    def test_plan_parts_keep_exact_targets_checks_and_separate_routing(self):
+        document, sensitive = "docs/labels.md", "app/account.py"
+        check = "python3 -m unittest tests.test_labels"
+        plan = {"title": "Two changes", "decisions": [],
+                "parts": [{"name": "labels", "task": f"Replace Readers with Visitors in {document}. "
+                           f"Acceptance checks: {check}", "touches": [document]},
+                          {"name": "login", "task": f"Change the login checks in {sensitive}. "
+                           "Acceptance checks: python3 -m unittest tests.test_login", "touches": [sensitive]}]}
+        self.assertIn("Acceptance checks", prompts.PLAN_BLOCK)
+        self.assertIn("exact project-relative file", prompts.PLAN_BLOCK)
+        scheduler_fixture.Plans.planned(self, f"```baton-plan\n{json.dumps(plan)}\n```")
+        self.assertEqual(len(self.sent), 3)
+        self.assertIn("--plan-only", self.sent[0])
+        args = [cli.parser().parse_args(parts) for parts in self.sent[1:]]
+        self.assertTrue(all(arg.part and arg.plan for arg in args))
+        self.assertEqual([arg.touches for arg in args], [[document], [sensitive]])
+        self.assertIn(check, args[0].task)
+        cfg = config.load(self.project)
+        cfg["qwen_trial"] = {"bulk_paths": ["docs/"], "writing_paths": [], "frontend_paths": [], "code_paths": ["app/"]}
+        with mock.patch.object(router, "sort", side_effect=[({"route": "bulk"}, "fake"), ({"route": "hard"}, "fake")]):
+            choices = [router.choose(arg.task, cfg, context=cli.PART, plan="This sibling changes login.", part=True)
+                       for arg in args]
+        [labels, login] = [dict(choice, touches=arg.touches, plan_text="This sibling changes login.",
+                               part_of_plan="parent", project=str(self.project))
+                           for choice, arg in zip(choices, args)]
+        self.assertEqual(trial.worker_scope(cfg, labels), ({"task_type": "bulk", "targets": [document]}, None))
+        self.assertEqual(trial.worker_scope(cfg, login), (None, "sensitive"))
 
 
 class PlanFirst(PlanTest):

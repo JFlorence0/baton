@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import card, config, dashboard, engine, progress, proof, reviewed, runs, testruns, tools, trial, usage
+from . import card, config, dashboard, engine, posttests, progress, proof, reviewed, runs, tools, trial, usage
 from .overview import status_of
 from .workers import answer_text
 
@@ -92,7 +92,7 @@ class Watch:
         total = local + chat_rerouted + jobs["jobs_rerouted"]
         activity = dict(jobs, tool="qwen", name="Qwen", local=local, total=total,
                         chat_replies=chat_replies, chat_rerouted=chat_rerouted)
-        report = report or trial.Report(cfg)
+        report = report or trial.Report(cfg, compare=True)
         report.jobs(mine)
         if trials := report.results():
             activity["trials"] = trials
@@ -102,12 +102,13 @@ class Watch:
     def card(self, run):
         """A job's card. Made again only when something it's made from changed; the counting itself is done by the job's own baton."""
         status, cfg = status_of(run), self.config_or_example(run.state["project"])
-        mark = (run, cfg, status, _mtime(run.dir / "changes.json"))
+        stamp = posttests.mark(run)
+        mark = (run, cfg, status, _mtime(run.dir / "changes.json"), stamp)
         old = self.cards.get(run.id)
         if old and all(a is b or (a == b and i > 1) for i, (a, b) in enumerate(zip(old[0], mark))):
             made = old[1]
         else:
-            made = dict(card.of(run, status, cfg), next=next_plan(cfg, run.state) if status != "done" else None, can=can_do(cfg, run, status), stronger=stronger(cfg, run, status))
+            made = dict(card.of(run, status, cfg, stamp), next=next_plan(cfg, run.state) if status != "done" else None, can=can_do(cfg, run, status), stronger=stronger(cfg, run, status))
             with self.lock:
                 self.cards[run.id] = (mark, made)
         return dict(brief(run, status), **made)
@@ -117,9 +118,10 @@ class Watch:
         if status != "done":
             return brief(run, status)
         old = self.unproven.get(run.id)
-        if not old or old[0] is not run:
+        stamp = posttests.mark(run)
+        if not old or old[0] is not run or old[2] != stamp:
             pattern = self.config_or_example(run.state["project"])["test_command_pattern"]
-            old = self.unproven[run.id] = (run, self.doubt(run, pattern))
+            old = self.unproven[run.id] = (run, self.doubt(run, pattern, stamp), stamp)
         return dict(brief(run, status), unproven=old[1])
 
     def detail(self, run):
@@ -127,16 +129,16 @@ class Watch:
         status, cfg = status_of(run), self.config_or_example(run.state["project"])
         old = self.ended.get(run.id)
         if old and old[0] is run and old[1] is cfg and status != "running":
-            return old[2]
+            return dict(old[2], card=self.card(run))
         shown = self._detail(run, status, cfg)
         if status != "running":
             self.ended[run.id] = (run, cfg, shown)
         return shown
 
     @staticmethod
-    def doubt(run, pattern):
-        tests = testruns.result(run, pattern)
-        return "" if tests["state"] != "failed" else "check" if engine.to_check(run, tests) else "unfinished"
+    def doubt(run, pattern, stamp=None):
+        state = card.assessment(run, "done", pattern, stamp)[0]
+        return "" if state == "done" else state
 
     def _detail(self, run, status, cfg):
         s = run.state
@@ -155,7 +157,7 @@ class Watch:
                     last_what=events[-1]["what"] if events else "starting", files=list(files.values()), tests=usage.tests_result(run),
                     handoffs=sum(usage.changes(atts)), events=events, next=onward, can=can,
                     question=card.question(s) if status == "needs_decision" else "", card=self.card(run), full=card.full(run),
-                    report=report(run) if ended else "", proof=proof.show(run, cfg) if ended else "")
+                    report=report(run, cfg) if ended else "", proof=proof.show(run, cfg) if ended else "")
 
 
 def countable(project, visible):
@@ -206,7 +208,11 @@ def seconds(iso):
 
 
 def needs_you(run, status):
-    return status in NEEDS_YOU and not run.state.get("dismissed")
+    return status in NEEDS_YOU and not run.state.get("dismissed") and not finished_interruption(run, status)
+
+
+def finished_interruption(run, status):
+    return status == "interrupted" and posttests.finished_by_person(run)
 
 
 def brief(run, status=None):
@@ -277,14 +283,14 @@ def next_plan(cfg, s):
         return None  # the route is gone from the config, or has a mistake
 
 
-def report(run):
+def report(run, cfg=None):
     """Baton's own report for a run that ended. One whose baton died never got to write it, so it says so."""
     if status_of(run) == "interrupted" and run.state["status"] == "running":
         copy = runs.Run(run.dir)
         copy.state.update(status="interrupted", message="Baton ended before the job did (a crash, or the computer shut down). "
                                                         "What it did so far is saved, and it can be picked up again.")
         run = copy
-    return engine.report(run)
+    return engine.report(run, cfg)
 
 
 def timeline(run, cfg):

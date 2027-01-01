@@ -28,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import changes, runs
-from .reader import BIG, SCAN_BYTES, Git, shown
+from .reader import BIG, SCAN_BYTES, Git, No, shown
 
 FILES, HASHED, SECONDS = 20_000, 1_000_000_000, 20  # files and bytes read for a hash, and for how long, each time
 WALKED = 300_000         # files and folders looked at on disk
@@ -500,6 +500,11 @@ def began(run, att, edits, commands=()):
     had = att.get("under_way") or {}
     rec = usable(run) if edits or commands or had else None
     if not rec:
+        if att.get("local_session"):
+            if edits:
+                att["under_way"] = dict.fromkeys(edits)
+            else:
+                att.pop("under_way", None)
         return
     with LOCK:
         try:
@@ -521,6 +526,12 @@ def saw(run, att, paths):
     """The job has just edited these files: note how they are now."""
     rec = usable(run) if paths else None
     if not rec:
+        if paths and att.get("local_session"):
+            # Even outside Git, preserve evidence of a confirmed local edit.
+            for path in paths:
+                if safe_local_path(run, path):
+                    now, _ = look(run.state["project"], path, hashlib.sha1, Budget())
+                    att.setdefault("after", {})[path] = dict(now, t=time.time())
         return
     with LOCK:
         try:
@@ -545,6 +556,8 @@ def saw(run, att, paths):
 def cut_off(run, att):
     """The worker is gone. A call that never came back may have changed its files already: such a change is the job's too."""
     rec = usable(run) if att.get("under_way") else None
+    if att.get("local_session") and att.get("under_way"):
+        att["cut_off_edits"] = list(att["under_way"])
     if rec:
         with LOCK:
             try:
@@ -555,9 +568,158 @@ def cut_off(run, att):
                         if path not in att["files"]:
                             att["files"].append(path)
                         saw(run, att, [path])
+                        if att.get("local_session") and path in att.get("after", {}):
+                            # The dispatcher never confirmed this edit. Preserve it as
+                            # evidence without treating it as safe to undo or transfer.
+                            att["after"][path]["mixed"] = True
             except Exception:
                 pass
     att.pop("under_way", None)
+
+
+def safe_local_path(run, path):
+    root = os.path.realpath(run.state["project"])
+    path = path.removesuffix("/")
+    name = os.path.join(root, path)
+    return within(root, name) == path and os.path.realpath(name) == name
+
+
+def transfer_problem(run, att):
+    """Compare against edit-time evidence, never against a fresh snapshot
+    taken after a grade, a pause or a crash."""
+    if not att.get("local_session"):
+        return None  # older records
+    if not att.get("exit_confirmed"):
+        return "Work saved. Baton could not confirm that the local writer stopped."
+    unsure = "Work saved. Files changed or ownership is uncertain. Check the changes before continuing."
+    if att.get("under_way"):
+        return unsure
+    with LOCK:
+        try:
+            rec = usable(run)
+            after = att.get("after", {})
+            uncertain = set(att.get("uncertain_edits", ()))
+            paths = set(att["files"]) | set(att.get("cut_off_edits", ())) | uncertain
+            reviewed = getattr(run, "reviewed_files", {})
+            pending, changed = {}, False
+            if rec:
+                paths.update(att.get("trial_targets") or ())
+                paths.update((run.state.get("exact_replacement") or {}).get("files", {}))
+                if not run.state.get("plan_only"):
+                    paths.update(run.state.get("touches") or ())
+            for path in paths:
+                if not safe_local_path(run, path):
+                    return unsure
+                path = path.removesuffix("/")
+                was = after.get(path)
+                if not was and rec and path not in att["files"]:
+                    was = rec.before(path)[0]
+                now = rec.look(path) if rec else look(run.state["project"], path, hashlib.sha1, Budget())[0]
+                if now["type"] not in ("file", "folder", "gone") or (now["type"] == "file" and not now.get("hash")):
+                    return unsure
+                # Keep gap and mixed ownership evidence for attribution and undo.
+                # A restored, known result is safe even after a gap. Otherwise
+                # require a person to review the exact bytes and permissions.
+                if (was and not was.get("mixed") and path not in uncertain
+                        and not (path in att.get("cut_off_edits", ()) and path in after)
+                        and (path not in att["files"] or was["type"] == "file")
+                        and (was["type"] != "file" or was.get("hash")) and same(was, now)):
+                    continue
+                if now["type"] != "file":
+                    return unsure
+                pending[path] = now
+                if not reviewed.get(path, {}).get("hash") or not same(reviewed[path], now):
+                    changed = True
+            if changed:
+                att["pending_files"] = pending
+                return ("Work saved. Files changed or ownership is uncertain. Check " + ", ".join(sorted(pending))
+                        + f" and run `baton continue {run.id}` to accept these versions.")
+        except (OSError, ValueError, KeyError):
+            return unsure
+    return None
+
+
+def starting(run, path):
+    """(a file's exact bytes when the job started, its permissions then), or None when either isn't known for sure."""
+    rec = usable(run)
+    was = rec.start["files"].get(path) if rec else None
+    if not was or was["type"] != "file" or not was.get("hash") or not was.get("copy"):
+        return None
+    saved = run.state["exact_replacement"]["files"][path]
+    if saved.get("file") != [saved["parent"][0], was.get("inode"), was.get("ctime")]:
+        return None  # even an identical replacement between submission and the starting snapshot is stale
+    try:
+        if was["copy"] == "commit":
+            code, data, cut = Git.of(Path(rec.root)).start(["cat-file", "blob", was["hash"]], cap=BIG)
+            if code or cut:
+                return None
+        else:
+            data = (run.dir / "start" / "files" / was["copy"]).read_bytes()
+    except (OSError, AttributeError, No):
+        return None
+    return (data, was["mode"]) if blob(sha_of(rec.start), data) == was["hash"] else None
+
+
+def surroundings(root, target):
+    """A bounded metadata comparison for the pilot, including deep ignored files and the index.
+
+    The ordinary footprint samples ignored folders only one level down. Walk them without
+    reading their contents, following links, or recording their names in the run.
+    """
+    try:
+        repo = Git.of(Path(root))
+        if not repo:
+            return None
+        index, cut = repo.run("ls-files", "-s", "-z", cap=SCAN_BYTES)
+        if cut:
+            return None
+        digest = hashlib.sha256(os.fsencode(index))
+        deadline, left = time.monotonic() + SECONDS, WALKED
+        own = os.path.realpath(runs.home())
+        pending = [Path(root)]
+        while pending:
+            folder = pending.pop()
+            with os.scandir(folder) as entries:
+                names, folders = [], []
+                for entry in entries:
+                    left -= 1
+                    if left < 0 or time.monotonic() > deadline:
+                        return None
+                    if entry.name == ".git" or entry.path == own:
+                        continue
+                    path = str(Path(entry.path).relative_to(root))
+                    if path == target:
+                        continue
+                    info = entry.stat(follow_symlinks=False)
+                    mark = (path, info.st_dev, info.st_ino, info.st_mode)
+                    if stat.S_ISDIR(info.st_mode):
+                        folders.append(Path(entry.path))
+                    else:
+                        mark += (info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                    names.append(mark)
+            digest.update(json.dumps(sorted(names)).encode())
+            pending.extend(sorted(folders))
+        return digest.hexdigest()
+    except (No, OSError, ValueError):
+        return None
+
+
+def only_change(run, path):
+    """Whether the job's recorded edit of this one file is all that changed in the project since the job started. What anyone else
+    changed meanwhile, or may have, makes it False. Call it with the worker gone."""
+    try:
+        end(run)
+        found, last, rec = compare(run), ended(run), usable(run)
+        return bool(rec and not found["why"] and found["known"] == [{"path": path, "how": "changed"}] and rec.edited() == [path]
+                    and run.pilot_start and run.pilot_start == surroundings(rec.root, path)
+                    and rec.after(path).get("hash") and not rec.start["apart"]
+                    and all(rec.after(path).get(k) == last["changed"][path].get(k) for k in ("inode", "ctime"))
+                    and not any(found[k] for k in ("unsure", "others", "outside", "ignored"))
+                    and not last["folders"] and all(last[k] == rec.start[k] for k in ("commit", "staged")))
+    except Exception:
+        return False
+    finally:
+        resumed(run)
 
 
 def end(run):
@@ -626,6 +788,7 @@ def forget(run, paths):
             kept.update(hash=None, hidden=True, why=changes.HIDDEN)
         rec.save()
         states = [att.get("after") or {} for att in run.state["attempts"]]
+        states.extend(att.get("pending_files") or {} for att in run.state["attempts"])
         last = ended(run)
         if last:
             states += [last.get("changed") or {}, *({p: f[k] for p, f in gap["files"].items()} for gap in last["between"] for k in ("was", "now"))]

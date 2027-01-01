@@ -8,7 +8,7 @@ from helpers import BatonTest, ROOT
 from sidebar_helpers import Made
 
 sys.path.insert(0, str(ROOT))
-from baton import cli, config, replay, trial
+from baton import app, cli, config, replay, runs, trial
 
 SETTINGS = {"starts_at": "2026-12-31T00:00:00Z", "writing_paths": ["notes/"], "frontend_paths": []}
 
@@ -70,6 +70,42 @@ class Replay(Made, BatonTest):
         self.assertIn("Shorten docs/a.md", listed)
         for hidden in ("login", "Secret", "notes/a.md"):
             self.assertNotIn(hidden, listed)
+
+    def test_preview_uses_selected_project_and_visible_chats_without_writing(self):
+        other = (self.tmp / "other").resolve()
+        other.mkdir()
+        (other / ".baton.json").write_text("{}")
+        self.make_run("other-doc", "Shorten docs/private-other.md", project=other)
+        self.make_run("disappearing", "Shorten docs/private-deleted.md")
+        self.make_chat("bin-me", "Delete this chat", jobs=["disappearing"])
+        with mock.patch.dict(os.environ, self.env(), clear=True):
+            page = app.App(self.project.resolve())
+            self.addCleanup(page.chats.close)
+            page.add({"path": str(other)})
+            # The deleted chat can be hidden before its jobs receive binned markers.
+            with page.chats.lock:
+                page.chats.bin["bin-me"] = page.chats.all.pop("bin-me")
+            before = self.snapshot()
+            result = page.eligible_jobs({"project": str(self.project.resolve())})
+            replayed = replay.count()
+            expected = [j["id"] for j in replayed["allowed"]
+                        if j["project"] == str(self.project.resolve()) and j["id"] != "disappearing"]
+            self.assertEqual(set(j["id"] for j in result["jobs"]), set(expected))
+            self.assertEqual({j["id"]: j["targets"] for j in result["jobs"]},
+                             {"doc": ["docs/a.md"], "page": ["web/src/webcal/a.py"]})
+            self.assertEqual(result["total"], 5)
+            self.assertTrue(result["example"])
+            self.assertEqual({r["code"] for r in result["reasons"]}, {"outside_paths", "blocked_work", "sensitive"})
+            self.assertNotIn("docs/private", json.dumps(result))
+            for key in ("project", "path"):
+                with self.assertRaises(app.No):
+                    page.eligible_jobs({key: str(other)})
+            self.assertEqual(self.snapshot(), before)
+            self.assertEqual(self.calls(), [])
+            page.choose({"path": str(other), "visit": True})
+            self.assertEqual([j["id"] for j in page.eligible_jobs({})["jobs"]], ["other-doc"])
+            with self.assertRaises(app.No):
+                page.eligible_jobs({"project": result["project"]})
 
     def test_own_settings_and_a_file_that_overrides_them(self):
         self.set_config(qwen_trial=SETTINGS)

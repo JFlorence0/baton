@@ -218,11 +218,14 @@ def closed_to_workers():
 PROJECT_EDITS = object()  # ordinary worker. An explicit None is never a grant.
 
 
-def worker_command(plan, project, run_dir, cfg, session=None, shown=(), plan_only=False, *, worker_scope=PROJECT_EDITS):
+def worker_command(plan, project, run_dir, cfg, session=None, shown=(), plan_only=False, *, worker_scope=PROJECT_EDITS, exact=None):
     """The command for one worker step. The prompt goes in on stdin. shown is the picture files to give it now.
     plan_only is a job that writes a plan and can't change anything."""
     require_enabled(plan["tool"])
     model, effort = plan["model"], plan["effort"]
+    if exact and plan["tool"] != "ollama":
+        return chat_command(plan, project, "Inspect the given files and report on the exact replacement request.",
+                            targets=list(exact["files"]))
     if plan["tool"] == "ollama":
         if shown:
             raise ToolMissing(f"{model} can't see pictures")
@@ -235,7 +238,12 @@ def worker_command(plan, project, run_dir, cfg, session=None, shown=(), plan_onl
             # Permissions always come from the project, never from the job.
             paths = (cfg.get("qwen_trial") or {}).get(config.TRIAL_PATHS.get(scope.get("task_type")), [])
             edits = {"paths": paths, "targets": scope.get("targets")}
+        if exact and worker_scope is PROJECT_EDITS:
+            targets = list(exact["files"])
+            edits = {"paths": targets, "targets": targets}
         rules = {"allow": cfg["claude_allowed_tools"], "deny": cfg["claude_denied_tools"], "edits": edits}
+        if exact:
+            rules["exact"] = exact
         return cmd + ["--worker", str(run_dir), json.dumps(rules)]
     if plan["tool"] == "claude" and plan_only:
         return [binary("claude"), "-p", *CLAUDE_PICTURES[:2 * bool(shown)], "--output-format", "stream-json", "--verbose",
@@ -298,7 +306,7 @@ def ollama_command(model, project=None, instructions="", files_only=False):
     return cmd
 
 
-def chat_command(plan, project, instructions, session=None, shown=(), files_only=False):
+def chat_command(plan, project, instructions, session=None, shown=(), files_only=False, *, targets=None, evidence=False):
     """The command for one reply in `baton app`, and for a review. The message goes in on stdin, and shown is the pictures that go with it. It has no
     tools of its own: only reader.py, which reads files and git in this one project. Your settings, skills, hooks and connectors stay out.
     files_only takes the git tools away. When the project holds baton's home, or is in it, the reader is told to keep out of it."""
@@ -306,14 +314,21 @@ def chat_command(plan, project, instructions, session=None, shown=(), files_only
     if plan["tool"] == "ollama":
         if shown:
             raise ToolMissing("Ollama chat can't see pictures.")
-        return ollama_command(plan["model"], project, instructions, files_only=files_only)
+        if targets is None:
+            return ollama_command(plan["model"], project, instructions, files_only=files_only)
+        return ollama_command(plan["model"], project, instructions) + ["--targets", json.dumps(targets)] + (["--evidence"] if evidence else [])
+    if targets is not None and plan["tool"] not in ("claude", "codex"):
+        raise ToolMissing("This provider has no scoped read-only Baton runner.")
     home = os.path.realpath(baton_home())
     overlap = reader.holds(home, os.path.realpath(project)) or reader.holds(os.path.realpath(project), home)
     reads = [sys.executable, "-I", str(READER), str(project), *(["--keep-out", home] if overlap else []), *(["--files-only"] if files_only else [])]
+    allowed = ("read_file",) if targets is not None else FILE_TOOLS if files_only else READER_TOOLS
+    if targets is not None:
+        reads += ["--targets", json.dumps(targets)]
     if plan["tool"] == "claude":
         server = {"mcpServers": {"project": {"command": reads[0], "args": reads[1:]}}}
         return [binary("claude"), "-p", *CLAUDE_PICTURES[:2 * bool(shown)], "--output-format", "stream-json", "--verbose", "--model", plan["model"], "--effort", plan["effort"],
-                "--tools", "", "--allowedTools", *(f"mcp__project__{t}" for t in (FILE_TOOLS if files_only else READER_TOOLS)),
+                "--tools", "", "--allowedTools", *(f"mcp__project__{t}" for t in allowed),
                 "--strict-mcp-config", "--mcp-config", json.dumps(server), "--permission-mode", "dontAsk", "--permission-prompts", "none",
                 "--setting-sources", "", "--disable-slash-commands", "--system-prompt", instructions, *(["--resume", session] if session else [])]
 

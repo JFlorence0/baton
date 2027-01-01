@@ -8,7 +8,7 @@ from helpers import BatonTest, FAKES, PROJECT_CONFIG
 from test_ollama_workers import SHOW, calls, done
 from test_trial import GOOD, SETTINGS, START
 
-from baton import config, engine, jobs, review, router, runs, tools, trial, watch
+from baton import config, engine, jobs, local_queue, review, router, runs, tools, trial, watch
 
 # A test run baton saw, to follow into what each grader is handed
 RAN = dict(command="npm test -- graded.test.ts", failed=False, blocked=None, output="7 passed in graded.test.ts")
@@ -79,6 +79,8 @@ class TrialWorkers(BatonTest):
         [att] = state["attempts"]
         self.assertEqual((att["plan"], att["tool"], att["files"]), ("trial", "ollama", [TARGET]))
         self.assertEqual(att["trial"]["task_type"], "docs")
+        titles = [s["title"] for s in self.card()["journey"]["steps"]]
+        self.assertEqual(sum(t.startswith("Graded by") for t in titles), 1, titles)
         [choice] = self.card()["worker_choices"]
         self.assertEqual(choice["model"], "Qwen via Ollama (qwen3.8:27b) · default effort")
         self.assertEqual(choice["reason"], "This one-file documentation edit qualified for the Qwen trial.")
@@ -97,6 +99,157 @@ class TrialWorkers(BatonTest):
         report = trial.Report(config.load(self.project))
         report.jobs([runs.Run(self.runs()[-1])])
         return trial.scorecard([report])
+
+    def limited(self):
+        cfg = config.load(self.project)
+        choice = router.choose(TASK, cfg, "feature")
+        choice.update(touches=[TARGET], routing_policy=dict(mode="auto", local_limit_seconds=60))
+        return engine.start(cfg, self.project, choice)
+
+    def test_queue_timeout_bypasses_trial_and_uses_only_an_eligible_successor(self):
+        self.scenario(codex=["ok"])
+        with local_queue.Request("busy", {}, lambda: None, lambda: False) as other:
+            self.assertTrue(other.acquire())
+            with mock.patch.object(local_queue.Request, "remaining", return_value=0):
+                self.assertEqual(self.limited(), 0)
+        state = self.state()
+        self.assertTrue(state["timing"]["local"]["bypass"])
+        self.assertEqual(state["timing"]["local"]["reason"], "queue_expired")
+        [attempt] = state["attempts"]
+        self.assertEqual(attempt["tool"], "codex")
+        self.assertNotIn("trial", attempt)
+        self.assertEqual((self.launches, self.calls("review")), (0, []))
+
+    def test_budget_spent_after_edit_drains_and_grades_once_before_transfer(self):
+        self.local.append([SHOW, calls(("edit_file", dict(path=TARGET, old="", new="Saved draft")),
+                                       ("save_progress", dict(file="note.md", content="Check this draft"))), "hang"])
+        self.scenario(review=[self.score()], codex=["ok"])
+
+        def remaining(request):
+            return 0 if (self.runs()[-1] / "note.md").exists() else 3
+
+        with mock.patch.object(local_queue.Request, "remaining", remaining):
+            self.assertEqual(self.limited(), 0)
+        state = self.state()
+        local, hosted = state["attempts"]
+        self.assertTrue(local["exit_confirmed"])
+        self.assertFalse(jobs.terminal_start(local["pid"]))
+        self.assertEqual((local["stopped"], local["trial"]["stopped"]), ("timed_out", "timed_out"))
+        self.assertEqual(state["timing"]["local"]["reason"], "runtime_expired")
+        self.assertEqual([call["tool"] for call in self.calls()], ["review", "codex"])
+        self.assertEqual(hosted["tool"], "codex")
+        prompt = self.calls("codex")[0]["prompt"]
+        self.assertIn("Check this draft", prompt)
+        self.assertIn("+Saved draft", prompt)
+        self.assertEqual((self.project / TARGET).read_text(), "Saved draft")
+
+    def test_change_during_grading_pauses_instead_of_overwriting(self):
+        self.local.append(self.step())
+        self.scenario(review=[self.score(usable_as_is=False)])
+        judge = trial.judge_worker
+
+        def changed(*args):
+            result = judge(*args)
+            (self.project / TARGET).write_text("Someone else's draft")
+            return result
+
+        with mock.patch.object(trial, "judge_worker", changed):
+            self.assertEqual(self.job(), 1)
+        self.assertIn("ownership", self.state()["message"])
+        self.assertEqual((self.project / TARGET).read_text(), "Someone else's draft")
+        self.assertEqual(len(self.state()["attempts"]), 1)
+        self.assertFalse(self.calls("codex"))
+        self.assertTrue(self.state()["handoff_blocked"])
+        self.assertIn("baton continue", self.state()["message"])
+        self.scenario(codex=["ok"])
+        self.assertEqual(engine.resume(config.load(self.project), runs.Run(self.runs()[-1])), 0)
+        self.assertEqual((self.project / TARGET).read_text(), "Someone else's draft")
+        self.assertIn("preserve those edits", self.calls("codex")[0]["prompt"])
+        self.assertEqual(self.launches, 1)
+
+    def test_shutdown_after_confirmed_local_exit_allows_pickup(self):
+        self.local.append(self.step())
+        with mock.patch.object(trial, "judge_worker", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.job(), 1)
+        state = self.state()
+        self.assertEqual(state["status"], "interrupted")
+        self.assertTrue(state["attempts"][0]["exit_confirmed"])
+        self.assertNotIn("handoff_blocked", state)
+        self.scenario(codex=["ok"])
+        self.assertEqual(engine.resume(config.load(self.project), runs.Run(self.runs()[-1])), 0)
+        self.assertEqual([a["tool"] for a in self.state()["attempts"]], ["ollama", "codex"])
+
+    def test_hosted_dispatch_does_not_reserve_a_possible_local_slot(self):
+        self.scenario(claude=["ok", "ok"])
+        with mock.patch.object(local_queue, "writer", wraps=local_queue.writer) as writer:
+            self.assertEqual(self.job("Add a timer", targets=[]), 0)
+            route = dict(PROJECT_CONFIG["routes"]["feature"], backup=trial.QWEN)
+            self.set_config(qwen_trial=None, routes=dict(PROJECT_CONFIG["routes"], feature=route))
+            self.assertEqual(self.job("Add a timer", targets=[]), 0)
+        self.assertEqual([call.args[1] for call in writer.call_args_list], [False, False])
+
+    def test_actual_local_backup_upgrades_writer_reservation(self):
+        route = dict(PROJECT_CONFIG["routes"]["feature"], backup=trial.QWEN)
+        self.set_config(qwen_trial=None, routes=dict(PROJECT_CONFIG["routes"], feature=route))
+        self.local.append(self.step())
+        self.scenario(claude=["limit"])
+        with mock.patch.object(local_queue, "writer", wraps=local_queue.writer) as writer:
+            self.assertEqual(self.job(), 0)
+        self.assertEqual([call.args[1] for call in writer.call_args_list], [False, True])
+
+    def test_shutdown_after_hosted_takeover_is_not_a_handoff_failure(self):
+        self.local.append([SHOW, "disconnect"])
+        self.scenario(review=[self.score()], codex=["ok"])
+        with mock.patch.object(engine, "unfinished", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.job(), 1)
+        state = self.state()
+        self.assertEqual([a["tool"] for a in state["attempts"]], ["ollama", "codex"])
+        self.assertEqual(state["status"], "interrupted")
+        self.assertNotIn("handoff_blocked", state)
+
+    def test_bypass_when_only_opus_left_stays_hosted_on_restart(self):
+        route = dict(PROJECT_CONFIG["routes"]["feature"], first="opus medium")
+        self.set_config(routes=dict(PROJECT_CONFIG["routes"], feature=route))
+        settings = self.home / "app" / "settings.json"
+        settings.parent.mkdir(parents=True)
+        runs.save_private(settings, {"providers": {"codex": False}})
+        with mock.patch.object(local_queue.Request, "remaining", return_value=0):
+            self.assertEqual(self.limited(), 1)
+        self.assertEqual(self.state()["attempts"], [])
+        self.assertFalse(self.calls())
+        run = runs.Run(self.runs()[-1])
+        run.state["out"] = ["codex"]
+        run.save()
+        runs.save_private(settings, {"providers": {"codex": True}})
+        self.scenario(codex=["ok"])
+        self.assertEqual(engine.resume(config.load(self.project), runs.Run(run.dir)), 0)
+        self.assertEqual([call["tool"] for call in self.calls()], ["codex"])
+        self.assertEqual(self.launches, 0)
+
+    def test_no_exit_confirmation_prevents_sending_work_to_a_successor(self):
+        self.local.append([SHOW, "disconnect"])
+        with mock.patch.object(jobs, "processes", side_effect=OSError):
+            self.assertEqual(self.limited(), 1)
+        self.assertTrue(self.state()["handoff_blocked"])
+        self.assertFalse(self.calls())
+        self.scenario(review=[self.score()], codex=["ok"])
+        self.assertEqual(engine.resume(config.load(self.project), runs.Run(self.runs()[-1])), 0)
+        self.assertEqual(self.launches, 1)
+        self.assertEqual([call["tool"] for call in self.calls()], ["review", "codex"])
+
+    def test_ordinary_worker_deadline_after_edit_uses_claude_when_codex_is_out(self):
+        route = dict(PROJECT_CONFIG["routes"]["feature"], first=trial.QWEN, third="sonnet medium")
+        self.set_config(qwen_trial=None, routes=dict(PROJECT_CONFIG["routes"], feature=route))
+        self.local.append([*self.step()[:2], "hang"])
+        self.scenario(claude=["ok"])
+        with mock.patch.object(review, "plan_out", side_effect=lambda run, tool, cfg: tool == "codex"), \
+                mock.patch.object(local_queue.Request, "remaining", lambda _: 0 if (self.project / TARGET).exists() else 1):
+            self.assertEqual(self.limited(), 0)
+        local, hosted = self.state()["attempts"]
+        self.assertEqual((local["stopped"], hosted["tool"]), ("timed_out", "claude"))
+        self.assertNotIn("trial", local)
+        self.assertIn("+A clear introduction.", self.calls("claude")[0]["prompt"])
+        self.assertFalse(self.calls("review"))
 
     def card(self):
         return watch.Watch().card(runs.Run(self.runs()[-1]))
@@ -405,7 +558,7 @@ class TrialWorkers(BatonTest):
         self.set_config(qwen_trial=None, routes=dict(PROJECT_CONFIG["routes"], feature=route))
         self.local.append(["disconnect"])
         self.scenario(codex=["ok"])
-        self.assertEqual(self.job(), 0)
+        self.assertEqual(self.job(targets=["docs/"]), 0)
         local, hosted = self.state()["attempts"]
         self.assertEqual((local["stopped"], hosted["tool"]), ("tool_error", "codex"))
         self.assertIn("connection failed", self.calls("codex")[0]["prompt"])

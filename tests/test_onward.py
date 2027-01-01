@@ -502,6 +502,58 @@ class Limits(Pretend):
 
 
 class Failing(Pretend):
+    def test_continuing_the_failed_original_does_not_undo_its_successful_repair(self):
+        failure = dict(command='python3 -m unittest discover -s tests -p "test_pilot.py"',
+                       before_edits=False, failed=True, found={"failed": 12})
+        with mock.patch.object(chats.time, "time", side_effect=lambda: self.now):
+            self.says(parts("a", "b", "c", "d", "e", "f", "pilot") + job("pilot"))
+            first = self.ends("pilot", "checks_failed", tests=[failure])
+            repair = self.ends("pilot", repairs=first)
+        self.assertEqual(self.shown()["pilot"], ("done", ""))
+        original = self.watch.run(first, self.chat["project"])
+        later = datetime.fromtimestamp(self.now + 60).isoformat(timespec="seconds")
+        original.state["attempts"].append(dict(original.state["attempts"][0], n=2, started=later, ended=later))
+        original.state.update(updated=later, status="not_finished")
+        original.write_state()
+        self.restart()
+        self.assertEqual(self.watch.card(self.watch.run(first, self.chat["project"]))["tests"]["count"], 12)
+        row = checklist.shown(self.chat, self.watch)["parts"][-1]
+        self.assertEqual((row["state"], row["job"], row["mark_done_jobs"]), ("done", repair, []))
+        self.assertIn("p7: pilot [done]", checklist.told(self.chat, self.watch))
+        self.assertIsNone(self.chats.job_part(self.chat["project"], self.chat, first))
+        self.assertEqual(self.started(), ["pilot", "pilot"])
+
+        # The saved step can also identify the repair. Without either link
+        # these are overlapping jobs, so the genuine failure must count.
+        fixed = self.watch.run(repair, self.chat["project"])
+        fixed.state.pop("repairs")
+        fixed.write_state()
+        self.assertEqual(self.shown()["pilot"], ("done", ""))
+        separate = dict(self.chat, steps=[])
+        row = checklist.shown(separate, self.watch)["parts"][-1]
+        self.assertEqual((row["state"], row["note"], row["mark_done_jobs"]), ("failed", "12 tests failed", [first]))
+
+        original.state.update(status="needs_decision")
+        original.write_state()
+        self.assertEqual(self.shown()["pilot"], ("waiting", "waiting for you"))
+
+    def test_repair_only_supersedes_its_own_failure(self):
+        self.says(parts("a", "b") + job("a") + job("b"))
+        with mock.patch.object(chats.time, "time", side_effect=lambda: self.now):
+            other = self.ends("b", "checks_failed", provider_blocked=True)
+            first = self.ends("a", "checks_failed")
+            repair = self.ends("a", repairs=first)
+        # Project both parallel jobs onto one part, without a scheduler overlay.
+        part, parallel = self.chat["parts"]["parts"]
+        part = dict(part, jobs=[part["jobs"][0], parallel["jobs"][0], part["jobs"][1]])
+        found = {r.id: r for r in self.watch.runs()}
+        separate = dict(self.chat, steps=[])
+        row = checklist.one(part, separate, found, self.watch)
+        self.assertEqual((row["state"], row["job"]), ("failed", other))
+        found[repair].state["status"] = "checks_failed"
+        row = checklist.one(part, separate, found, self.watch)
+        self.assertEqual((row["state"], row["job"]), ("failed", repair))
+
     def test_one_repair_with_what_went_wrong(self):
         self.says(parts("a", "b") + job("a") + job("b", after=["a"]))
         first = self.ends("a", "checks_failed", message="2 tests failed")

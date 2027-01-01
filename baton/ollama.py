@@ -293,20 +293,25 @@ def run(model, prompt, *, instructions="", schemas=(), dispatch=None, send=emit,
             used += estimate(messages[-1])
 
 
-def reader_tools(project, keep_out, files_only, worker=None):
+def reader_tools(project, keep_out, files_only, worker=None, targets=None):
     if __package__:
         from . import reader
     else:  # python -I, load only from beside this file
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import reader
     root = reader.Project(project, keep_out, lines=READ_LINES, chars=READ_CHARS)
+    rules = json.loads(worker[1], object_pairs_hook=unique_keys) if worker else None
+    if worker and not isinstance(rules, dict):
+        raise Error(PROTOCOL)
+    if rules and rules.get("exact"):
+        targets = list(rules["exact"]["files"])
     described = f"Read a text file, up to {READ_LINES} lines or {READ_CHARS:,} characters at a time, with line numbers."
     schemas = [dict(s, description=described) if s["name"] == "read_file" else s
-               for s in (reader.FILE_TOOLS if files_only else reader.TOOLS)]
+               for s in (reader.NAMED_TOOLS if targets is not None else reader.FILE_TOOLS if files_only else reader.TOOLS)]
 
     def dispatch(name, args):
         call = {"id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}
-        result = reader.answer(root, call, schemas)["result"]
+        result = reader.answer(root, call, schemas, targets)["result"]
         return result["content"][0]["text"], result["isError"]
 
     if worker:
@@ -314,10 +319,7 @@ def reader_tools(project, keep_out, files_only, worker=None):
             from . import ollama_worker
         else:
             import ollama_worker
-        folder, rules = worker
-        rules = json.loads(rules, object_pairs_hook=unique_keys)
-        if not isinstance(rules, dict):
-            raise Error(PROTOCOL)
+        folder = worker[0]
         return ollama_worker.tools(root, Path(folder), rules, schemas, dispatch, emit)
     return schemas, dispatch
 
@@ -336,12 +338,17 @@ def main():
         if len(raw) > 4 * CONTEXT:
             raise Error(TOO_LONG)
         prompt = raw.decode()
-        evidence = project[2:] == ["--files-only", "--evidence"]
-        files_only = evidence or project[2:] == ["--files-only"]
+        options = project[2:]
+        targets = json.loads(options[1]) if len(options) >= 2 and options[0] == "--targets" else None
+        if targets is not None and (not isinstance(targets, list) or not all(isinstance(p, str) for p in targets)):
+            raise Error(PROTOCOL)
+        evidence = options == ["--files-only", "--evidence"] or (targets is not None and options[2:] == ["--evidence"])
+        files_only = options in (["--files-only"], ["--files-only", "--evidence"])
         worker = project[3:] if len(project) == 5 and project[2] == "--worker" else None
-        if project and len(project) != 2 and not files_only and not worker:
+        named = targets is not None and options[2:] in ([], ["--evidence"])
+        if project and len(project) != 2 and not files_only and not worker and not named:
             raise Error("invalid reader options. Check the runner command.")
-        schemas, dispatch = reader_tools(*project[:2], files_only, worker) if project else ((), None)
+        schemas, dispatch = reader_tools(*project[:2], files_only, worker, targets) if project else ((), None)
         run(model, prompt, instructions=instructions, schemas=schemas, dispatch=dispatch, evidence=evidence)
         return 0
     except Error as e:

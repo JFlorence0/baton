@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "cases": [
+    ["edit", 1],
+    ["low_grade", 3],
+    ["outside", 5],
+    ["disconnect", 2],
+    ["failed_check", 8],
+    ["invalid_grade", 13],
+    ["finding", 21],
+    ["context", 144],
+    ["rounds", 34],
+    ["timeout", 55],
+    ["cited", 1],
+    ["missing", 2],
+    ["conflicting", 3],
+    ["unsupported", 4]
+  ]
+}

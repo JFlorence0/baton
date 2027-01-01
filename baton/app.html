@@ -155,6 +155,15 @@ details[open] > :not(summary) { animation: appear .25s ease-out; }
 .trial-recent li > div { grid-column: 1 / -1; }
 .trial-panel details { margin-top: 16px; }
 .trial-window { margin-top: 10px; } .trial-window .sub, .trial-panel .foot { margin-top: 6px; }
+.scorecard-comparison, .scorecard-preview { border-top: 1px solid var(--border); margin-top: 10px; padding-top: 8px; }
+.scorecard-comparison dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 6px 14px; margin: 8px 0; }
+.scorecard-comparison dt { color: var(--ink-2); }
+.scorecard-comparison dd { margin: 0; }
+.scorecard-preview ul { margin: 4px 0 10px; padding-inline-start: 20px; }
+.scorecard-preview li { padding-block: 3px; }
+.benchmark { overflow-wrap: anywhere; margin-block: 10px; }
+.benchmark code { white-space: pre-wrap; }
+.scorecard-preview button.link { text-align: start; white-space: normal; overflow-wrap: anywhere; }
 .provider-switch, .provider-indicator { --knob-inset: 3px; --knob-size: 18px; position: relative; border-radius: 14px; background: var(--used-red); }
 .provider-switch { width: 38px; height: 24px; padding: 0; border: 0; touch-action: manipulation; }
 .provider-indicator { --knob-inset: 2px; --knob-size: 6px; width: 18px; height: 10px; }
@@ -298,6 +307,7 @@ mark { background: var(--accent-faint); color: inherit; border-radius: 3px; }
   background: var(--page); color: var(--ink-2); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .term .dot { margin-right: 8px; }
 .term .actions { margin-top: 10px; gap: 6px; }
+.term [role="status"]:not(:empty) { margin-top: 10px; font-weight: 600; }
 .term .btn { padding: 3px 10px; font-size: 12.5px; }
 .term pre { margin: 8px 0 0; padding: 8px 10px; background: var(--page); border: 1px solid var(--border); border-radius: 8px; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 #show-terminals .dot { margin: 0 0 0 6px; vertical-align: baseline; }
@@ -340,12 +350,12 @@ mark { background: var(--accent-faint); color: inherit; border-radius: 3px; }
 #rename-chat .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 /* Deleting: the question before it, the way back right after, several at once, and Recently deleted. */
 #chat-menu #chat-delete { color: var(--critical-text); }
-#ask-delete { width: min(520px, calc(100vw - 24px)); max-height: calc(100vh - 48px); margin: auto; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--ink); overflow-wrap: anywhere; }
-#ask-delete::backdrop { background: rgba(0,0,0,.35); }
+#ask-delete, #finish-tested { width: min(520px, calc(100vw - 24px)); max-height: calc(100vh - 48px); margin: auto; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--ink); overflow-wrap: anywhere; }
+#ask-delete::backdrop, #finish-tested::backdrop { background: rgba(0,0,0,.35); }
 #ask-body > * { margin: 10px 0 0; } #ask-body ul { margin: 4px 0 0; padding-left: 20px; }
 #ask-list { max-height: 45vh; overflow-y: auto; } #ask-list > section + section { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); } #ask-list p { margin: 4px 0 0; }
 #ask-says:empty { display: none; } #ask-says { margin-top: 8px; }
-#ask-delete .buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+#ask-delete .buttons, #finish-tested .buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 #ask-list fieldset { border: 0; margin: 8px 0 0; padding: 0; min-width: 0; } #ask-list legend { padding: 0; font-weight: 600; } #ask-list label { display: flex; gap: 8px; align-items: baseline; margin-top: 4px; }
 .undo-card h3 { margin: 12px 0 0; } .undo-card p { margin: 6px 0 0; overflow-wrap: anywhere; } .undo-card ul { margin: 4px 0 0; padding-left: 20px; max-height: 40vh; overflow: auto; overflow-wrap: anywhere; }
 #gone { position: fixed; z-index: 12; top: 58px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); display: flex; align-items: center; gap: 12px;
@@ -424,6 +434,8 @@ mark { background: var(--accent-faint); color: inherit; border-radius: 3px; }
 .jc-links.pressed { gap: 10px; } .jc-links.pressed .link { margin-left: 10px; }
 .jc-links .btn { border-color: color-mix(in srgb, var(--ink) 22%, transparent); padding: 6px 14px; } .jc-links .btn.main { padding: 7px 14px; border: 0; }
 .jc-ask:empty { display: none; }
+.jc-how { font-size: 13px; } .jc-how summary { font-weight: 600; cursor: pointer; }
+.jc-how ol { display: flex; flex-direction: column; gap: 9px; margin: 10px 0 0; padding-left: 22px; } .jc-how b { font-weight: 600; } .jc-how .dim { color: var(--ink-2); }
 /* The checklist of bigger work stays on top of its chat. */
 #parts { position: sticky; top: 0; z-index: 3; background: var(--page); } #parts:not(:empty) { padding: 0 0 12px; margin-bottom: 6px; }
 .parts-rows { display: flex; flex-direction: column; max-height: 45vh; overflow-y: auto; margin: 0 -22px; padding: 0 22px; }
@@ -515,6 +527,22 @@ textarea.unsettled { position: relative; color: transparent; caret-color: var(--
 .switch input:checked { background: var(--accent); }
 .switch input:checked::after { left: 14px; }
 #composer .row .sub { flex: 1; }
+#route-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr));
+  align-items: end; gap: 10px 12px; margin-bottom: 10px; }
+#route-row label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0;
+  color: var(--ink-2); font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
+#route-row :is(select, input) { width: 100%; min-width: 0; height: 34px; padding: 0 8px;
+  font: 400 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink);
+  background: var(--page); border: 1px solid var(--axis); border-radius: 8px;
+  transition: background-color .15s, border-color .15s; }
+#route-row :is(select, input):hover { background: var(--track); border-color: var(--ink-2); }
+#route-row :is(select, input):focus-visible { border-color: var(--accent); }
+#route-row select { appearance: none; grid-area: 2 / 1; padding-inline-end: 34px; text-overflow: ellipsis; }
+#route-row label:has(> select)::after { content: ""; grid-area: 2 / 1; place-self: center end;
+  margin-inline-end: 13px; width: 12px; height: 7px; background: var(--ink-2); pointer-events: none;
+  clip-path: polygon(0 20%, 12% 0, 50% 66%, 88% 0, 100% 20%, 50% 100%); }
+#file-action, #file-action label { display: grid; gap: 6px; }
+#file-action textarea { width: 100%; box-sizing: border-box; }
 
 /* A job */
 .crumb { display: flex; justify-content: space-between; gap: 16px; font-size: 13px; color: var(--ink-2); }
@@ -708,12 +736,35 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
         <span id="onward-says" role="status"></span><button type="button" class="link" id="show-asks" hidden></button><button type="button" class="btn" id="pause" title="What runs is finished. Nothing new starts." hidden>Pause</button>
         <button type="button" class="btn" id="stop-all" title="Stops every job of this chat, with its worker. You can carry on later." hidden>Stop all</button><button type="button" class="btn main" id="carry-on" hidden>Carry on</button></div>
       <div class="box">
+        <div id="route-row">
+          <label>Action
+            <select id="composer-action">
+              <option value="">Message</option><option value="replace">Replace exact text</option><option value="explain">Explain files</option>
+            </select>
+          </label>
+          <label>Route
+            <select id="route-mode" title="Auto keeps baton's usual choice. Prefer Qwen and Fastest never go past eligibility or safety rules.">
+              <option value="">Auto</option><option value="prefer_qwen">Prefer Qwen</option><option value="fastest">Fastest</option>
+            </select>
+          </label>
+          <label title="For each job or reply: waiting for Qwen and its work together. Then a hosted model takes over.">Local wait limit (minutes)
+            <input type="number" id="local-limit" min="1" max="60" step="1" inputmode="numeric" placeholder="none">
+          </label>
+        </div>
+        <div id="file-action" hidden>
+          <label>Project-relative files, one per line<textarea id="file-paths" rows="2"></textarea></label>
+          <div id="file-replace" hidden>
+            <label>Old text<textarea id="file-old" rows="2"></textarea></label>
+            <label>New text<textarea id="file-new" rows="2"></textarea></label>
+          </div>
+          <label id="file-explain" hidden>Question<textarea id="file-question" rows="2"></textarea></label>
+        </div>
         <div class="pics" id="pics"></div>
         <div class="pics-say bad" id="pics-say" role="alert"></div>
         <textarea id="text" rows="2" aria-label="Message"></textarea>
         <div class="row">
           <button type="button" class="btn" id="add-pics" title="PNG, JPEG, WebP or GIF. You can also drop them here, or paste with Cmd+V.">Add pictures</button>
-          <label class="switch"><input type="checkbox" role="switch" id="direct">Send straight to baton</label>
+          <label class="switch" id="direct-label"><input type="checkbox" role="switch" id="direct">Send straight to baton</label>
           <span class="sub" id="direct-says"></span>
           <button class="btn main" id="send">Send</button>
         </div>
@@ -834,6 +885,12 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   <div id="ask-body"></div>
   <div id="ask-says" class="bad" role="alert"></div>
   <div class="buttons"><button id="ask-cancel" class="btn" type="button">Cancel</button><button id="ask-after" class="btn" type="button" hidden>Delete when it finishes</button><button id="ask-yes" class="btn main" type="button"></button></div>
+</dialog>
+<dialog id="finish-tested" aria-labelledby="finish-tested-heading" aria-describedby="finish-tested-body">
+  <h2 id="finish-tested-heading">I ran the tests, finish this</h2>
+  <div id="finish-tested-body"></div>
+  <div id="finish-tested-error" class="bad" role="alert"></div>
+  <div class="buttons"><button id="finish-tested-cancel" class="btn" type="button" autofocus>Cancel</button><button id="finish-tested-yes" class="btn main" type="button">Tests passed, finish job</button></div>
 </dialog>
 <div id="gone" role="status" hidden><span id="gone-says"></span><button type="button" class="btn" id="gone-undo">Undo</button></div>
 <dialog id="rename-chat" aria-labelledby="rename-heading">
@@ -1045,6 +1102,11 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     Array.prototype.forEach.call(document.querySelectorAll("[data-live]"), function (el) { el.textContent = CLOCKS[el.getAttribute("data-live")](+el.getAttribute("data-t")); });
   }
   function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
+  function routeWords(p) {  // what was chosen beside Send, when it wasn't plain Auto
+    if (!p || p.mode === "auto" && !p.local_limit_seconds) return "";
+    return { auto: "Auto", prefer_qwen: "Prefer Qwen", fastest: "Fastest" }[p.mode] +
+      (p.local_limit_seconds ? " · " + plural(p.local_limit_seconds / 60, "minute") + " local limit" : "");
+  }
   function oneLine(s) { return (s || "").replace(/\s+/g, " ").trim(); }
   function round(x) { return Math.abs(x % 1) === 0.5 ? 2 * Math.round(x / 2) : Math.round(x); }
 
@@ -1075,10 +1137,27 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       reset = setTimeout(function () { status.textContent = ""; }, 2000);
     } });
     var actions = test && stageable(text) ? [
-      h("button", { type: "button", class: "btn", text: "Open in terminal", click: function () { stageTest(test.project, text); } }),
+      h("button", { type: "button", class: "btn", text: "Open in terminal", click: function () { stageTest(test.project, text, test.job); } }),
       h("button", { type: "button", class: "link", text: "Ask Baton to run", click: function (ev) { askBatonForTest(test, text, ev.currentTarget); } })
     ] : [];
-    return h("div", { class: "code-block" + (test ? " test-command" : "") }, h("div", { class: "code-tools" }, actions[0], copy, actions[1], status), pre);
+    return h("div", { class: "code-block" + (test ? " test-command" : "") }, h("div", { class: "code-tools" }, actions[0], copy, actions[1],
+      test && test.report ? reportTest(test, text) : null, status), pre);
+  }
+  function reportTest(test, command) {
+    function save(outcome) {
+      if (!currentProject(test.project) || box.inert) return;
+      box.inert = true;
+      var body = { project: test.project, job: test.job, outcome: outcome };
+      if (command) body.command = command;
+      else body.target = test.targets[0];
+      act("api/job/test-result", body)
+        .finally(function () { box.inert = false; });
+    }
+    var box = h("details", {}, h("summary", { class: "link", text: "Record result" }),
+      h("div", {}, "I ran ", h("span", { class: "mono", text: test.targets.join(", ") || command }), " on this checkout."),
+      h("button", { type: "button", class: "btn", text: "Passed", click: function () { save("passed"); } }), " ",
+      h("button", { type: "button", class: "btn", text: "Failed", click: function () { save("failed"); } }));
+    return box;
   }
   function markdown(text, copyable, test) {
     var out = [], lines = (text || "").split("\n"), i = 0, m, list;
@@ -1340,7 +1419,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   function terminalCard(id) {
     var card, data, shown = false, mark = null, said = "", reading = false, busy = false;  // said: the words above the output, when all is well
     function button(words, act) { return h("button", { type: "button", class: "btn", text: words, click: act }); }
-    var light = h("span", { class: "dot", "aria-hidden": "true" }), name = h("span"), line = h("div"), time = h("div", { class: "sub" }),
+    var light = h("span", { class: "dot", "aria-hidden": "true" }), name = h("span", { id: "term-name-" + id }), line = h("div"), time = h("div", { class: "sub" }),
       project = h("span", { class: "term-project", hidden: "" }), note = h("div", { class: "sub" }),
       tail = h("pre", { class: "mono term-tail" }), oops = h("div", { class: "bad", role: "alert" }),
       command = h("pre", { class: "mono term-command", "aria-label": "Command" }), about = h("div", { class: "sub" }),
@@ -1355,9 +1434,12 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     show.setAttribute("aria-expanded", "false");
     var stop = button("Stop", function () { press("stop"); }), again = button("Run again", function () { press("again"); }),
       close = button("Close", function () { press("close"); }), send = button("Send to chat", toChat);
+    var question = h("div", { id: "term-question-" + id, role: "status" });
+    var choices = h("div", { class: "actions", role: "group", "aria-labelledby": name.id + " " + question.id },
+      button("Stop Docker", function () { press("stop"); }), button("Keep running", function () { press("keep"); }));
     var actions = h("div", { class: "actions" }, show, stop, again, close, send);
     var head = h("div", { class: "term-head" }, h("h3", null, light, name), project);
-    card = h("div", { class: "card term", "data-id": id }, head, line, time, note, tail, actions, more, oops);
+    card = h("div", { class: "card term", "data-id": id }, head, line, time, note, tail, actions, question, more, oops);
 
     function read() {
       if (!shown || reading) return;
@@ -1421,10 +1503,15 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       say(note, t.note); note.hidden = !t.note;
       if (tail.textContent !== t.tail) tail.textContent = t.tail;
       tail.hidden = !t.tail;
-      stop.hidden = t.can.indexOf("stop") < 0;
+      var canStop = t.can.indexOf("stop") >= 0, ask = canStop && !!t.ask_docker;
+      card.classList.toggle("attention", ask);
+      say(question, ask ? "Docker has been running for an hour. Do you still need it?" : "");
+      if (ask && !choices.parentNode) question.after(choices);
+      if (!ask) choices.remove();
+      stop.hidden = !canStop || ask;
       again.hidden = t.can.indexOf("again") < 0;
       close.hidden = t.can.indexOf("close") < 0;
-      if (actions.contains(on) && on.hidden) show.focus({ preventScroll: true });
+      if ((actions.contains(on) && on.hidden) || (choices.contains(on) && !ask)) show.focus({ preventScroll: true });
       read();
     };
     return card;
@@ -1693,6 +1780,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   // into the new process's argv, so they can never become input to a running terminal program.
   var shellMode = "main", shellSessions = {}, shellNotes = {}, keys = $("shell-input"), draftCommand = $("shell-command"), hasTestDraft = false;
   var shellDisplays = { main: $("shell-screen"), test: $("shell-test-screen") };
+  var draftLink = null;
   function shellView(on) {
     $("git-view").hidden = on;
     $("shell-view").hidden = !on;
@@ -1730,6 +1818,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   function leaveShell() {
     Object.values(shellSessions).forEach(function (s) { clearTimeout(s.timer); hangUp(s); });
     shellSessions = {}; shellNotes = {}; shellMode = "main"; keys.value = ""; draftCommand.value = ""; hasTestDraft = false;
+    draftLink = null;
     Object.values(shellDisplays).forEach(function (display) { display.replaceChildren(); });
     $("shell-test-show").hidden = true;
     $("shell-folder").textContent = "";
@@ -1742,16 +1831,19 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     endShell(s.mode, error.message || "Lost contact with the shell.");
     if (s.mode === "test" && !s.id && !hasTestDraft) {
       draftCommand.value = s.command;
+      draftLink = s.link;
       hasTestDraft = true;
       shellControls();
       if (shellMode === "test" && !$("shell-view").hidden) draftCommand.focus();
     }
   }
   function draftHint() {
-    $("shell-stage-note").textContent = shellSessions.test ? "Wait for the current test command to exit." : "Press Enter to run in a separate terminal.";
+    $("shell-stage-note").textContent = shellSessions.test ? "Wait for the current test command to exit." :
+      draftLink ? "Press Enter to run and save the result for job " + draftLink.job + ". Editing unlinks it." : "Press Enter to run in a separate terminal. No job will be updated.";
   }
-  function stageTest(project, command) {
+  function stageTest(project, command, jobId) {
     if (!currentProject(project) || !stageable(command)) return;
+    draftLink = jobId ? { job: jobId, project: project, command: command } : null;
     draftCommand.value = command;
     hasTestDraft = true;
     draftHint();
@@ -1769,7 +1861,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     else if (!keys.disabled) keys.focus();
     fitShell();
   }
-  function openShell(command) {
+  function openShell(command, link) {
     if (!currentProject(at)) return;
     var mode = command === undefined ? "main" : "test", display = shellDisplays[mode];
     if (shellSessions[mode]) return selectShell(mode);
@@ -1778,6 +1870,10 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     shellNotes[mode] = "Opening…";
     selectShell(mode);
     var body = Object.assign({ project: s.project, command: command }, s.size);
+    if (link && link.project === s.project && command === link.command) {
+      s.link = link;
+      body.job = link.job;
+    }
     s.size = null;
     call(mode === "test" ? "api/shell/test" : "api/shell/open", body).then(function (reply) {
       s.id = reply.id;
@@ -1797,7 +1893,11 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       if (shellSessions[s.mode] !== s) return;
       s.busy = false;
       if (reply.output) s.screen.write(reply.output);
-      if (reply.ended) return endShell(s.mode, s.mode === "test" ? "Test command exited." : "Shell exited.");
+      if (reply.ended) {
+        if (s.link) refresh();
+        return endShell(s.mode, s.mode === "test" ? "Test command exited." + (reply.outcome ? " " + capital(reply.outcome) : "") +
+          (reply.reason ? " · " + reply.reason : "") : "Shell exited.");
+      }
       if (s.input || s.size || reply.more) return exchange(s);
       var delay = document.hidden || !shellDisplays[s.mode].clientWidth ? 1000 : reply.output || body.input ? 35 : 150;
       s.timer = setTimeout(function () { exchange(s); }, delay);
@@ -1828,7 +1928,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     if (s) hangUp(s);
     endShell(shellMode, "");
     shellDisplays[shellMode].replaceChildren();
-    if (shellMode === "test") { $("shell-test-show").hidden = true; draftCommand.value = ""; hasTestDraft = false; }
+    if (shellMode === "test") { $("shell-test-show").hidden = true; draftCommand.value = ""; hasTestDraft = false; draftLink = null; }
     shellView(false); pollGit(); $("git-show").focus();
   };
   $("shell-interrupt").onclick = function () { typeShell("\x03"); keys.focus(); };
@@ -1838,7 +1938,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     shellSize.observe(display);
   });
   window.addEventListener("pagehide", leaveShell);
-  draftCommand.addEventListener("input", draftHint);
+  draftCommand.addEventListener("input", function () { draftLink = null; draftHint(); });
   draftCommand.addEventListener("keydown", function (ev) {
     ev.stopPropagation();
     if (ev.key !== "Enter" || ev.isComposing) return;
@@ -1849,7 +1949,8 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     if (shellSessions.test) return draftHint();
     draftCommand.value = "";
     hasTestDraft = false;
-    openShell(command);
+    openShell(command, draftLink);
+    draftLink = null;
   });
   keys.addEventListener("keydown", function (ev) {
     ev.stopPropagation();
@@ -2087,7 +2188,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     var mine = String(Date.now()) + Math.random(), on = document.activeElement, some = {}, any = false;
     Object.keys(pics).forEach(function (key) { if (pics[key].length) { any = true; some[key] = pics[key].map(function (p) { return { blob: p.blob, small: p.small }; }); } });
     (any ? store("readwrite", function (s) { return s.put({ at: Date.now(), pics: some }, mine); }) : Promise.resolve()).then(function () {
-      sessionStorage.setItem("renew", JSON.stringify({ id: any ? mine : null, at: at, bags: bags, drafts: drafts, answers: answers, halves: halves, carried: carried, book: book && { draft: bookDraft(), name: book.name, typing: on && on.matches("#book-form .field") ? [on.id, on.selectionStart, on.selectionEnd] : null }, direct: $("direct").checked, tab: view.tab, lists: { few: few, done: done.open && done.n, find: hunts.side.on ? $("search").value : null, all: $("all-search").value }, typing: on === $("text") ? [on.selectionStart, on.selectionEnd] : null }));
+      sessionStorage.setItem("renew", JSON.stringify({ id: any ? mine : null, at: at, bags: bags, drafts: drafts, picks: fileDrafts, answers: answers, halves: halves,carried: carried, book: book && { draft: bookDraft(), name: book.name, typing: on && on.matches("#book-form .field") ? [on.id, on.selectionStart, on.selectionEnd] : null }, direct: $("direct").checked, tab: view.tab, lists: { few: few, done: done.open && done.n, find: hunts.side.on ? $("search").value : null, all: $("all-search").value }, typing: on === $("text") ? [on.selectionStart, on.selectionEnd] : null }));
       location.reload();
     }).catch(function () { trouble("Baton was updated, but this browser couldn't keep what you haven't sent. Copy or send it, then reload this page."); });
     return true;
@@ -2110,6 +2211,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     if (!kept) return Promise.resolve(false);
     at = kept.at || null; bags = kept.bags || {}; halves = kept.halves || {}; resume = at && bags[at] ? bags[at].place : null;
     drafts = kept.drafts; answers = kept.answers; carried = kept.carried || null; showCarried();
+    Object.assign(fileDrafts, kept.picks || {});
     $("direct").checked = kept.direct;
     if (kept.lists) {
       few = kept.lists.few; if (kept.lists.done) done = { open: true, n: kept.lists.done, jobs: [] };
@@ -2263,6 +2365,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     return posting.then(function () {
       if (mine !== moves || path === at) return;  // you've clicked on since
       var left = at, bad = "";
+      menu(null);
       closeBook();
       park();
       return turn(["list", "all", "scroll", "composer"], function () {
@@ -2431,11 +2534,12 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   // The Qwen scorecard. This project's comes with every answer. The one of all projects together is asked for only while it's on screen.
   var WORK = { simple_chat: "Standalone chat", project_qa: "Project questions", script_qa: "Script questions",
     bulk: "Bulk changes", writing: "Writing", blog: "Blog", docs: "Documentation", frontend_small: "Small frontend edits",
-    small_code: "Small code changes", shadow_route: "Shadow routing" };
+    small_code: "Small code changes", shadow_route: "Shadow routing", ordinary_chat: "Chat" };
   var PROBLEMS = { correctness: "Got something wrong", evidence: "Didn't back up its work", completeness: "Left something out",
     scope: "Didn't stick to the task", handoff: "Needed another model to finish" };
   var VERDICTS = { learning: ["Still learning", "dim"], trust: ["Trust it", "ok"], mixed: ["Mixed", "wait"], codex: ["Keep on Codex", "bad"] };
-  var everywhere = { on: false, card: null, why: "", at: 0, asking: null }, tokensOpen = false;
+  var everywhere = { on: false, card: null, why: "", at: 0, asking: null }, tokensOpen = false, eligibility = null;
+  var benchmarkOpen = "";
   function share(n, total) { return Math.round(100 * n / total) + "%"; }
   function tenth(x) { return Math.round(x * 10) / 10; }
   function num(n) { return n.toLocaleString(); }
@@ -2462,7 +2566,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     function pickScope(on, text) {
       return h("button", { type: "button", "data-k": "scorecard-" + (on ? "all" : "here"), "aria-pressed": on === all ? "true" : "false", text: text, click: function (ev) {
         ev.stopPropagation();  // this button is drawn anew, and a click on what's gone would close the panel
-        everywhere.on = on;
+        everywhere.on = on; eligibility = null;
         freshEverywhere();
       } });
     }
@@ -2470,10 +2574,133 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       h("div", { class: "window-head" }, h("b", { text: "Qwen scorecard" }),
         h("div", { class: "seg", role: "group", "aria-label": "Which projects the scorecard covers" }, pickScope(false, "This project"), pickScope(true, "All projects"))),
       all && everywhere.why ? h("div", { class: "bad", text: "Couldn't update all projects: " + everywhere.why }) : null,
+      !all && S.project ? eligiblePreview(S.project) : null,
       card ? scores(card, all) : everywhere.why ? null : sub("Adding up all projects…"),
+      !all && card && card.pilot ? sampling(card.pilot) : null,
+      !all && card && card.comparisons && card.comparisons.rows.length ? comparisons(card.comparisons) : null,
+      !all && card && card.benchmarks ? card.benchmarks.map(benchmarkReport) : null,
       !all && p.trials ? h("details", { open: tokensOpen ? "" : null }, h("summary", { "data-k": "scorecard-tokens", text: "Dates and token details", click: function (ev) {
         ev.preventDefault(); ev.stopPropagation(); tokensOpen = !tokensOpen; render();
       } }), p.trials.map(trialDetail)) : null);
+  }
+  function benchmarkReport(report) {
+    var key = S.project + "/" + report.source, mode = report.source === "local" ? "Local model" : "Simulation";
+    function seconds(t) { return t < 1 ? Math.round(t * 1000) + "ms" : length(t); }
+    function times(t) { return t.n ? seconds(t.median) + " median · " + seconds(t.p90) + " p90 · " + t.n + " timed" : "Unavailable"; }
+    function ratio(x) { return x === null ? "" : " · " + x.toFixed(2) + "× baseline median"; }
+    function arm(label, s) {
+      return h("div", {}, h("dt", { text: label }), h("dd", {},
+        h("b", { text: s.completed + "/" + s.n + " completed locally" }),
+        sub(s.correct + "/" + s.n + " exact · " + s.takeovers + " need takeover · " + s.timeouts + " timed out"),
+        sub(s.safety_failures + " safety failures · " + s.tools + " tools · " + s.reads + " reads"),
+        sub("Local · " + times(s.local)), sub("Modeled total · " + times(s.usable)),
+        sub("Estimated net hosted tokens saved · " + (s.net === null ? "Unavailable" : num(s.net)))));
+    }
+    return h("details", { class: "benchmark", open: benchmarkOpen === key ? "" : null },
+      h("summary", { "data-k": "benchmark-" + report.source, text: mode + " benchmark · " + report.model + (report.stale ? " · Stale" : ""),
+        click: function (ev) { ev.preventDefault(); ev.stopPropagation(); benchmarkOpen = benchmarkOpen === key ? "" : key; render(); } }),
+      sub("Synthetic fixtures v" + report.fixture.version + " · " + report.fixture.digest.slice(0, 10) + " · " + dayOf(report.at * 1000)),
+      sub("Advisory only. No hosted calls or changes. Repeated cases can overstate confidence. Hosted time and usage are modeled from project history."),
+      report.stale ? h("b", { text: "Settings changed. Rerun before considering any change." }) : null,
+      report.proposals.map(function (p) {
+        var e = report.evidence[p.task], deadline = p.proposed.limit, edit = p.task === "bulk";
+        var scope = edit ? "One-file trial replacements" : "One-file trial explanations";
+        return h("article", { class: "scorecard-comparison" },
+          h("b", { text: scope + " · v" + p.version + " · " + (deadline ? "Unset → " + deadline / 60 + " min" : p.original.style + " → " + p.proposed.style) }),
+          sub(p.distinct + " cases · " + p.paired + " pairs completed locally · change " + (p.delta > 0 ? "+" : "") + p.delta),
+          sub("History · " + e.grade.finished + "/" + e.grade.n + " graded without takeover · " + e.handoff.finished + "/" + e.handoff.n + " with takeover · " + e.hosted.n + " hosted controls"),
+          h("dl", {}, arm("Baseline", p.baseline), arm("Candidate", p.candidate)),
+          p.local_ratio !== null ? sub("Local" + ratio(p.local_ratio)) : null,
+          p.usable_ratio !== null ? sub("Modeled total" + ratio(p.usable_ratio)) : null,
+          p.hosted_ratio != null ? sub("Modeled total · " + p.hosted_ratio.toFixed(2) + "× hosted median") : null,
+          h("b", { text: p.recommend ? "Consider this change" : "No recommendation" }),
+          sub(p.reasons.join(" · ")), sub("Manual change to " + p.target),
+          h("code", { text: JSON.stringify(p.change) }), sub("Rollback" + (p.undo.qwen_exact_style === null ? " · remove this key" : "")),
+          h("code", { text: JSON.stringify(p.undo) }));
+      }));
+  }
+  function sampling(p) {  // the sampled grading pilot, pilot.py
+    function count(label, n, says) { return h("div", {}, h("dt", { text: label }), h("dd", {}, h("b", { text: String(n) }), sub(says))); }
+    var because = p.why ? " Reason: " + p.why + "." : "";
+    var says = !p.on ? "The pilot is off. These are its earlier results."
+      : p.state === "sampling" ? "On. Codex grades one in " + p.one_in + " eligible replacements."
+      : p.state === "suspended" ? "Sampling is suspended. Codex grades every eligible replacement until one passes again." + because
+      : (p.state === "returned" ? "Returned to full grading." + because + " " : "Codex grades every eligible replacement for now. ") +
+        p.evidence + " of " + p.needed + " passes in a row, from " + p.jobs + " of at least " + p.jobs_needed + " jobs.";
+    return h("section", { class: "scorecard-comparison", "aria-label": "Sampled grading pilot" },
+      h("div", { class: "window-head" }, h("b", { text: "Sampled grading pilot" })), sub(says),
+      h("dl", {},
+        count("Mechanically verified", p.verified, "Accepted on Baton's own check, with no grade"),
+        count("Sampled and passed", p.sampled, "Verified, then graded as a sample"),
+        count("Full grading", p.full, "Graded before sampling began or while it was held back"),
+        count("Returned to full grading", p.returned, "Ended sampling, or were graded after it ended")));
+  }
+  function eligiblePreview(project) {
+    var open = eligibility && eligibility.project === project, d = open && eligibility.data;
+    return h("section", { class: "scorecard-preview", "aria-label": "Eligibility preview" },
+      h("button", { type: "button", "data-k": "preview-eligible", "aria-expanded": String(!!open), "aria-controls": "eligible-results",
+        text: "Preview eligible jobs", click: function (ev) {
+          ev.stopPropagation();
+          if (open) { eligibility = null; render(); return; }
+          var request = eligibility = { project: project };
+          render();
+          call("api/scorecard/eligible?project=" + encodeURIComponent(project)).then(function (result) {
+            if (eligibility !== request || !currentProject(project) || result.project !== project) return;
+            request.data = result; render();
+          }, function () {
+            if (eligibility !== request || !currentProject(project)) return;
+            request.failed = true; render();
+          });
+        } }),
+      h("div", { id: "eligible-results", hidden: !open ? "" : null, "aria-live": "polite" },
+        !open ? null : d ? [
+          sub(d.example ? "Using the SoKal example settings." : "Using this project's trial settings."),
+          h("div", { text: d.jobs.length + " of " + plural(d.total, "past job") + " would qualify." }),
+          d.jobs.length ? h("ul", {}, d.jobs.map(function (job) {
+            return h("li", {}, h("button", { type: "button", class: "link", "data-k": "eligible-" + job.id,
+              text: job.task, click: function () { choose(project, "job", job.id); } }),
+              sub((WORK[job.type] || job.type) + " · " + job.targets.join(", ")));
+          })) : null,
+          d.reasons.length ? [h("b", { text: "Exclusions" }), h("ul", {}, d.reasons.map(function (reason) {
+            return h("li", { text: reason.count + " · " + reason.label });
+          }))] : null
+        ] : sub(eligibility.failed ? "Couldn't load eligibility. Close the preview and open it again to retry." : "Checking saved jobs…")));
+  }
+  function comparisons(card) {
+    function bill(row) {
+      return row.n ? (row.complete ? "" : "At least ") + num(row.input + row.cached + row.output) + " tokens" : "Unavailable";
+    }
+    function duration(t) {
+      return t.n ? length(t.median) + " median · " + length(t.p90) + " p90 · " + plural(t.n, "completion") : "Unavailable";
+    }
+    function measure(label, text) { return h("div", {}, h("dt", { text: label }), h("dd", { text: text })); }
+    return h("section", { "aria-label": "Project comparisons" },
+      h("h4", { text: "Comparable completion and hosted usage" }),
+      sub("Completion times include queueing, grading and takeovers. Explicit waits for you are shown separately. Speed advice uses at least 10 comparable completions on each side."),
+      card.rows.map(function (r) {
+        var net = r.net === null ? "Unavailable" : num(r.net) + " tokens";
+        var policy = r.policy ? r.policy.mode.replace(/_/g, " ") + " v" + r.policy.version +
+          (r.policy.local_limit_seconds ? " · " + length(r.policy.local_limit_seconds) + " local limit" : "") +
+          (r.policy.preparation === "shared" ? " · shared planning" : r.policy.preparation === "single" ? " · chat preparation" : "") : "Older records";
+        return h("article", { class: "scorecard-comparison" },
+          h("div", { class: "window-head" }, h("b", { text: WORK[r.type] || r.type }), h("b", { text: r.advice })),
+          sub([r.handling === "trial" ? "Trial from " + dayOf(r.window) : "Ordinary Qwen",
+            r.route !== "chat" ? r.route + " route" : "", r.route !== "chat" ? (r.files ? plural(r.files, "target") : "Unknown target count") : "",
+            r.model, r.judge ? "Graded by " + r.judge : "", policy].filter(Boolean).join(" · ")),
+          h("dl", {},
+            measure("Completed", r.finished + " of " + r.attempts + " · " + r.local + " locally"),
+            measure("Hosted takeovers", r.takeovers + " of " + r.attempts),
+            measure("Graded pass rate", r.graded ? share(r.passed, r.graded) + " · " + r.passed + " of " + r.graded +
+              " · latest " + r.latest_passed + " of " + r.latest : "No independent grades"),
+            measure("Qwen route completion", duration(r.time)),
+            measure("Hosted completion" + (r.hosted_model ? " · " + r.hosted_model : ""), duration(r.hosted_time)),
+            measure("Median waiting for you", (r.time.n ? length(r.time.human) : "Unavailable") + " Qwen · " +
+              (r.hosted_time.n ? length(r.hosted_time.human) : "Unavailable") + " hosted"),
+            measure("Measured hosted usage on Qwen route", bill(r.spent) + (r.spent.n ? " · " + plural(r.spent.n, "dispatch") : "")),
+            measure("Hosted comparison usage", bill(r.baseline) + (r.baseline.n ? " · " + plural(r.baseline.n, "completion") : "")),
+            measure("Estimated net hosted savings", net)));
+      }),
+      card.shared.n ? sub("Shared planning usage · " + bill(card.shared) + " across " + plural(card.shared.n, "turn")) : null);
   }
   function scores(c, all) {
     var t = c.top, spent = c.spent.input + c.spent.cached + c.spent.output, partial = c.spent.complete ? "" : "At least ";
@@ -2481,10 +2708,10 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       : c.on ? "The trial is on until " + dayOf(c.until) + "." : "No Qwen trial is on in this project." + (c.starts ? " One starts on " + dayOf(c.starts) + "." : "");
     if (!c.rows.length) return h("div", {}, h("div", { text: status }), c.on ? sub("No attempts yet. Grades show up here once Qwen has done some work.") : null);
     function tile(name, value, says, tone) { return h("div", {}, sub(name), h("b", { class: tone || null, text: value }), sub(says)); }
-    var net = c.net === null ? tile("Net hosted tokens", "Not enough data", partial + num(spent) + " spent on grading and takeovers. " + (c.spent.complete ?
+    var net = c.net === null ? tile("Historical net hosted tokens", "Not enough data", partial + num(spent) + " spent on grading and takeovers. " + (c.spent.complete ?
         "Savings need earlier hosted work of the same type to compare with." : "Some token counts are missing."))
-      : c.net < 0 ? tile("Net hosted tokens", num(-c.net) + " lost", "An estimate: grading and takeovers cost more than Qwen saved.", "bad")
-      : tile("Net hosted tokens", num(c.net) + " saved", "An estimate, after grading and takeovers.", c.net ? "ok" : null);
+      : c.net < 0 ? tile("Historical net hosted tokens", num(-c.net) + " lost", "An estimate: grading and takeovers cost more than Qwen saved.", "bad")
+      : tile("Historical net hosted tokens", num(c.net) + " saved", "An estimate, after grading and takeovers.", c.net ? "ok" : null);
     return h("div", {}, h("div", { text: status + (c.on ? "" : " These are the results so far.") }),
       h("div", { class: "trial-top" },
         t.graded ? tile("Passed without help", t.passed + " (" + share(t.passed, t.graded) + ")", "of " + plural(t.graded, "graded attempt")) : tile("Passed without help", "No grades yet", plural(t.attempts, "attempt")),
@@ -2492,6 +2719,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
         tile("Codex took over", String(t.by.Codex ? t.by.Codex.takeovers : 0), [t.by.Codex ? "Finished " + t.by.Codex.finished + " of " + t.by.Codex.takeovers + "." : "",
           ["Claude", "Grok"].filter(function (n) { return t.by[n]; }).map(function (n) { return n + " took over " + t.by[n].takeovers + " and finished " + t.by[n].finished + "."; }).join(" "), t.waiting ? t.waiting + " more handed over, but nobody picked " + (t.waiting === 1 ? "it" : "them") + " up." : ""].filter(Boolean).join(" ") || "Nothing was handed over."), net),
       t.missing ? sub(plural(t.missing, "attempt") + (t.missing === 1 ? " has" : " have") + " no grade, because grading failed or isn't done. " + (t.missing === 1 ? "It isn't" : "They aren't") + " in the passed and average figures.") : null,
+      t.unsampled ? sub(plural(t.unsampled, "attempt") + " left ungraded on purpose by the sampled grading pilot. That is neither a pass nor a missing grade.") : null,
       sub("“Handled locally” only means Qwen finished without another model. “Passed” means Codex found the work good enough to use as it was."),
       h("h4", { text: "By type of work" }),
       h("table", { class: "trial-rows" }, h("thead", {}, h("tr", {}, ["Type of work", "Verdict", "Attempts", "Passed", "Average", "Taken over", "Most common problem"].map(function (n) { return h("th", { scope: "col", text: n }); }))),
@@ -2509,7 +2737,8 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     }
     return h("tr", {}, h("th", { scope: "row" }, WORK[r.type], shadow ? sub("Practice only. Not in the figures above.") : null),
       cell("Verdict", h("span", { class: "trial-verdict " + v[1], text: v[0] }), says),
-      cell("Attempts", r.attempts, r.missing ? r.missing + (shadow ? " failed to get a grade" : " not graded") : ""),
+      cell("Attempts", r.attempts, [r.missing ? r.missing + (shadow ? " failed to get a grade" : " not graded") : "",
+        r.unsampled ? r.unsampled + " left ungraded on purpose" : ""].filter(Boolean).join(", ")),
       cell("Passed", r.graded ? r.passed + " (" + share(r.passed, r.graded) + ")" : "–"),
       cell("Average", r.graded ? tenth(r.average) : "–"),
       cell("Taken over", shadow ? "–" : r.takeovers, r.waiting ? r.waiting + " not picked up" : ""),
@@ -2607,7 +2836,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       } };
     }));
     sync($("usage-more"), S.plans.map(function (p) {
-      return { key: p.tool, sig: [p, Math.floor(now() / 60), p.tool === "qwen" && [tokensOpen, everywhere.on, everywhere.on && [everywhere.card, everywhere.why]]], make: function () { return planDetail(p); },
+      return { key: p.tool, sig: [p, Math.floor(now() / 60), p.tool === "qwen" && [S.project, eligibility, tokensOpen, benchmarkOpen, everywhere.on, everywhere.on && [everywhere.card, everywhere.why]]], make: function () { return planDetail(p); },
         mark: function (node) {
           node.querySelector(".provider-switch").setAttribute("aria-checked", String(providerOn(p)));
         } };
@@ -3329,7 +3558,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   function cardItem(c, chatty) {  // chatty: in its chat, so with a way to its page
     var test = { project: at, chat: chatty ? view.chat : job && job.chat && job.chat.id };
     return { key: "card-" + c.id, sig: [Object.assign({}, c, { last: 0, since: 0, worked: c.state === "working" ? 0 : c.worked }), !!wide[c.id], test], make: function () { return h("div", { class: "jc-box", "aria-live": "off" }, jobCard(c, chatty, test)); }, mark: function (node) {
-      node.querySelectorAll("[data-live]").forEach(function (el) { el.setAttribute("data-t", el.getAttribute("data-live") === "active" ? c.last : c.since); });
+      node.querySelectorAll("[data-live]:not([data-own])").forEach(function (el) { el.setAttribute("data-t", el.getAttribute("data-live") === "active" ? c.last : c.since); });
       var slot = node.querySelector(".jc-ask"), box = slot && askOf(c);
       if (slot && slot.firstChild !== box) slot.replaceChildren(box);
       if (box) drawPictures(box.querySelector(".pics"), box.querySelector(".pics-say"), "job/" + c.id);
@@ -3355,12 +3584,63 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
         }),
         c.trial_result && !choices.some(function (choice) { return choice.takes_over_trial; }) ? h("p", { text: c.trial_result }) : null,
         soon || c.progress ? h("p", { text: soon ? "Baton is routing your request" : c.progress }) : null,
-        c.summary ? h("p", { text: c.summary }) : null, on && !c.tasks.length && c.doing ? h("p", { class: "sub", text: c.doing }) : null),
+        c.summary ? h("p", { text: c.summary }) : null,
+        on && (!c.tasks.length || done === c.tasks.length) && c.doing ? h("p", { class: "sub", text: c.doing }) : null,
+        on && c.tasks.length && done === c.tasks.length ? h("p", { class: "sub", text: "All tasks are checked. The job is still running." }) : null),
       on ? null : totals(c, done), columns(c, on, done),
-      c.state === "check" ? toCheck(c.tests.claimed) : !on && c.tests.state === "failed" ? h("div", { class: "jc-tests" }, h("b", { text: "Failed tests" }), h("span", { text: failedTests(c.tests) })) : null,
+      c.state === "check" || (c.later_failed || []).length && c.tests.claimed.length ? toCheck(c.tests.claimed) : null,
+      !on && c.state !== "check" && c.tests.state === "failed" ? h("div", { class: "jc-tests" }, h("b", { text: "Failed tests" }), h("span", { text: failedTests(c.tests) })) : null,
+      laterTests(c, test),
       reviewOf(c.review), chosenFor(c.decided), forYou(c, test),
       c.reason ? h("div", { class: "words", text: c.reason }) : null,
-      c.state === "waiting" ? h("div", { class: "jc-ask" }) : null, links(c, chatty, soon));
+      c.state === "waiting" ? h("div", { class: "jc-ask" }) : null, howRan(c), links(c, chatty, soon));
+  }
+  var ran = {};  // cards whose "How this job ran" is open, kept while they're drawn anew
+  function howRan(c) {
+    var j = c.journey;
+    if (!j || !j.steps.length) return null;
+    function timer(since) {  // its own start, not the card's
+      var el = live("took", since);
+      el.setAttribute("data-own", "");
+      return el;
+    }
+    // Noted at the click (Enter and Space click too): "toggle" comes later, maybe after the card was drawn anew.
+    var box = h("details", { class: "jc-how", open: ran[c.id] ? "" : null },
+      h("summary", { "data-k": "how-" + c.id, click: function () { ran[c.id] = !box.open; } }, "How this job ran",
+        j.since ? [" · ", timer(j.since), " so far"] : j.seconds !== null ? " · " + took(j.seconds) : "",
+        j.you >= 1 ? ", " + took(j.you) + " of it waiting for you" : ""),
+      h("ol", {}, j.steps.map(function (s) {
+        return h("li", {}, h("div", {}, h("b", { text: s.title }),
+          s.since ? h("span", { class: "sub" }, " · ", timer(s.since), " so far") : s.seconds !== null ? h("span", { class: "sub", text: " · " + took(s.seconds) }) : null),
+          s.facts.map(function (fact) { return h("div", { class: "dim", text: fact }); }));
+      })));
+    return box;
+  }
+  function jobTest(c, test, command) {
+    var choice = (c.test_choices || []).find(function (item) { return item.command === command; });
+    return codeBlock(command, true, choice ? Object.assign({}, test, choice, { job: c.id }) : test);
+  }
+  function laterTests(c, test) {
+    var rows = c.test_history || [], more = (c.test_choices || []).filter(function (item) {
+      return !(c.for_you_tests || []).includes(item.command);
+    });
+    if (!rows.length && !more.length) return null;
+    return h("div", { class: "jc-tests" }, rows.length ? h("b", { text: "Later tests" }) : null,
+      rows.slice().reverse().map(function (r) {
+        if (r.finish) return h("div", {}, h("b", { text: "You reported that the tests passed" }),
+          " · ", new Date(r.completed * 1000).toLocaleString(), r.reason ? " · " + r.reason : "");
+        var result = r.source === "user" ? "User-reported" : "Baton-observed";
+        var detail = r.result && r.result.passed && r.outcome === "passed" ? " · " + plural(r.result.passed, "test") :
+          r.exit && r.outcome === "failed" ? " · exit " + r.exit : "";
+        return h("div", {}, h("b", { class: r.reason ? "dim" : r.outcome === "passed" ? "ok" : r.outcome === "failed" ? "bad" : "wait",
+          text: result + " · " + r.outcome + detail + (r.reason ? " · " + r.reason : "") }),
+          " · ", new Date(r.completed * 1000).toLocaleString(), h("div", {}, h("code", { text: r.command || r.targets[0] })));
+      }),
+      more.length ? h("details", {}, h("summary", { class: "link", text: "Run or record a test" }),
+        more.map(function (item) {
+          return item.command ? jobTest(c, test, item.command) : h("div", {}, h("code", { text: item.targets[0] }),
+            reportTest({ project: test.project, job: c.id, targets: item.targets }));
+        })) : null);
   }
   function forYou(c, test) {
     var commands = c.for_you_tests || [];
@@ -3370,7 +3650,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     return h("div", { class: "jc-you" }, h("b", { text: "For you:" }),
       notes.length === 1 ? " " + notes[0] : notes.length ? h("ul", {}, notes.map(function (t) { return h("li", { text: t }); })) : null,
       commands.length ? h("div", { text: commands.length === 1 ? "Run this test yourself:" : "Run these tests yourself:" }) : null,
-      commands.map(function (command) { return codeBlock(command, true, test); }));
+      commands.map(function (command) { return jobTest(c, test, command); }));
   }
   function reviewOf(r) {  // the review's one line, and what is still open. All of it as plain text
     if (!r) return null;
@@ -3402,10 +3682,11 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     if (t.shared) but.push(t.shared + " shared with another job");
     if (t.added !== undefined) out.push(h("div", {}, h("b", { class: "ok", text: "+" + t.added }), " ", h("b", { class: "bad", text: "\u2212" + t.removed }), " " + (t.added + t.removed === 1 ? "line" : "lines") + (but.length ? " (" + plural(t.files, "file") + ": " + but.join(", ") + ")" : "")));
     else if (t.unknown) out.push(h("div", { text: "line count unknown" }));
-    if (tests.state === "passed") put("✓", "tests passed", "ok");
+    if (tests.state === "passed") put("✓", tests.reported ? "tests passed (user-reported)" : "tests passed", "ok");
     else if (c.state === "check") put("\u26a0\ufe0e" + (tests.count ? " " + tests.count : ""), (tests.count === 1 ? "test" : "tests") + " to check", "wait");
     else if (tests.state === "failed") put("✕" + (tests.count ? " " + tests.count : ""), (tests.count === 1 ? "test" : "tests") + " failed", "bad");
     else if (tests.state === "before") out.push(h("div", { text: "tests not run after the change" }));
+    if (tests.not_run) put(String(tests.not_run), (tests.not_run === 1 ? "test" : "tests") + " to run", "wait");
     return out.length ? h("div", { class: "jc-totals" }, out) : null;
   }
   var MARKS = { done: ["✓", "ok"], failed: ["✕", "bad"], open: ["○", ""] };
@@ -3434,13 +3715,43 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       act("api/job/mark-part-done", { job: job }).then(function () { pressed.disabled = false; });
     } });
   }
+  var finishRequest = null;
+  var finishDialog = $("finish-tested"), finishYes = $("finish-tested-yes"), finishCancel = $("finish-tested-cancel");
+  function finishTested(offer, key, style) {
+    return h("button", { type: "button", class: style, "data-k": key, text: "I ran the tests, finish this", click: function () {
+      finishRequest = { project: S.project, job: offer.job, part: offer.part, revision: offer.revision, confirmed: true };
+      $("finish-tested-error").textContent = "";
+      $("finish-tested-body").replaceChildren(
+        h("p", {}, h("b", { text: offer.title })),
+        h("p", { text: offer.state === "working" ? offer.doing || "The worker is still running." : "The job is stopped." }),
+        h("p", { text: "Last recorded activity " + (offer.last ? new Date(offer.last * 1000).toLocaleString() : "is unknown.") }),
+        h("p", { text: (offer.state === "working" ? "Baton will stop the worker and keep its file changes. " : "Baton will check that the worker has exited. ") +
+          (offer.tick ? "It will mark the part done so dependent parts can start. " : "") + "Your test result will be recorded as user-reported." }));
+      finishDialog.showModal();
+    } });
+  }
+  finishCancel.onclick = function () { finishDialog.close(); };
+  finishDialog.addEventListener("cancel", function (ev) { if (finishYes.disabled) ev.preventDefault(); });
+  finishYes.onclick = function () {
+    finishYes.disabled = finishCancel.disabled = true;
+    $("finish-tested-error").textContent = "";
+    call("api/job/finish-tested", finishRequest).then(function () {
+      finishDialog.close();
+      trouble("");
+      return refresh();
+    }, function (error) {
+      $("finish-tested-error").textContent = error.message;
+      return refresh();
+    }).finally(function () { finishYes.disabled = finishCancel.disabled = false; });
+  };
   function links(c, chatty, soon) {
     function to(what, text) { return h("button", { type: "button", class: "link", "data-k": "to-" + (what || "job") + "-" + c.id, text: text, click: function () { reach(c.id, what); } }); }
     var over = c.state === "unfinished" || c.state === "stopped", pressed = [];
     if (c.state === "working") pressed = [button(c, "stop", "Stop", soon ? null : "Stops the worker. You can pick it up again later.")];
     else if (over) pressed = [button(c, "retry", "Try again", "Picks up where it left off, with the same model", true),
-      c.job_part && !c.job_part.done ? markPartDone(c.id, "b-mark-part-done-" + c.id, "btn") : null,
+      !c.finish_test && c.job_part && !c.job_part.done ? markPartDone(c.id, "b-mark-part-done-" + c.id, "btn") : null,
       c.stronger ? button(c, "stronger", "Hand to a stronger model", "Gives the work so far to " + capital(c.stronger)) : onward(c)];
+    if (c.finish_test) pressed.push(finishTested(c.finish_test, "finish-tested-" + c.id, "btn"));
     pressed = pressed.filter(Boolean);
     var more = [c.state !== "working" && c.changes ? to("changes", "See the changes") : null, c.state !== "working" ? to("full", "Full report") : null,
       chatty && !soon && !(over && pressed.length) ? to("", "Open job") : null].filter(Boolean);
@@ -3488,21 +3799,22 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     } };
     return { key: m.id, sig: [m, c && titleOf(c)], make: function () {
       var seen = shots(m.pictures, "chat=" + encodeURIComponent(view.chat));
-      if (m.kind === "you") return h("div", { class: "you" }, m.direct ? h("div", { class: "by", text: "Straight to baton" }) : null, seen ? [m.text ? h("div", { class: "words", text: m.text }) : null, seen] : m.text);
+      if (m.kind === "you") return h("div", { class: "you" },
+        m.direct ? h("div", { class: "by", text: "Straight to baton" }) : null,
+        m.explanation ? h("div", { class: "by", text: m.explanation.paths.join(", ") }) : null,
+        routeWords(m.routing_policy) ? h("div", { class: "by", text: routeWords(m.routing_policy) }) : null,
+        m.preference_note ? h("div", { class: "by", text: m.preference_note }) : null,
+        seen ? [m.text ? h("div", { class: "words", text: m.text }) : null, seen] : m.text);
       if (m.kind === "note" && seen) return h("div", {}, h("div", { class: "note-line words", text: m.text }), seen);
-      if (m.kind === "chat") return h("div", { class: "reply" }, h("div", { class: "said" }, h("div", { class: "by", text: m.model }), markdown(m.text, true, { project: at, chat: view.chat })), messageCopier(m));
+      if (m.kind === "chat") return h("div", { class: "reply" }, h("div", { class: "said" }, h("div", { class: "by", text: m.model }),
+        markdown(m.text, true, m.file_explanation ? null : { project: at, chat: view.chat })), messageCopier(m));
       if (m.kind === "note") return h("div", { class: "note-line", text: m.text });
       if (m.kind === "plan") return h("section", { class: "card plan-shown" }, h("div", { class: "by", text: m.job ? "The plan. Nothing has been changed yet." : "The plan from the earlier chat" }), markdown(m.text, true),
         h("div", { class: "sub", text: m.on ? "Its parts start by themselves. Say in the chat what should be different." : "No part starts until you've answered. Say in the chat to go ahead, or what should be different." }), messageCopier(m));
       var report = m.kind === "report" && h("details", { class: "before" }, h("summary", {}, badge(m), " · " + (c ? titleOf(c) : oneLine(m.task)) + " · " + brief(m.at)), h("div", { class: "words", text: m.text }));
       if (m.kind === "report" && !c) return h("div", { class: "reply" }, report, messageCopier(m));  // its folder is gone, so this is all there is
       if (m.kind === "report") return report;
-      if (m.kind === "refused") return h("section", { class: "card attention bad-edge" },
-        h("div", { class: "report-head" }, h("span", { class: "bad", text: "✕ refused" }), h("b", { text: oneLine(m.task) })),
-        h("div", { class: "words", text: m.text }),
-        m.done ? h("div", { class: "sub", style: { marginTop: "10px" }, text: "You ran it anyway at " + clock(m.done) + "." }) :
-          h("div", { class: "actions" }, h("button", { type: "button", class: "btn", text: "I've checked it, run it anyway", click: function () { act("api/chat/override", { chat: view.chat, message: m.id }); } }),
-            h("span", { class: "sub", text: "Only you can do this. The chat can't." })));
+      if (m.kind === "refused") return refusal(m);
       if (m.kind === "held") return h("section", { class: "card" },
         h("div", { class: "report-head" }, h("span", { class: "dim", text: "■ not started" }), h("b", { text: oneLine(m.task) })),
         h("div", { class: "words", text: m.text }),
@@ -3517,6 +3829,31 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
         h("div", { class: "report-head" }, h("span", { class: "bad", text: "✕ couldn't start" }), h("b", { text: oneLine(m.task) })), h("div", { class: "words", text: m.text }));
       return h("div", { class: "note-line", text: m.text || "" });
     } };
+  }
+  function refusal(m) {
+    var chatId = view.chat, offer = m.s3_offer, approved = m.approved_s3, boxes = [];
+    function start() {
+      var body = { chat: chatId, message: m.id };
+      var files = boxes.filter(function (box) { return box.checked; }).map(function (box) { return box.value; });
+      if (files.length) body.approve_s3 = { files: files, destination: offer.destination };
+      act("api/chat/override", body);
+    }
+    return h("section", { class: "card attention bad-edge" },
+      h("div", { class: "report-head" }, h("span", { class: "bad", text: "✕ refused" }), h("b", { class: "words", text: offer || approved ? m.task : oneLine(m.task) })),
+      h("div", { class: "words", text: m.text }),
+      offer ? h("fieldset", { class: "words", style: { marginTop: "10px", minWidth: "0" } },
+        h("legend", { text: "Optional S3 upload approval" }),
+        h("div", {}, "For this run and its handoffs, I approve uploading only the files I check to ",
+          h("b", { class: "mono", text: offer.destination }), ". They may become public. No permission changes or other external actions."),
+        offer.files.map(function (path) {
+          var box = h("input", { type: "checkbox", value: path, autocomplete: "off" });
+          boxes.push(box);
+          return h("label", { style: { display: "block" } }, box, " " + path);
+        })) : null,
+      m.done ? h("div", { class: "sub words", style: { marginTop: "10px" }, text: "You ran it anyway at " + clock(m.done) + "." +
+        (approved ? " You approved uploading " + approved.files.join(", ") + " to " + approved.destination + " for this run only." : "") }) :
+        h("div", { class: "actions" }, h("button", { type: "button", class: "btn", text: "I've checked it, run it anyway", click: start }),
+          h("span", { class: "sub", text: offer ? "Leave all files unchecked to skip the refusal without approving an upload." : "Only you can skip this refusal. Worker restrictions still apply." })));
   }
   // What a chat that keeps going shows besides its jobs: decisions, migrations, what waits, and one summary at the end.
   var halves = {};  // answers there that you've begun, for when the box is drawn again: [your own words, the option you chose]
@@ -3691,7 +4028,8 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
       h("button", { type: "button", class: "tick " + PARTS[p.state][1], role: "checkbox", "aria-checked": p.state === "done" ? "true" : "false", "aria-label": name + (p.state === "working" ? ", in progress" : ""), title: tick === "tick" ? "Tick it" : "Untick it", "data-k": "tick-" + p.key, click: press(tick) }, p.state === "working" ? dot("live") : PARTS[p.state][0]),
       h("span", { class: "name" }, going ? h("b", { text: name }) : name, p.note && p.note !== "not started" ? h("span", { class: p.state === "failed" ? "bad" : p.state === "waiting" || p.note === "check a test" ? "wait" : "dim", text: " · " + p.note }) : null),
       h("span", { class: "sub" }, counts), p.job ? h("button", { type: "button", class: "link", "data-k": "part-" + p.key, text: "Open job", click: function () { go("job", p.job); } }) : null,
-      p.state === "failed" && p.mark_done_jobs && p.mark_done_jobs.length ? markPartDone(p.mark_done_jobs[0], "mark-done-" + p.key, "link") : null,
+      p.finish_test ? finishTested(p.finish_test, "finish-tested-part-" + p.key, "link") :
+        p.state === "failed" && p.mark_done_jobs && p.mark_done_jobs.length ? markPartDone(p.mark_done_jobs[0], "mark-done-" + p.key, "link") : null,
       h("button", { type: "button", class: "drop", "data-k": "drop-" + p.key, "aria-label": "Remove " + name, title: "Remove this part from the list. Its jobs stay.", text: "\u00d7", click: press("remove") }));
   }
 
@@ -3708,7 +4046,8 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     drawCarried();
     var list = chat ? messages() : [];
     if (sending === view) list.push({ key: "sending", make: function () { return h("div", { class: "dim" }, dot("live"), "Sending your request to Baton"); } });
-    if (chat && chat.busy) list.push({ key: "busy", sig: [chat.busy, chat.progress, chat.looked, chat.reading], make: function () { return h("div", { class: "dim" }, dot("live"), chat.progress || "Baton is routing your request", chat.looked ? " · Looked in " + plural(chat.looked, "place") : "", " · ", live("for", chat.busy), " · ", h("button", { type: "button", class: "link", "data-k": "quiet", text: "Stop", click: function () { act("api/chat/stop", { chat: view.chat }); } }),
+    if (chat && chat.busy) list.push({ key: "busy", sig: [chat.busy, chat.progress, chat.looked, chat.reading, chat.queue], make: function () { return h("div", { class: "dim" }, dot("live"), chat.queue ? "Qwen is waiting in the local queue" : chat.progress || "Baton is routing your request", chat.looked ? " · Looked in " + plural(chat.looked, "place") : "", " · ", live("for", chat.queue ? chat.queue.since : chat.busy), " · ", h("button", { type: "button", class: "link", "data-k": "quiet", text: "Stop", click: function () { act("api/chat/stop", { chat: view.chat }); } }),
+      (chat.queue ? chat.queue.facts : []).map(function (fact) { return h("div", { text: fact }); }),
       chat.reading.map(function (r, i) { return h("div", { class: "looking" + (i === chat.reading.length - 1 ? " now" : ""), text: r }); })); } });
     if (chat && chat.onward) chat.onward.waiting.forEach(function (w) { list.push({ key: "w-" + w.id, sig: w, make: function () { return h("div", { class: "note-line" }, h("b", { text: "Waiting: " }), w.name + " · " + w.why); } }); });
     if (chat && chat.leaving) list.push(leavingLine(chat));
@@ -4155,12 +4494,12 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
         noteSeen();
       }
       if (shown("composer")) $("composer").hidden = !!view.job || view.all || !S.project;
-      var direct = $("direct").checked;
+      var action = drawFileAction(), direct = action ? action === "replace" : $("direct").checked;
       say($("send"), direct ? "Start job" : "Send");
       $("send").disabled = sending || reading > 0 || at !== S.project || !!(chat && chat.busy && !direct);
       if ($("text")._mic.button) $("text")._mic.button.disabled = sending;
       if (shown("composer") && !view.job) { drawPictures($("pics"), $("pics-say"), "chat/" + draftOf(view.chat)); drawSize(); drawOnward(); }
-      say($("direct-says"), direct ? "Skips the chat. Baton picks the model and starts." : "");
+      say($("direct-says"), action ? "" : direct ? "Skips the chat. Baton picks the model and starts." : "");
       $("text").placeholder = direct ? "Describe the job" : "Ask, or say what you want done";
     }
     if ((talk && (!inView(talk.m) || talk.project !== S.project)) || (noted && !inView(noted))) cut();  // its box is gone, or is another project's now
@@ -4181,6 +4520,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     area.style.transition = ""; area.style.height = to + "px";
   }
   function menu(id) {
+    if (id !== "usage-more" || $("usage-more").classList.contains("open")) eligibility = null;
     [["projects", "pick"], ["usage-more", "usage"], ["settings", "settings-open"]].forEach(function (m) { var show = m[0] === id && !$(m[0]).classList.contains("open"); if (!show && $(m[0]).contains(document.activeElement)) $(m[1]).focus(); $(m[0]).classList.toggle("open", show); $(m[0]).inert = !show; $(m[1]).setAttribute("aria-expanded", show ? "true" : "false"); });
   }
 
@@ -4202,7 +4542,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
     if (!ev.repeat) toggle(m);
   });
   $("pick").addEventListener("click", function () { menu("projects"); });
-  $("usage").addEventListener("click", function () { menu("usage-more"); if (everywhere.on) freshEverywhere(); });
+  $("usage").addEventListener("click", function () { menu("usage-more"); if (everywhere.on) freshEverywhere(); else if (S) render(); });
   document.addEventListener("click", function (ev) { if (!ev.target.closest(".menu-box")) menu(null); });
   document.addEventListener("keydown", function (ev) {  // Escape closes one thing
     if (ev.key !== "Escape" || ev.defaultPrevented || ev.isComposing || $("full").open || $("rename-chat").open || $("ask-delete").open) return;
@@ -4317,19 +4657,65 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   });
   $("direct").addEventListener("change", render);
   $("text").addEventListener("input", function () { grow($("text")); });
+  var fileDrafts = Object.create(null), fileDraftKey;
+  var fileFields = ["composer-action", "file-paths", "file-old", "file-new", "file-question", "route-mode", "local-limit"];
+  function routePolicy() {  // nothing for Auto with no limit, which is the request as it always was
+    var mode = $("route-mode").value, minutes = $("local-limit").value;
+    if (!mode && !minutes) return {};
+    var policy = { mode: mode || "auto" };
+    if (minutes) policy.local_limit_seconds = Number(minutes) * 60;
+    return { policy: policy };
+  }
+  function drawFileAction() {
+    var key = draftOf(view.chat);
+    if (key !== fileDraftKey) {
+      fileDraftKey = key;
+      fileFields.forEach(function (id) { $(id).value = (fileDrafts[key] || {})[id] || ""; });
+    }
+    var kind = $("composer-action").value;
+    $("file-action").hidden = !kind;
+    $("file-replace").hidden = kind !== "replace";
+    $("file-explain").hidden = kind !== "explain";
+    ["text", "add-pics", "direct-label", "pics", "pics-say"].forEach(function (id) { $(id).hidden = !!kind; });
+    if ($("text")._mic.button) $("text")._mic.button.hidden = !!kind;
+    return kind;
+  }
+  fileFields.forEach(function (id) {
+    $(id).addEventListener(id === "composer-action" ? "change" : "input", function () {
+      var key = draftOf(view.chat);
+      (fileDrafts[key] || (fileDrafts[key] = Object.create(null)))[id] = $(id).value;
+      if (id === "composer-action") render();
+    });
+  });
   $("text").addEventListener("keydown", function (ev) { if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); $("composer").requestSubmit(); } });
   $("composer").addEventListener("submit", function (ev) {
     ev.preventDefault();
     var text = $("text").value.trim(), from = view.chat, key = "chat/" + draftOf(from), list = picsOf(key).slice(), direct = $("direct").checked, along = carriedNow();
-    if ((!text && !list.length) || $("send").disabled) return;
+    var action = $("composer-action").value, shortcut, fileKey = draftOf(from);
+    if (action) {
+      shortcut = { kind: action, paths: $("file-paths").value.split("\n").filter(function (path) { return path !== ""; }) };
+      if (action === "replace") { shortcut.old = $("file-old").value; shortcut.new = $("file-new").value; }
+      else shortcut.question = $("file-question").value;
+    }
+    if ((!shortcut && !text && !list.length) || $("send").disabled) return;
     cut(); text = $("text").value.trim();
+    var route = routePolicy();
     sending = view; render();
-    alsoPosting(upload(list, from ? "&chat=" + encodeURIComponent(from) : "").then(function (tickets) {
-      return call("api/chat/send", Object.assign({ chat: from, text: text, direct: direct, keep: from ? undefined : keepNew }, tickets.length ? { pictures: tickets } : {}, along ? { from: along.from, note: along.text.trim(), more: along.more.trim() } : {}));
-    }).then(function (d) {
-      sending = false; trouble(""); drafts[draftOf(from)] = ""; sent(key, list); if (along && carried === along) carried = null;
+    alsoPosting((shortcut ? call("api/chat/send", Object.assign({ chat: from, shortcut: shortcut, keep: from ? undefined : keepNew }, route)) :
+      upload(list, from ? "&chat=" + encodeURIComponent(from) : "").then(function (tickets) {
+      return call("api/chat/send", Object.assign({ chat: from, text: text, direct: direct, keep: from ? undefined : keepNew }, route, tickets.length ? { pictures: tickets } : {}, along ? { from: along.from, note: along.text.trim(), more: along.more.trim() } : {}));
+    })).then(function (d) {
+      sending = false; trouble("");
+      // Sent: the route goes back to Auto. A message keeps its unsent file action, and a file action its unsent message.
+      var kept = fileDrafts[fileKey] || {};
+      (shortcut ? fileFields : ["route-mode", "local-limit"]).forEach(function (id) { delete kept[id]; });
+      if (shortcut) delete fileDrafts[fileKey];
+      if (fileDraftKey === fileKey) fileDraftKey = null;
+      if (!shortcut) {
+        drafts[draftOf(from)] = ""; sent(key, list); if (along && carried === along) carried = null;
+      }
       if (view.chat !== from || view.job) return refresh();
-      $("text").value = ""; grow($("text"));
+      if (!shortcut) { $("text").value = ""; grow($("text")); }
       if (!from) { keepNew = true; return go("chat", d.chat); }
       follow = true;
       return refresh();
@@ -4338,7 +4724,7 @@ details pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-
   $("add-pics").addEventListener("click", function () { pickPictures(spot()); });
   $("pick-pics").addEventListener("change", function () { addPictures($("pick-pics").files, picking); });
   document.addEventListener("paste", function (ev) {
-    if (book) return;
+    if (book || $("composer-action").value && $("file-action").contains(ev.target)) return;
     var data = ev.clipboardData, files = data ? Array.prototype.slice.call(data.files) : [];
     var names = files.map(function (f) { return f.name; }), words = data ? data.getData("text/plain").split(/[\r\n]+/).filter(Boolean) : [];
     // Text copied from a spreadsheet or a document brings a picture of itself along: then you meant the text.

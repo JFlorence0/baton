@@ -6,6 +6,7 @@ what they wrote, so it doesn't matter whether baton was open in between.
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -21,10 +22,48 @@ ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
 SHOWN = 64 * 1024  # bytes of output on the page
 TAIL, TAIL_WIDTH = 8, 500  # lines of a failed one on its card, and characters of each
 STARTING = 15      # seconds for a helper to say it's there
+DOCKER_REMINDER = 60 * 60  # seconds since this card started
 CODES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*(?:[@-~]|\Z)|\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|[PX^_][^\x1b\n]*(?:\x1b\\)?|[ -/]*[0-~])")  # colors, titles, moving about
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # all but tabs and new lines
 _changing = threading.RLock()  # the app answers several requests at once
 _ending = set()  # the ones the app itself is stopping, because their helper is gone
+
+
+def foreground_docker(command):
+    """A direct docker run with a literal image and familiar options. Never guess where an unknown option's value ends."""
+    command = command.strip()
+    if not command.startswith("docker") or re.search(r"[\\\n\r|&;<>()[\]*?{}$\x60#!]", command):
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if words[:3] == ["docker", "container", "run"]:
+        args = iter(words[3:])
+    elif words[:2] == ["docker", "run"]:
+        args = iter(words[2:])
+    else:
+        return False
+    for word in args:
+        if word == "--":
+            word = next(args, "")
+            break
+        if not word.startswith("-"):
+            break
+        if word in ("--rm", "--interactive", "--tty", "--init", "--read-only", "--privileged", "--publish-all") or re.fullmatch(r"-[itP]+", word):
+            continue
+        option, equal, value = word.partition("=")
+        if option not in ("--name", "-p", "--publish", "-e", "--env", "--env-file", "-v", "--volume", "--mount", "--network",
+                          "--platform", "--entrypoint", "-w", "--workdir", "-u", "--user", "--hostname", "--pull", "--restart",
+                          "--add-host", "-l", "--label", "--memory", "--cpus"):
+            return False  # includes -d, -dit, --detach and options that can disable signal forwarding
+        if not equal:
+            value = next(args, "")
+        if not value or value.startswith("-"):
+            return False
+    else:
+        return False  # no image
+    return bool(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/@-]*", word))  # later flags belong to the image
 
 
 class Terminal:
@@ -63,6 +102,14 @@ class Terminal:
         else:
             self.going = time.time() - self.began < STARTING
 
+    def docker_running(self):
+        if self.watched:
+            # Helpers already running at update time only reported whether Compose confirmed readiness.
+            active = self.docker.get("active", self.docker.get("ready"))
+            return bool(active and compose.recognize(self.command))
+        # A helper alone or a stray descendant after the launch process exited isn't a foreground run.
+        return not self.state.get("ended") and self.family.group in self.family.known and foreground_docker(self.command)
+
     def card(self):
         s, going, docker = self.state, self.going, self.docker
         stopping = going and (self.id in _ending or bool(self.helped and s.get("stopping")))
@@ -100,8 +147,11 @@ class Terminal:
                 dot, note = "live" if dot != "asks" else dot, "Stopping what it left running." if stopping else "Something it started is still running."
         if going and not stopping and s.get("stuck"):
             note = f"It couldn't be stopped completely. Still running: process {', '.join(map(str, s['stuck']))}."
-        return {"id": self.id, "name": self.name, "folder": self.about.get("folder"), "line": line, "dot": dot, "began": self.began, "ended": None if self.watched else s.get("ended"),
-                "can": ["again", "close"] if not going else ["stop"] if s and not stopping else [],
+        can = ["again", "close"] if not going else ["stop"] if s and not stopping else []
+        ask = ("stop" in can and not s.get("stopped") and not s.get("stopping") and time.time() - self.began >= DOCKER_REMINDER
+               and self.docker_running() and not (self.folder / "keep-running").exists())
+        return {"id": self.id, "name": self.name, "folder": self.about.get("folder"), "line": line, "dot": "asks" if ask else dot,
+                "began": self.began, "ended": None if self.watched else s.get("ended"), "can": can, "ask_docker": ask,
                 "tail": self.tail() if failed else "", "note": note}
 
     def output(self):
@@ -306,6 +356,17 @@ def _start(saved):
             time.sleep(0.02)
         threading.Thread(target=helper.wait, daemon=True).start()  # sees it off once it ends
     return folder.name
+
+
+def keep_running(terminal):
+    """The marker belongs to this run and survives helper writes, app restarts and browser reloads."""
+    with _changing:
+        t = _one(terminal)
+        # Docker may have stopped answering between the prompt and the click.
+        try:
+            (t.folder / "keep-running").touch(mode=0o600)
+        except OSError:
+            raise No("Baton couldn't save your choice. Try again in a moment.")
 
 
 def stop(terminal):

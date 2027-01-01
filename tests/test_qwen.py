@@ -115,7 +115,7 @@ class QwenJobs(Made, BatonTest):
         cfg["routes"]["bulk"].update(first=LOCAL, backup="sonnet medium")
         choice = dict(task="Read the recipe", route="bulk", reason="test")
 
-        def save(run, cfg, prompt, resume):
+        def save(run, cfg, prompt, resume, *, dispatch_reason):
             self.assertEqual(run.state["current"], "backup")
             run.state["status"] = "stopped"
             run.save()
@@ -310,18 +310,24 @@ class QwenChatReplies(ChatPage):
         self.assertEqual(self.ended(chat)[-1]["text"], "You stopped the answer.")
         self.activity(0, 1)
 
-    def test_same_local_model_can_retry_and_answer_once(self):
+    def test_same_local_model_is_tried_once_then_the_hosted_backup_answers(self):
         self.set_config(simple_chat=LOCAL, chat={"first": LOCAL, "backup": "sonnet medium"})
+        self.cloud.side_effect = lambda tool: str(FAKES / tool)
+        self.scenario(chat=["Hosted answer."])
         self.simulate("disconnect")
-        self.simulate(stream(frame("Second try."), end()))
         chat = self.post("send", text="What is entropy?")["chat"]
-        self.assertEqual(self.ended(chat)[-1]["model"], LOCAL)
-        self.activity(1, 0)
+        said = self.ended(chat)
+        self.assertEqual((said[-1]["text"], said[-1]["model"]), ("Hosted answer.", "sonnet medium"))
+        self.assertNotIn("You stopped the answer.", [m.get("text") for m in said])
+        turn = self.page.chats.all[chat]["messages"][0]
+        self.assertEqual([a["tool"] for a in turn["attempts"]], ["ollama", "claude"])
+        self.assertFalse(self.page.chats.all[chat]["first_back"])  # Qwen isn't out for the next message
+        self.activity(0, 1)
         self.open_page()
-        self.activity(1, 0)
+        self.activity(0, 1)
         self.simulate("disconnect")
         self.assertEqual(self.ended(self.say("What is in this repo?", chat=chat))[-1]["kind"], "note")
-        self.activity(1, 0)
+        self.activity(0, 1)
 
     def test_missing_simple_and_first_slot_with_failed_backup(self):
         self.set_config(simple_chat=LOCAL, chat={"first": LOCAL, "backup": "sonnet medium"})

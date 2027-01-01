@@ -43,9 +43,13 @@ def config_for(project, given):
 
 def count(settings=None):
     """Put every saved job through the trial's own eligibility check. settings replaces every project's."""
-    cfgs, routes, reasons, types = {}, {}, Counter(), Counter()
+    return _count(runs.all_runs(), settings, {})
+
+
+def _count(visible, settings, cfgs):
+    routes, reasons, types = {}, Counter(), Counter()
     allowed, gone, total = [], 0, 0
-    for run in runs.all_runs():
+    for run in visible:
         s = run.state
         if runs.gone(s):
             gone += 1
@@ -66,6 +70,17 @@ def count(settings=None):
             reasons[reason] += 1
     return dict(total=total, gone=gone, allowed=allowed, types=types, reasons=reasons, routes=routes,
                 own=sum(own for _, own in cfgs.values()), projects=len(cfgs), given=bool(settings))
+
+
+def preview(project, visible):
+    """Replay only the app-selected project's visible history, even if visible contains other projects."""
+    cfg, own = config_for(project, None)
+    found = _count((r for r in visible if r.state["project"] == project), None, {project: (cfg, own)})
+    return dict(project=project, example=not own, total=found["total"],
+                jobs=[dict(id=j["id"], task=j["task"][:trial.TASK_LIMIT], type=j["type"], targets=j["targets"])
+                      for j in reversed(found["allowed"])],
+                reasons=[dict(code=reason, count=n, label=trial.EXCLUSION_REASONS[reason])
+                         for reason, n in found["reasons"].most_common()])
 
 
 def view(found, listed=False):

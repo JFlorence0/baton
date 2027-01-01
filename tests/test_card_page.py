@@ -75,6 +75,26 @@ class Shown(PageTest):
         for words in ("I did it, at length.", job, "Proof (baton show)", str(self.home / "runs" / job)):
             self.assertIn(words, self.text("#job > details:last-of-type"))
 
+    def test_how_the_job_ran_opens_by_keyboard_and_stays_open(self):
+        self.worker(["tasks", DONE], ["edit", "old.txt", "one\n"], PASS)
+        chat, job = self.direct()
+        self.look("chat/" + chat)
+        self.assertIn("How this job ran", self.text())
+        self.assertNotIn("The job finished", self.text())
+        self.page.js("document.querySelector('.jc-how summary').focus()")
+        for kind in ("keyDown", "keyUp"):
+            self.page.do("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter", windowsVirtualKeyCode=13, text="\r" if kind == "keyDown" else "")
+        self.page.wait("document.querySelector('.jc-how').open")
+        for words in ("Route “feature” selected", "Worker: Claude (sonnet)", "Checks: 1 passed.", "The job finished"):
+            self.assertIn(words, self.text())
+        self.assertNotIn("Sorted by", self.text())
+        time.sleep(2)  # through a refresh
+        self.assertTrue(self.page.js("document.querySelector('.jc-how').open"))
+        self.click("Full report")  # and drawn anew on the job's page
+        self.page.wait("(document.querySelector('#job .jc-how') || {}).open === true")
+        self.page.do("Emulation.setDeviceMetricsOverride", width=390, height=800, deviceScaleFactor=1, mobile=True)
+        self.page.wait("document.querySelector('#job .jc-how').scrollWidth <= document.querySelector('#job .jc').clientWidth")
+
     def test_the_review_and_what_to_check_as_plain_text(self):
         self.set_config(review={"on": True})
         self.scenario(claude=[{"do": "ok", "script": [["edit", "old.txt", "one\n"], PASS], "answer": ENDS}, FIXED], review=[FOUND])
@@ -104,7 +124,7 @@ class Shown(PageTest):
         self.assertNotIn("Needs you", self.text("#list"))
 
     def test_nothing_a_worker_wrote_becomes_part_of_the_page(self):
-        self.worker(["tasks", f"TITLE: {EVIL}\n- [x] {EVIL}\n- [!] {EVIL} -- {EVIL}\n"], ["edit", "<i>x.txt", EVIL + "\n"], FAIL, answer=f"{EVIL}\nSUMMARY: {EVIL}\nRUN_YOURSELF: {EVIL}\nRESULT: not finished: {EVIL}")
+        self.worker(["tasks", f"TITLE: {EVIL}\n- [x] {EVIL}\n- [!] {EVIL} -- {EVIL}\n"], ["edit", "<i>x.txt", EVIL + "\n"], ["run", f"{FAIL[1]} # {EVIL}", *FAIL[2:]], answer=f"{EVIL}\nSUMMARY: {EVIL}\nRUN_YOURSELF: {EVIL}\nRESULT: not finished: {EVIL}")
         chat, job = self.direct()
         self.look("chat/" + chat)
         self.assertIn(EVIL, self.text())
@@ -113,7 +133,8 @@ class Shown(PageTest):
         self.click("Full report", "#job .jc")
         self.page.wait("document.querySelectorAll('#job > details')[1].open")
         self.assertIn("onerror", self.text("#job .diff pre"))
-        self.assertEqual(self.page.js("[document.querySelectorAll('#main img[src=x], #job i, #job .jc h1 b, #job .jc p b').length, document.title.includes('owned')]"), [0, False])
+        self.assertEqual(self.page.js("[document.querySelectorAll('#main img[src=x], #job i, #job .jc h1 b, #job .jc p:not(.jc-worker) b, #job .jc-worker b *, #job .jc-how img, #job .jc-how i, #job .jc-how b *').length, document.title.includes('owned')]"), [0, False])
+        self.assertIn(EVIL, self.page.js("document.querySelector('#job .jc-how ol').textContent"))  # there, as plain text
 
     def test_light_dark_and_narrow(self):
         self.worker(["tasks", DONE], ["edit", "old.txt", "one\n"], PASS)
@@ -175,7 +196,7 @@ class Pressed(PageTest):
         chat, job = self.direct(ended=False)
         self.look("chat/" + chat)
         self.page.wait("document.querySelector('.jc').innerText.includes('Tasks · 1 of 3') && document.querySelector('.jc').innerText.includes('−2')")
-        self.assertRegex(self.text(), r"^Working[\s\S]*Sonnet medium · \d+ s so far · active \d+ s ago[\s\S]*Files changed so far")
+        self.assertRegex(self.text(), r"^Working[\s\S]*\n\d+ s so far · active \d+ s ago\n[\s\S]*Worker · Claude \(sonnet\) · medium effort[\s\S]*Files changed so far")
         self.assertNotIn("Full report", self.text())
         self.click("Stop")
         self.page.wait("document.querySelector('.jc').innerText.includes('■ Stopped')", 20)

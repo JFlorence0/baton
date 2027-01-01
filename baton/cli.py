@@ -3,12 +3,14 @@ import argparse
 import json
 import os
 import shlex
+import subprocess
 import sys
 import time
 from pathlib import Path
 
-from . import app, areas, balance, config, dashboard, engine, jobs, launch, overview, pictures, proof, replay, router, runs, tools, trial, usage
+from . import app, areas, balance, config, dashboard, engine, jobs, launch, measurements, overview, pictures, preferences, proof, reader, replay, router, runs, shortcuts, tools, trial, usage
 from .config import ConfigError, describe, plan
+from . import posttests, uploads, watch
 
 
 def main(argv=None):
@@ -17,6 +19,22 @@ def main(argv=None):
         return 2
     argv = sys.argv[1:] if argv is None else argv
     args = parser().parse_args(argv)
+    if args.command == "qwen-failures":
+        from . import qwen_log
+        return qwen_log.show(args, config.find_project())
+    if args.command == "qwen-benchmark":
+        from . import benchmark
+        try:
+            return benchmark.show(args, config.load(config.find_project()))
+        except (ConfigError, OSError) as e:
+            print(f"baton: {e}", file=sys.stderr)
+            return 2
+        except KeyboardInterrupt:
+            return 130
+    if args.command in ("run", "continue"):
+        raw = os.environ.pop("BATON_TIMING", None)
+        incoming = measurements.dispatched(raw) if raw and os.environ.get("BATON_JOB") else None
+        args.timing = incoming or measurements.submission()
     if args.command == "trial-replay":  # it only reads, so it goes before anything here that changes a file or a permission
         try:
             return replay.show(args.settings, args.list)
@@ -29,7 +47,7 @@ def main(argv=None):
         cfg = config.load(project)
         read_stdin(args)
         if args.command == "run" and args.background:
-            return background(run_argv(args), runs.new_id())
+            return background(run_argv(args), runs.new_id(), args.timing)
         if args.command in ("run", "continue"):
             jobs.listen_for_stop()
         code = COMMANDS[args.command](args, project, cfg)
@@ -85,6 +103,9 @@ def touches(value):
 def parser():
     p = argparse.ArgumentParser(prog="baton", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
+    test = sub.add_parser("test", help="confirm and run a suggested test for a job in this project")
+    test.add_argument("run_id", help="the full job ID")
+    test.add_argument("line", help="the test command, quoted as one argument")
     run = sub.add_parser("run", help="route a task and run it")
     run.add_argument("task", help="the task, or - to read it from stdin")
     run.add_argument("--route", help="use this route instead of sorting")
@@ -99,6 +120,9 @@ def parser():
     run.add_argument("--keep-going", action="store_true", help=argparse.SUPPRESS)  # these two are for a chat in the app that keeps going
     run.add_argument("--repair", help=argparse.SUPPRESS)
     run.add_argument("--touches", type=touches, default=[], help=argparse.SUPPRESS)
+    run.add_argument("--exact-replacement", type=shortcuts.decode, help=argparse.SUPPRESS)
+    run.add_argument("--routing-policy", type=preferences.decode, help=argparse.SUPPRESS)
+    run.add_argument("--s3-approval", help=argparse.SUPPRESS)  # chat containing this job's approved refusal
     run.add_argument("--reviewed", action="store_true",
                      help="you checked a refused task and it only mentions the action: run it anyway, this once")
     cont = sub.add_parser("continue", help="pick up the latest unfinished run here, or a given one")
@@ -128,6 +152,16 @@ def parser():
     again = sub.add_parser("trial-replay", help="how many past jobs the Qwen trial would have taken; it only reads, and starts nothing")
     again.add_argument("--settings", metavar="FILE", help="a JSON file with trial settings to use for every project, instead of each project's own")
     again.add_argument("--list", action="store_true", help="also print the jobs that would qualify")
+    failures = sub.add_parser("qwen-failures", help="manage this project's private Qwen failure history")
+    failures.add_argument("failure_action", choices=("init", "list", "sync"))
+    bench = sub.add_parser("qwen-benchmark", help="compare synthetic Qwen cases offline or with a local Ollama model")
+    mode = bench.add_mutually_exclusive_group()
+    mode.add_argument("--failures", action="store_true", help="only summarize visible failures in this project")
+    mode.add_argument("--show", action="store_true", help="only inspect previous proposals and check for stale settings")
+    mode.add_argument("--live", action="store_true", help="use local Ollama instead of scripted responses")
+    bench.add_argument("--fixture", type=Path, help="a sanitized JSON case list")
+    bench.add_argument("--repeat", type=int, default=2, help="paired repetitions, 1 to 20")
+    bench.add_argument("--minutes", type=int, default=3, help="candidate local budget, 1 to 60 whole minutes")
     sub.add_parser("areas",help="the project's map: where each area lives, and entries that no longer exist")
     page = sub.add_parser("app", help="a page on this computer to chat, start jobs and watch them live")
     one = page.add_mutually_exclusive_group()
@@ -139,6 +173,16 @@ def parser():
 
 
 def cmd_run(args, project, cfg):
+    exact = getattr(args, "exact_replacement", None)
+    approved = None
+    if getattr(args, "s3_approval", None) is not None:
+        if not args.reviewed or args.plan_only or args.repair or exact:
+            raise ConfigError("S3 approval applies only to the reviewed job, never a plan, repair or exact replacement.")
+        approved = uploads.for_job(args.s3_approval, project, runs.this_id(), args.task)
+    if exact:
+        if (args.route != "bulk" or args.touches != list(exact["files"]) or args.plan_only
+                or args.picture or args.repair or args.task != shortcuts.task(exact)):
+            raise ConfigError("Exact replacement needs the bulk route, matching file targets, and its literal task.")
     plan_text = ""
     if args.plan:
         try:
@@ -155,9 +199,18 @@ def cmd_run(args, project, cfg):
     areas.named(args.area or [], cfg)  # a typo stops here, before any model is asked
     loaded = pictures.load(args.picture or [])  # so does one that isn't a picture
     choice = router.choose(args.task, cfg, args.route, context=PART if args.part else plan_text[:2000], reviewed=args.reviewed, plan=plan_text, pictures=len(loaded), part=args.part)
+    choice["timing"].update(getattr(args, "timing", {}))
     if choice["refuse"]:
         print(refusal_text(choice))
         return 3
+    if exact:
+        try:
+            shortcuts.pending(reader.Project(project, tools.baton_home()), exact)
+        except (reader.No, OSError, UnicodeError) as e:
+            raise ConfigError(f"Exact replacement cannot start: {e}") from e
+        choice["exact_replacement"] = exact
+        if choice["sensitive"] or any(trial._blocked(text) for text in [*exact["files"], exact["old"], exact["new"], plan_text]):
+            choice["sensitive"] = choice["sorter_sensitive"] = True
     for note in choice["notes"]:
         print(note)
     route = cfg["routes"][choice["route"]]
@@ -166,9 +219,14 @@ def cmd_run(args, project, cfg):
             + (f", third {describe(third)}" if third else "") + f" · {choice['reason']}")
     print(line)
     names, how = areas.pick(choice["task"], cfg, args.area, choice.get("sorter_areas"))
+    if not names and not args.area and args.touches:
+        names = [name for name, area in cfg["areas"].items()
+                 if any(areas.covered(path, area["files"], project) for path in args.touches)]
+        names, how = (names, "matched the named files") if len(names) <= areas.MOST else ([], "")
     choice["areas"] = areas.look_up(names, cfg, project)
     for text in areas.lines(choice["areas"], how):
         print(text)
+    choice["routing_policy"] = getattr(args, "routing_policy", None) or preferences.validate(None)
     balanced = balance.decide(cfg, choice["route"], project, args.no_balance, pictures=bool(loaded))
     if balanced["line"]:
         print(balanced["line"])
@@ -183,11 +241,12 @@ def cmd_run(args, project, cfg):
         print(f"dry run: {asked}. Project {project}, config {Path(cfg['source']).name}")
         run_dir = runs.home() / "runs" / "<run-id>"
         for label, p in (("first", first), ("backup", backup), ("third", third)):
-            why = p and (tools.missing(p["tool"]) or engine.blind(p, {"plan_only": args.plan_only, "pictures": loaded}))
+            why = p and (tools.missing(p["tool"]) or engine.blind(p, {"plan_only": args.plan_only, "pictures": loaded,
+                       "exact_replacement": exact, "sensitive": choice.get("sensitive")}))
             if why:
                 print(f"{label + ':':8}{describe(p)}: not available ({why})")
             elif p:
-                print(f"{label + ':':8}{show(tools.worker_command(p, project, run_dir, cfg, plan_only=args.plan_only))}")
+                print(f"{label + ':':8}{show(tools.worker_command(p, project, run_dir, cfg, plan_only=args.plan_only, **({'exact': exact} if exact else {})))}")
         if choice["areas"]:
             print("the worker is told:" + areas.prompt(choice["areas"]).rstrip())
         if "escalate" in route:
@@ -195,6 +254,8 @@ def cmd_run(args, project, cfg):
             print(f"after {cfg['failed_checks_before_escalate']} failed checks: {describe(up) if up else 'stop'}")
         return 0
     choice["touches"] = args.touches
+    if approved:
+        choice["approved_s3"] = approved
     return engine.start(cfg, project, choice, plan_text, balanced, loaded, args.plan_only, planned_by(args.plan) if args.part else None,
                         args.keep_going, repairs)
 
@@ -254,7 +315,8 @@ def cmd_continue(args, project, cfg):
         return 2
     if args.background:
         again = ["continue"] + (["--switch"] if args.switch else []) + (["--stronger"] if args.stronger else []) + (["--on", args.on] if args.on else []) + picture_flags(args) + ["--", run.id] + ([answer] if answer else [])
-        return background(again, run.id)
+        return background(again, run.id, args.timing)
+    run.resumption = getattr(args, "timing", None)
     return engine.resume(cfg, run, answer, args.switch, loaded, args.stronger, args.on)
 
 
@@ -332,6 +394,11 @@ def run_argv(args):
     flags += (["--keep-going"] if args.keep_going else []) + (["--repair", args.repair] if args.repair else [])
     if args.touches != []:
         flags.append(trial.touches_arg(args.touches))
+    if getattr(args, "exact_replacement", None):
+        flags.append(shortcuts.argument(args.exact_replacement))
+    flags += preferences.flags(getattr(args, "routing_policy", None))
+    if getattr(args, "s3_approval", None) is not None:
+        flags.append("--s3-approval=" + args.s3_approval)
     flags += (["--reviewed"] if args.reviewed else []) + picture_flags(args)
     return ["run"] + flags + ["--", args.task]
 
@@ -340,9 +407,9 @@ def picture_flags(args):
     return [x for path in args.picture or [] for x in ("--picture", str(Path(path).resolve()))]
 
 
-def background(argv, job):
+def background(argv, job, timing):
     """Start this same command detached, so a chat's shell timeout can't cut it off."""
-    jobs.spawn(argv, job)
+    jobs.spawn(argv, job, timing=timing)
     print(f"baton: started {job} in the background. `baton wait {job}` shows the result.")
     return 0
 
@@ -362,8 +429,8 @@ def cmd_wait(args, project, cfg):
         return 2
     job = matches[0]
     pid = int((folder / f"{job}.pid").read_text())
-    deadline = time.time() + args.timeout
-    while not (folder / f"{job}.exit").exists() and runs.pid_alive(pid) and time.time() < deadline:
+    deadline = time.monotonic() + args.timeout
+    while not (folder / f"{job}.exit").exists() and runs.pid_alive(pid) and time.monotonic() < deadline:
         time.sleep(1)
     if not (folder / f"{job}.exit").exists() and runs.pid_alive(pid):
         print(f"baton: {job} is still running. Run `baton wait {job}` again.")
@@ -371,6 +438,39 @@ def cmd_wait(args, project, cfg):
     print((folder / f"{job}.log").read_text().rstrip())
     exit_file = folder / f"{job}.exit"
     return int(exit_file.read_text()) if exit_file.exists() else 1
+
+
+def cmd_test(args, project, cfg):
+    """Stream the command locally. Confirmation is separate from the test process's stdin."""
+    try:
+        run = watch.Watch().run(args.run_id, str(project))
+        if not run or runs.gone(run.state):
+            raise ValueError("Choose a job in this project.")
+        if not args.line.strip() or not args.line.isprintable() or len(args.line.encode()) > 16000:
+            raise ValueError("Give one line of text for the test command.")
+        observation = posttests.Observation(run, args.line, cfg["test_command_pattern"], cli=True)
+        print(f"Job {run.id} in {project}\n{args.line}")
+        if input("Run this test here? [y/N] ").strip().lower() not in ("y", "yes"):
+            return 130
+        with subprocess.Popen(args.line, cwd=project, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              umask=tools.USER_UMASK) as proc:
+            try:
+                while chunk := proc.stdout.read1(32768):
+                    text = chunk.decode(errors="replace")
+                    observation.feed(text)
+                    print(text, end="", flush=True)
+                code = proc.wait()
+            except KeyboardInterrupt:
+                proc.kill()
+                proc.wait()
+                observation.cancelled = True
+                code = 130
+        outcome = observation.finish(code)
+        print(f"\n{run.id} · {outcome}" + (f" · {observation.data['reason']}" if observation.data.get("reason") else ""))
+        return code if code >= 0 else 128 - code
+    except (EOFError, OSError, ValueError) as e:
+        print(f"baton: {e}")
+        return 2
 
 
 def cmd_status(args, project, cfg):
@@ -446,7 +546,7 @@ def show(cmd):
     return shlex.join(out)
 
 
-COMMANDS = {"run": cmd_run, "continue": cmd_continue, "status": cmd_status, "stats": cmd_stats, "wait": cmd_wait, "stop": cmd_stop,
+COMMANDS = {"run": cmd_run, "test": cmd_test, "continue": cmd_continue, "status": cmd_status, "stats": cmd_stats, "wait": cmd_wait, "stop": cmd_stop,
             "usage": cmd_usage, "show": cmd_show, "dismiss": cmd_dismiss, "dashboard": cmd_dashboard, "app": cmd_app, "areas": cmd_areas}
 
 if __name__ == "__main__":

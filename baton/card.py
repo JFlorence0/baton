@@ -7,30 +7,39 @@ import json
 import os
 import re
 
-from . import engine, progress, reviewed, testruns
+from . import engine, posttests, progress, reviewed, testruns
 from .workers import answer_text
 
 FILES = 500  # listed on a card; the totals count them all
 STATE = {"running": "working", "done": "done", "needs_decision": "waiting", "not_finished": "unfinished", "checks_failed": "unfinished"}  # the rest: stopped
+TESTED_FINISH = ("running", "stopped", "interrupted")
 
 
-def of(run, status, cfg):
-    s = run.state
-    last = s["attempts"][-1] if s["attempts"] else {}
-    tests = testruns.result(run, cfg["test_command_pattern"])
+def assessment(run, status, pattern, stamp=None):
+    original = testruns.result(run, pattern)
+    tests, left, choices, history, failed = posttests.view(run, original, pattern, stamp)
     state = STATE.get(status, "stopped")
     if state == "done" and tests["state"] == "failed":
-        state = "check" if engine.to_check(run, tests) else "unfinished"
+        state = "check" if not failed and engine.to_check(run, tests) else "unfinished"
+    return state, tests, left, choices, history, failed
+
+
+def of(run, status, cfg, stamp=None):
+    s = run.state
+    last = s["attempts"][-1] if s["attempts"] else {}
+    state, tests, left, choices, history, failed = assessment(run, status, cfg["test_command_pattern"], stamp)
     tasks = s.get("tasks") or {}
     known = files(run)
-    left = run.not_run()
-    return {"id": run.id, "state": state, "title": bare(tasks.get("title", "")) or ("Plan: " + " ".join(s["task"].split())[:80] if s.get("plan_only") else ""), "task": s["task"][:300], "summary": bare(summary(s, last, status, state)),
+    return {"id": run.id, "state": state, "title": bare(tasks.get("title", "")) or ("Plan: " + " ".join(s["task"].split())[:80] if s.get("plan_only") else ""), "task": s["task"][:300], "summary": "A later test failed." if failed and status == "done" else bare(summary(s, last, status, state)),
             "tasks": listed(tasks.get("list", []), state, status), "doing": last.get("now", "") if state == "working" and not last.get("ended") else "",
             "provider": (last.get("tool") or "").capitalize(),
             "worker_choices": progress.worker_choices(s),
-            "trial_result": progress.job_result(s, status),
+            "trial_result": progress.job_result(s, status), "journey": progress.journey(s, status),
             "files": known["files"][:FILES], "totals": known["totals"], "changes": known["changes"],
-            "tests": {k: tests[k] for k in ("state", "count", "names", "old", "commands", "claimed")} | {"not_run": len(left)},
+            "tests": tests, "test_choices": choices if s["status"] not in ("running", "needs_decision") else [],
+            "test_history": history, "later_failed": failed,
+            "finish_revision": posttests.finish_revision(run) if s["status"] in TESTED_FINISH else None,
+            "finish_reported": any(r.get("finish") and not r.get("reason") for r in history),
             "for_you": for_you(run, left), "for_you_tests": left, "decided": decided(run), "reason": reason(s, status) if state == "stopped" else "",
             "question": question(s) if status == "needs_decision" else "",
             "review": reviewed.shown(reviewed.latest(s), status == "running")}

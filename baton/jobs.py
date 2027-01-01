@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import changes, config, footprint, runs
+from . import changes, config, footprint, measurements, runs
 
 BATON_GRACE = 25   # seconds for baton to stop its worker, save and go
 WORKER_GRACE = 5   # seconds for a worker to end by itself before it's killed
@@ -25,12 +25,13 @@ def folder():
     return where
 
 
-def spawn(argv, job, cwd=None):
+def spawn(argv, job, cwd=None, *, timing=None):
     """Start this baton again with argv, detached: its own session, so nothing that ends the caller ends it."""
     where = folder()
     (where / f"{job}.exit").unlink(missing_ok=True)
     command = [sys.executable, str(config.BATON_DIR / "bin" / "baton")] + argv
     env = dict(os.environ, BATON_JOB=job, BATON_RUN_ID=job)
+    env["BATON_TIMING"] = json.dumps(dict(timing or measurements.submission(), dispatched=measurements.now()))
     with open(where / f"{job}.log", "w") as log:
         child = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                  env=env, cwd=cwd, start_new_session=True)
@@ -80,6 +81,31 @@ def listen_for_stop():
 
 def stop_worker(att):
     """Stop an attempt's worker and everything it started. True if it was there."""
+    if att.get("local_session"):
+        if att.get("exit_confirmed"):
+            return False
+        found = False
+        for how, grace in ((signal.SIGTERM, WORKER_GRACE), (signal.SIGKILL, 5)):
+            until = time.monotonic() + grace
+            sent = set()
+            while True:
+                try:
+                    remaining = local_tree(att)
+                except OSError:
+                    att["exit_confirmed"] = False
+                    return found
+                if not remaining:
+                    att["exit_confirmed"] = True
+                    return found
+                found = True
+                for pid, started in remaining.items():
+                    if (pid, started) not in sent and signal_process(pid, started, how):
+                        sent.add((pid, started))
+                if time.monotonic() >= until:
+                    break
+                time.sleep(.05)
+        att["exit_confirmed"] = False
+        return found
     process = {"pid": att.get("pid"), "started": att.get("pid_started")}
     if not alive(process):
         return False
@@ -87,6 +113,39 @@ def stop_worker(att):
     _end([process], WORKER_GRACE)
     _end([p for p in below if alive(p)], 2)  # what it left behind, like a test server
     return True
+
+
+def local_tree(att):
+    """A local runner is always a new session leader. Follow descendants
+    across group changes and rescan its private group after the leader exits.
+    Never signal a recycled PID or its new group.
+    """
+    pid = att["pid"]
+    table = processes()
+    if pid in table and table[pid]["started"] != att["local_session"]:
+        raise OSError("The local runner's process number was reused")
+    known = {p["pid"]: p["started"] for p in att.get("descendants", [])}
+    found = {n: p["started"] for n, p in table.items()
+             if p["group"] == pid or known.get(n) == p["started"] or n == pid}
+    while True:
+        children = {n: p["started"] for n, p in table.items() if p["parent"] in found and n not in found}
+        if not children:
+            break
+        found.update(children)
+    known.update(found)
+    known.pop(pid, None)
+    if known:
+        att["descendants"] = [dict(pid=n, started=start) for n, start in known.items()]
+    return found
+
+
+def local_gone(att):
+    if att.get("exit_confirmed"):
+        return True
+    try:
+        return not local_tree(att)
+    except OSError:
+        return False
 
 
 def stop_reviewer(state):
@@ -97,7 +156,7 @@ def stop_reviewer(state):
 
 def _table():
     """[(number, its parent's, its group's)] of every process there is."""
-    listed = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid="], capture_output=True, text=True).stdout
+    listed = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid="], capture_output=True, text=True, check=True).stdout
     rows = [row.split() for row in listed.splitlines()]
     return [tuple(map(int, row)) for row in rows if len(row) == 3]
 
@@ -211,8 +270,8 @@ def _end(processes, grace):
                     os.kill(p["pid"], how)
                 except OSError:
                     pass  # it ended in between
-        until = time.time() + wait
-        while time.time() < until and any(alive(p) for p in processes):
+        until = time.monotonic() + wait
+        while time.monotonic() < until and any(alive(p) for p in processes):
             time.sleep(0.1)
 
 
@@ -228,39 +287,53 @@ def stop(run):
                        "so it can't be stopped safely from here. Press Ctrl-C where it runs, or let it finish.")
     (run.dir / "stop").write_text(runs.now())  # so it's saved as your doing, not a crash or a shutdown
     going = alive(process)
+    worker_stopped = False
     if going:
         os.kill(process["pid"], signal.SIGTERM)
-        until = time.time() + BATON_GRACE
-        while time.time() < until and alive(process):
+        until = time.monotonic() + BATON_GRACE
+        while time.monotonic() < until and alive(process):
             time.sleep(0.1)
         if alive(process):  # it hangs, so do its work for it
-            stop_worker(last)
+            worker_stopped = stop_worker(last)
             stop_reviewer(s)
             _end([process], 1)
     else:
-        going = stop_worker(last)  # baton is gone already, but its worker may not be
+        going = worker_stopped = stop_worker(last)  # baton is gone already, but its worker may not be
         stop_reviewer(s)
     try:
         run = runs.Run(run.dir)
     except (OSError, ValueError):
         return True, f"stopped {run.id}."
     if run.state["status"] == "running":  # it couldn't save that itself
+        from . import local_queue
+        local_queue.interrupted(run.state, "stopped")
         stop_reviewer(run.state)  # one it started after the run was read above
         cut = [r for r in run.state.get("reviews") or [] if r.get("state") == "running"]
         for r in cut:
             r.update(state="cut off", ended=runs.now())
         if run.state["attempts"]:
+            last = run.state["attempts"][-1]
+            if last.get("local_session"):
+                stop_worker(last)
+                if not local_gone(last):
+                    return False, f"Could not confirm that run {run.id}'s local worker stopped."
             if going:  # else it ended who knows when, and a change since then could be anyone's
                 footprint.cut_off(run, run.state["attempts"][-1])
-            run.state["attempts"][-1].pop("under_way", None)
+            elif last.get("under_way") and last.get("local_session"):
+                last["uncertain_edits"] = list(last["under_way"])
+            last.pop("under_way", None)
             if not run.state["attempts"][-1].get("outcome"):
+                if worker_stopped:
+                    measurements.end(run.state["attempts"][-1])
                 run.state["attempts"][-1].update(outcome="interrupted", detail="stopped by you", ended=runs.now())
-        from . import trial
+        from . import qwen_log, trial
         trial.interrupt_shadow(run)
         trial.interrupt_worker(run)
         run.state["status"], run.state["message"] = stopped(run)
+        measurements.terminal(run.state, run.state["status"])
         trial.record_takeovers(run.state, run.state["status"])
         run.save()
+        qwen_log.capture(run.state)
         if not cut:  # a review noted how the project was when its worker had ended, and that still holds
             footprint.end(run)
         changes.count(run)
@@ -305,8 +378,8 @@ def stop_fully(run):
         except (OSError, ValueError):
             return False, f"run {run.id} can't be read any more, so it isn't sure that it has stopped."
     else:
-        until = time.time() + WORKER_GRACE  # it saves that it has ended a moment before it goes
-        while time.time() < until and any(alive(p) for p in noted):
+        until = time.monotonic() + WORKER_GRACE  # it saves that it has ended a moment before it goes
+        while time.monotonic() < until and any(alive(p) for p in noted):
             time.sleep(0.1)
     noted = {(p["pid"], p["started"]): p for p in [*noted, *left(run)]}.values()
     _end([p for p in noted if p["ours"] and alive(p)], WORKER_GRACE)
@@ -314,6 +387,20 @@ def stop_fully(run):
     if going:
         return False, f"something that run {run.id} started is still going (process {', '.join(map(str, sorted(going)))}), so its files are left as they are."
     return True, said
+
+
+def confirm_stopped(run):
+    """Fail closed before the page lets dependent work proceed."""
+    state = run.state
+    records = [state, *state["attempts"], *(state.get("reviews") or []),
+               state.get("trial_review") or {}, state.get("shadow_process") or {}]
+    for record in records:
+        if record.get("local_session") and not local_gone(record):
+            raise ValueError("The local worker or a subprocess may still be running.")
+        if record.get("pid") and not record.get("pid_started") and runs.started_at(record["pid"]):
+            raise ValueError("A recorded process is still present and Baton has no saved identity for it.")
+    if left(run):
+        raise ValueError("A process belonging to this job is still running.")
 
 
 def stopped(run):

@@ -246,7 +246,7 @@ class Watch:
         self.grace = {s: seconds(services[s].get("stop_grace_period", "10s")) for s in self.counts}
         self.build = up.build and any("build" in services[s] for s in self.counts)
         self.line = BUILDING if self.build else STARTING
-        self.failed = self.ready = self.attached = False
+        self.failed = self.ready = self.attached = self.active = False
         self.running, self.partial = set(), ""
         self.misses = 0        # looks in a row that Docker didn't answer
         self.confirmed = None  # the containers there were once all were ready, with the kept ones
@@ -305,6 +305,9 @@ class Watch:
     def new(self, c):
         return self.old.get(c.id) != c.started
 
+    def ours(self, c):
+        return self.new(c) if self.owned is None else c.id in self.owned
+
     def done(self, c):
         """Whether it was a one-time container that ended well."""
         return c.status == "exited" and c.code == 0 and c.service not in self.lasting
@@ -315,10 +318,13 @@ class Watch:
             now = self.containers()
         except ERRORS:
             self.misses += 1
+            self.active = False
             self.line, self.failed, self.ready = UNCHECKED if exited and self.confirmed is None else "Running", False, False
             return not exited or self.owned is not None or self.misses < MISSES
         self.misses = 0
         self.line, self.failed, self.ready = self._look(now, exited)
+        # A watch can outlive everything Stop could act on, e.g. when only an older service remains.
+        self.active = any(c.live and self.ours(c) for c in now.values())
         if not exited or any(c.live for c in now.values()):
             return True  # also when some are missing: Stop is still needed for the others
         if self.line == STARTING:  # nothing runs and nothing will start it any more
@@ -362,7 +368,7 @@ class Watch:
         """Stop the running containers this run started, and no others. Nothing is removed. False when Docker didn't do it."""
         try:
             current = [c for c in self.containers().values() if c.live]
-            ours = [c for c in current if (self.new(c) if self.owned is None else c.id in self.owned)]
+            ours = [c for c in current if self.ours(c)]
             self.kept = sorted(c.name for c in current if c not in ours)
             if not ours:
                 return True

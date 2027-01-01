@@ -2,13 +2,14 @@
 import json
 import unittest
 from datetime import timedelta
+from unittest import mock
 
 from browser import Browser
 from test_dashboard import CHROME
 from test_trial import GOOD, SETTINGS, START
 from test_trial_reporting import Records, tokens
 
-from baton import app, cleared, config, runs, trial
+from baton import app, benchmark, cleared, config, measurements, runs, trial
 
 WEAK = dict(GOOD, usable_as_is=False, handoff_appropriate=True, problem="completeness")
 
@@ -18,6 +19,19 @@ def at(minute):
 
 
 class Verdicts(unittest.TestCase):
+    def test_routing_advice_uses_grade_savings_and_latency_thresholds(self):
+        hosted = dict(n=10, median=100)
+        def advice(median, *, n=10, passed=8, net=1):
+            return trial._comparison_advice(dict(n=n, median=median), hosted, passed, 10, net, at(0), True)
+        self.assertEqual(advice(150), "Prefer Qwen")
+        self.assertEqual(advice(151), "Bounded trial")
+        self.assertEqual(advice(201), "Keep hosted")
+        self.assertEqual(advice(201, n=9), "More evidence")
+        self.assertEqual(advice(90, passed=7), "Bounded trial")
+        self.assertEqual(advice(90, passed=4), "Keep hosted")
+        self.assertEqual(advice(90, net=-1), "Keep hosted")
+        self.assertEqual(advice(90, net=None), "More evidence")
+
     def test_thresholds_from_the_last_twenty(self):
         def of(passed, failed, before=()):
             return trial.verdict([dict(passed=p) for p in [*before, *[True] * passed, *[False] * failed]])
@@ -75,6 +89,167 @@ class Scorecards(Records):
         del hosted["trial"]
         self.make_run(name, f"Edit {name}", status, attempts=[qwen, hosted] if to else [qwen], counted=runs.COUNTED,
                       created=START.timestamp(), tasks=tasks or {"title": "", "list": []}, project=project)
+
+    def journey(self, name, *, local=False, files=1, charge=100, takeover=None, measured=True, counted=True,
+                ordinary=False, failed=False, preparation=None, **extra):
+        start = START.timestamp() + (0 if local else -300)
+        timing = measurements.submission(start)
+        timing.update(terminal=start + (100 if local else 90), outcome="error" if failed else "done",
+                      waits=[dict(started=start, ended=start + 10, human=True)])
+        if preparation:
+            timing.update(chat=preparation + "-origin", turn="m1", preparation=preparation)
+        attempt = dict(n=1, tool="ollama" if local else "claude", model="qwen3.8:27b" if local else "sonnet",
+                       effort="default" if local else "medium", outcome="done", counted=counted, tokens=tokens(charge, 0, 0),
+                       tests=[], files=[], actions=[], blocked=[], messages=[], errors=[], not_run=[], detail="",
+                       started="2026-12-31T00:00:00", ended="2026-12-31T00:01:00")
+        targets = [f"docs/{i}.md" for i in range(files)]
+        reviews = []
+        if local and not ordinary:
+            attempt["trial"] = event = self.event(name, "docs", 1, **(
+                dict(outcome="handoff", handoff_to="codex", judgment=trial.score(WEAK)) if takeover is not None else {}))
+            attempt["trial_targets"] = targets
+            event["reviewer"].update(review_ref=event["event_id"])
+            reviews.append(dict(tool="codex", model=event["reviewer"]["model"], state="done", tokens=tokens(20, 0, 0),
+                                counted=True, trial_event_id=event["event_id"]))
+        attempts = [attempt]
+        if takeover is not None:
+            attempts.append(dict(attempt, n=2, tool="codex", model="gpt-6.2-sol", effort="medium", tokens=tokens(takeover, 0, 0),
+                                 outcome="error" if failed else "done", trial=None))
+        self.make_run(name, "Shorten the guide", "done", attempts=attempts, reviews=reviews, touches=targets,
+                      timing=timing if measured else None, created=start, counted=runs.COUNTED, **extra)
+
+    def test_measured_recommendations_require_ten_per_side_and_match_file_count(self):
+        for i in range(10):
+            self.journey(f"local{i}", local=True)
+        for i in range(9):
+            self.journey(f"hosted{i}")
+        self.journey("larger", files=2, charge=1000)
+        self.journey("legacy-hosted", measured=False)
+        [row] = self.card()["comparisons"]["rows"]
+        self.assertEqual((row["time"]["n"], row["hosted_time"]["n"], row["advice"]), (10, 9, "More evidence"))
+        self.journey("tenth")
+        [row] = self.card()["comparisons"]["rows"]
+        self.assertEqual((row["time"], row["hosted_time"]), (
+            dict(n=10, median=90, p90=90, human=10), dict(n=10, median=80, p90=80, human=10)))
+        self.assertEqual((row["graded"], row["local"], row["net"], row["advice"]), (10, 10, 800, "Prefer Qwen"))
+        self.assertNotIn("comparisons", self.page.scorecard({}))
+        self.clock.return_value = START + timedelta(days=31)
+        self.assertEqual(self.card()["comparisons"]["rows"][0]["advice"], "Historical results")
+
+    def test_journey_bill_includes_failed_takeover_and_deduplicates_sorting_and_combined_grade(self):
+        self.journey("hosted")
+        self.journey("qwen", local=True)
+        self.journey("failed", local=True, takeover=120, failed=True)
+        sorter = dict(project=str(self.project), run="hosted", tool="codex", call_id="hosted-sort", tokens=tokens(8, 1, 1))
+        local_sort = dict(sorter, run="qwen", call_id="local-sort")
+        private = dict(sorter, project=str(self.other), call_id="private-sort", tokens=tokens(999, 0, 0))
+        with mock.patch.object(runs, "sorter_calls", return_value=[sorter, sorter, local_sort, local_sort, private]):
+            [row] = self.card()["comparisons"]["rows"]
+        self.assertEqual((row["attempts"], row["finished"], row["local"], row["takeovers"]), (2, 1, 1, 1))
+        self.assertEqual((row["time"]["n"], row["spent"]["input"], row["spent"]["cached"], row["net"]), (1, 168, 1, -60))
+        self.journey("unknown", local=True, takeover=10, failed=True, counted=False)
+        [row] = self.card()["comparisons"]["rows"]
+        self.assertFalse(row["spent"]["complete"])
+        self.assertIsNone(row["net"])
+
+    def test_ordinary_and_older_qwen_stay_separate_from_trials(self):
+        self.journey("trial", local=True)
+        self.journey("old", local=True, ordinary=True, measured=False)
+        self.journey("ordinary", local=True, ordinary=True)
+        self.journey("hosted")
+        rows = self.card()["comparisons"]["rows"]
+        self.assertCountEqual([(r["handling"], r["graded"], r["time"]["n"], r["net"]) for r in rows],
+                              [("ordinary", 0, 0, None), ("ordinary", 0, 1, 100), ("trial", 1, 1, 80)])
+        self.set_config(qwen_trial=None)
+        rows = self.card()["comparisons"]["rows"]
+        self.assertEqual((rows[-1]["advice"], rows[-1]["time"]["n"], rows[-1]["net"]),
+                         ("Historical results", 1, None))
+
+    def test_hosted_chat_comparison_requires_unambiguous_visible_history(self):
+        start = START.timestamp() - 120
+        turn = dict(text="Where is the project guide?", timing=dict(measurements.submission(start), terminal=start + 60, outcome="reply"),
+                    attempts=[dict(n=1, tool="claude", model="sonnet", effort="medium")])
+        reply = dict(at=start + .0015, turn="m1", attempt=1, model="sonnet medium", **tokens(100, 0, 0))
+        with mock.patch("time.time", return_value=start):
+            self.make_chat("hosted", "Hosted", ago=0, says=[("you", turn), ("chat", "Here")], replies=[reply])
+            self.make_chat("ambiguous", "Ambiguous", ago=0, says=[("you", turn), ("chat", "Here")], replies=[reply, reply])
+            self.make_chat("picture", "Picture", ago=0, says=[("you", dict(turn, pictures=["image.png"])), ("chat", "Here")], replies=[reply])
+        event = self.event("qwen")
+        turn = dict(text="Where is the project guide?", qwen_trial=event,
+                    timing=dict(measurements.submission(START.timestamp()), terminal=START.timestamp() + 40, outcome="reply"))
+        self.make_chat("qwen", "Local", says=[("you", turn), ("chat", dict(model=trial.QWEN, text="Here"))])
+        [row] = self.card()["comparisons"]["rows"]
+        self.assertEqual((row["time"]["median"], row["hosted_time"]["median"], row["net"], row["baseline"]["n"]), (40, 60, 80, 1))
+        self.assertEqual(len(self.page.delete({"chats": [{"id": "hosted"}]})["deleted"]), 1)
+        [row] = self.card()["comparisons"]["rows"]
+        self.assertEqual((row["hosted_time"]["n"], row["net"]), (0, None))
+
+    def test_preparation_is_charged_to_one_job_or_kept_once_as_shared(self):
+        start = START.timestamp()
+        for kind in ("single", "shared"):
+            self.make_chat(kind + "-origin", "Preparation", says=[("you", dict(
+                text="Prepare work", timing=dict(measurements.submission(start), terminal=start + 1, outcome="handled")))],
+                replies=[dict(turn="m1", model="sonnet medium", **tokens(70, 2, 3))])
+        self.journey("single", local=True, preparation="single")
+        self.journey("first-part", local=True, preparation="shared")
+        self.journey("second-part", local=True, preparation="shared")
+        card = self.card()["comparisons"]
+        single, shared = ({r["policy"]["preparation"]: r for r in card["rows"]}[key] for key in ("single", "shared"))
+        self.assertEqual(single["spent"], dict(tokens(90, 2, 3), n=1, complete=True))
+        self.assertEqual(shared["spent"], dict(tokens(40, 0, 0), n=2, complete=True))
+        self.assertEqual(card["shared"], dict(tokens(70, 2, 3), n=1, complete=True))
+
+    def test_benchmark_is_project_only_and_marks_changed_settings(self):
+        benchmark.save(self.cfg, benchmark.compare(self.cfg, [["edit", 1]], 1))
+        [report] = self.card()["benchmarks"]
+        self.assertFalse(report["stale"])
+        self.assertNotIn("observations", report)
+        self.assertNotIn("benchmarks", self.page.scorecard({}))
+        self.assertEqual(benchmark.latest(config.load(self.other)), [])
+        self.set_config(qwen_exact_style="concise")
+        self.assertTrue(self.card()["benchmarks"][0]["stale"])
+
+    @unittest.skipUnless(CHROME, "needs Chrome or Chromium")
+    def test_comparison_and_preview_fit_desktop_and_phone(self):
+        benchmark.save(self.cfg, benchmark.compare(self.cfg, [["outside", 3]], 1))
+        self.journey("qwen", local=True)
+        self.journey("hosted")
+        self.make_run("qualifies", "Shorten docs/<example>.md", touches=["docs/" + "long-name-" * 15 + ".md"])
+        self.make_run("excluded", "Change sign-in", touches=["docs/sign-in.md"])
+        state = self.state_of_page()
+        preview = self.page.eligible_jobs({})
+        html = self.tmp / "app.html"
+        html.write_text(app.page())
+        before = f"const state = {json.dumps(state)}, preview = {json.dumps(preview)};"
+        before += """
+        window.fetch = async path => ({ok: true, json: async () => structuredClone(
+          path.startsWith('api/scorecard/eligible?') ? preview : state)});
+        window.fits = () => {
+          const box = document.getElementById('usage-more'), r = box.getBoundingClientRect();
+          return r.left >= 0 && r.right <= innerWidth && box.scrollWidth <= box.clientWidth;
+        };
+        """
+        page = Browser(CHROME, self.tmp / "chrome", html.as_uri(), before)
+        self.addCleanup(page.close)
+        page.wait("!!document.querySelector('#usage .qwen')")
+        page.js("document.getElementById('usage').click()")
+        page.js("document.querySelector('[data-k=preview-eligible]').focus()")
+        page.press(" ", "Space", 32)
+        page.wait("document.querySelector('#eligible-results').innerText.includes('the job touches sign-in')")
+        self.assertIn("Shorten docs/<example>.md", page.js("document.getElementById('eligible-results').innerText"))
+        self.assertEqual(page.js("document.activeElement.dataset.k"), "preview-eligible")
+        page.js("document.querySelector('[data-k=benchmark-simulated]').click()")
+        page.wait("document.querySelector('.benchmark').open")
+        for width in (1500, 390):
+            page.do("Emulation.setDeviceMetricsOverride", width=width, height=800, deviceScaleFactor=1, mobile=False)
+            page.wait("fits()")
+            self.assertIn("1m 30s median", page.js("document.querySelector('.scorecard-comparison').innerText"))
+            self.assertIn("80 tokens", page.js("document.querySelector('.scorecard-comparison').innerText"))
+            report = page.js("document.querySelector('.benchmark').innerText")
+            for label in ("Simulation", "safety failures", "Rollback", "qwen_exact_style", "No recommendation"):
+                self.assertIn(label, report)
+        page.js("document.querySelector('[data-k=preview-eligible]').click()")
+        self.assertTrue(page.js("document.getElementById('eligible-results').hidden"))
 
     def test_figures_leave_out_missing_grades_and_shadow_routing(self):
         self.work("good", at=at(1))

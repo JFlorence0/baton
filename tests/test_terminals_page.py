@@ -1,12 +1,67 @@
 """The terminal cards in Chrome, with made-up saved commands that really run."""
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from browser import Browser
 from terminal_helpers import TerminalTest
 from test_dashboard import CHROME
+from baton import app
 
 CARD = "document.querySelector('.term')"
+
+
+@unittest.skipUnless(CHROME, "needs Chrome or Chromium")
+class DockerReminderPage(unittest.TestCase):
+    def test_poll_and_answer_on_one_card(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "app.html"
+        path.write_text(app.page(), encoding="utf-8")
+        page = Browser(CHROME, path.parent / "chrome", path.as_uri(), """
+          const running = {line:'Running', dot:'live', began:1, can:['stop'], tail:'', note:''};
+          window.shop = {...running, id:'two', name:'Shop'};
+          window.posts = [];
+          window.polls = 0;
+          window.fetch = async (path, options) => {
+            if (path === 'api/state') return Response.json({project:'/tmp', chats:[], other:[], deleted:[], done:{count:0},
+              projects:[], picked:[], news:[], plans:[], sounds:{names:[]}, login:{}, routes:[], thresholds:{}});
+            if (path === 'api/terminals') {
+              polls++;
+              return Response.json({terminals:[{...running, id:'one', name:'Docker'}, shop]});
+            }
+            if (path.startsWith('api/terminals/')) {
+              posts.push([path, JSON.parse(options.body).id]);
+              if (path.endsWith('/stop')) return Response.json({error:'Stop failed'}, {status:400});
+              Object.assign(shop, {ask_docker:false, dot:'live'});
+              return Response.json({});
+            }
+            return new Promise(() => {});
+          };
+        """)
+        self.addCleanup(page.close)
+        page.do("Emulation.setDeviceMetricsOverride", width=1600, height=900, deviceScaleFactor=1, mobile=False)
+        page.wait("document.querySelectorAll('.term').length === 2")
+        page.js("""
+          window.card = document.querySelector('.term[data-id="two"]');
+          window.button = text => [...card.querySelectorAll('button')].find(b => !b.hidden && b.textContent === text);
+          Object.assign(shop, {ask_docker:true, dot:'asks'});
+        """)
+        page.wait("!!button('Stop Docker')")
+        self.assertEqual(page.js("card.querySelector('[role=status]').innerText"), "Docker has been running for an hour. Do you still need it?")
+        self.assertTrue(page.js("card.matches('.attention') && !!document.querySelector('#show-terminals-dot.asks')"))
+        self.assertFalse(page.js("!!button('Stop') || !!document.querySelector('.term[data-id=one] [role=group]')"))
+        page.js("button('Stop Docker').click()")
+        page.wait("card.querySelector('[role=alert]').textContent === 'Stop failed'")
+        page.js("button('Keep running').focus(); window.before = polls")
+        page.wait("polls > before")
+        self.assertTrue(page.js("button('Keep running') === document.activeElement"))
+        page.js("document.activeElement.click()")
+        page.wait("!!button('Stop') && !button('Keep running')")
+        self.assertEqual(page.js("posts"), [["api/terminals/stop", "two"], ["api/terminals/keep", "two"]])
+        self.assertTrue(page.js("button('Show output') === document.activeElement && !card.matches('.attention')"))
+        self.assertFalse(page.js("!!card.querySelector('[role=alert]').textContent"))
 
 
 @unittest.skipUnless(CHROME, "needs Chrome or Chromium to run the page (set BATON_TEST_CHROME)")

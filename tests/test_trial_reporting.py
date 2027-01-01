@@ -14,7 +14,7 @@ from test_ollama_chat import ChatPage
 from test_ollama_protocol import end, frame, stream
 from test_trial import GOOD, SETTINGS, START
 
-from baton import app, cleared, config, counting, dashboard, reviewed, runs, trial
+from baton import app, cleared, config, counting, dashboard, measurements, reviewed, runs, trial
 
 
 def tokens(i=10, c=5, o=5):
@@ -51,6 +51,17 @@ class TrialChatUsage(ChatPage):
         self.assertEqual(report["reviews"], dict(tokens(30, 60, 120), complete=True))
         self.assertEqual(report["tasks"]["project_qa"]["finished"], 2)
         self.assertEqual(counting.collect([], self.project, False)["reviews"]["n"], 3)
+        turns = [m for m in saved["messages"] if m.get("qwen_trial")]
+        for turn, amount in zip(turns, [90, 50, 30]):
+            bill = measurements.hosted(turn, chat=saved)
+            self.assertEqual(bill["input"], amount + 10)
+            self.assertEqual(bill["complete"], turn is not turns[-1])
+            self.assertEqual(set(measurements.phases(turn)), {"routing", "chat", "grade", "takeover"})
+            self.assertIsNotNone(measurements.elapsed(turn))
+            local, hosted = turn["attempts"]
+            grade = turn["qwen_trial"]["reviewer"]["timing"]
+            self.assertLessEqual(local["timing"]["ended"], grade["started"])
+            self.assertLessEqual(grade["ended"], hosted["timing"]["started"])
 
 
 class Records(Made, BatonTest):
@@ -127,6 +138,38 @@ class Records(Made, BatonTest):
 
 
 class Reporting(Records):
+    def test_worker_takeover_records_only_launched_successors(self):
+        event = self.event("work", "docs", 1, outcome="handoff", handoff_to="sonnet medium")
+        pending = dict(tool="claude", model="sonnet", plan="backup", effort="medium",
+                       outcome="error", tokens=tokens(), counted=True, launched=False)
+        state = dict(attempts=[dict(tool="ollama", trial=event), pending])
+        trial.record_takeovers(state, "error")
+        self.assertNotIn("takeover", event)
+        failed = dict(pending, launched=True)
+        finished = dict(failed, outcome="done", tokens=tokens(100, 10, 1))
+        state["attempts"].extend([failed, finished])
+        trial.record_takeovers(state, "done")
+        self.assertTrue(event["takeover"]["finished"])
+        self.assertEqual(event["takeover"]["tokens"], tokens(110, 15, 6))
+
+    def test_only_intentionally_ungraded_results_have_no_grade_and_no_missing_count(self):
+        report = trial.Report(self.cfg)
+        for n, status in enumerate(("ok", "unsampled", "unavailable")):
+            event = self.event(str(n), "bulk", 1)
+            if status != "ok":
+                event.update(judgment=None)
+                event["reviewer"].update(status=status, tokens=tokens(0, 0, 0), counted=True)
+            if status == "unsampled":
+                event.update(pilot=dict(version=1, mode="unsampled", verification=dict(version=1, outcome="passed")))
+            report.event(event, "worker", dict(project=self.cfg["project"], kind="job", id=str(n), task="Swap"))
+        card = trial.scorecard([report])
+        self.assertEqual(card["pilot"]["verified"], 1)
+        self.assertEqual(len(card["recent"]), 1)
+        for row in (card["top"], card["rows"][0]):
+            self.assertEqual((row["attempts"], row["graded"], row["unsampled"], row["missing"], row["passed"]),
+                             (3, 1, 1, 1, 1))
+            self.assertEqual(row["average"], 9)
+
     def test_attempts_and_shared_review_once_and_positive_net_per_job(self):
         base = self.job()
         hosted = dict(base, n=1, tool="claude", model="sonnet", tokens=tokens(200, 80, 20))

@@ -259,6 +259,13 @@ class Restarting(ChatTest):
 
 class TheCommand(unittest.TestCase):
     """What the real tools are told. That they obey it was checked with the real ones; see HOW-IT-WORKS."""
+    def setUp(self):  # a home of its own, so the switches in your usage panel don't decide whether these pass
+        home = tempfile.TemporaryDirectory(prefix="baton-test-")
+        self.addCleanup(home.cleanup)
+        env = mock.patch.dict(os.environ, BATON_HOME=home.name)
+        env.start()
+        self.addCleanup(env.stop)
+
     def command(self, key, session=None):
         cfg = config.load("/nowhere")
         os.environ.update(BATON_CLAUDE="/bin/echo", BATON_CODEX="/bin/echo")

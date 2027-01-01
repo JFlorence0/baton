@@ -2,6 +2,7 @@
 import json
 import sys
 import unittest
+from unittest.mock import patch
 
 from helpers import ROOT, BatonTest
 
@@ -261,6 +262,77 @@ class TestsTheSandboxStops(BatonTest):
                                                           "content": "EACCES: permission denied, open 'x'"}]}})
         self.assertTrue(att["tests"][0]["failed"])
         self.assertNotIn("blocked", att["tests"][0])
+
+
+class ShortTestReport(BatonTest):
+    REQUESTED = "./check backend-test seo_pages"
+    INSPECTION = "/bin/zsh -lc 'grep -n backend-test ./check'"
+
+    def setUp(self):
+        super().setUp()
+        from baton import config, runs, workers
+
+        self.cfg = config.load(self.project)
+        with patch("baton.runs.home", return_value=self.home):
+            self.job = runs.Run.create(self.project, f"Run `{self.REQUESTED}`", "small", "standalone test")
+        self.att = {"tool": "codex", "model": "gpt-6.2-sol", "effort": "medium", "files": [], "tests": [],
+                    "messages": [], "errors": [], "blocked": [], "actions": []}
+        self.job.state["attempts"].append(self.att)
+        self.events = workers.CodexEvents(self.att, self.project, self.job.dir, self.cfg)
+
+    def test_inspection_and_unrun_test_on_a_saved_job_with_a_missing_prerequisite(self):
+        from baton import prompts, runs, watch, workers
+
+        prompt = prompts.worker(self.job, {"tool": "codex"}, self.cfg)
+        self.assertIn("Use both MISSING and NOT_RUN", prompt)
+        self.assertIn("Copy the requested command verbatim", prompt)
+        self.events.ran(self.INSPECTION, False, "48: backend-test)")
+        self.assertEqual([t["command"] for t in self.att["tests"]], [self.INSPECTION])
+        self.att["messages"].append("RESULT: not finished: database access is unavailable\nCHECKS: none\n"
+                                    f"MISSING: throwaway PostgreSQL access\nNOT_RUN: `{self.REQUESTED}`")
+        workers.judge(self.att, 0, "", self.cfg)
+        self.assertEqual(self.att["outcome"], "missing")
+        self.job.state.update(status="not_finished", missing=self.att["missing"], message=self.att["detail"])
+        self.job.write_state()
+        report = watch.report(runs.Run(self.job.dir))
+        self.assertNotIn("tests: last run", report)
+        self.assertIn(f"NOT run here, run these yourself: {self.REQUESTED}\n", report)
+        self.assertIn("throwaway PostgreSQL access", report)
+
+    def test_blocked_source_search_is_not_a_test_to_run(self):
+        from baton import engine, workers
+
+        search = 'cat tests/test_pilot.py; rg "pytest|unittest|sandbox" tests'
+        actual = 'python3 -m unittest discover -s tests -p "test_pilot.py"'
+        for line in (search, actual, "cd api && pytest tests/test_search.py"):
+            self.events.ran(f"/bin/zsh -lc '{line}'", True, "sandbox: operation not permitted")
+        self.att["messages"].append(f"CHECKS: none\nNOT_RUN: {self.INSPECTION}\nNOT_RUN: `{actual}`\nNOT_RUN: npm run e2e")
+        workers.judge(self.att, 0, "", self.cfg)
+        self.assertEqual(self.att["not_run"], [actual, "npm run e2e", "cd api && pytest tests/test_search.py"])
+        self.assertIn("NOT run here, run these yourself: " + " ; ".join(self.att["not_run"]) + "\n", engine.report(self.job))
+
+    def test_project_runner_survives_without_any_observed_commands(self):
+        from baton import engine, workers
+
+        self.cfg["test_command_pattern"] = "verify-recipe"
+        self.att["messages"].append("NOT_RUN: ./verify-recipe db\nNOT_RUN: cat ./verify-recipe")
+        workers.judge(self.att, 0, "", self.cfg)
+        self.assertEqual(self.att["not_run"], ["./verify-recipe db"])
+        self.assertIn("NOT run here, run these yourself: ./verify-recipe db\n", engine.report(self.job, self.cfg))
+
+    def test_genuine_wrapped_test_keeps_its_result_after_a_script_inspection(self):
+        from baton import engine, testruns
+
+        command = "./check backend-test-no-db sokal-site blog"
+        wrapped = f"/bin/zsh -lc '{command}'"
+        for output, result in (("1 passed in 0.10s", "passed"), ("1 failed in 0.10s", "FAILED")):
+            with self.subTest(result=result):
+                self.att["tests"].clear()
+                self.events.ran(wrapped, False, output)
+                del self.att["tests"][0]["found"]  # older saved attempts only had the output tail
+                self.events.ran(self.INSPECTION, False, "48: backend-test)")
+                self.assertIn(f"tests: last run {result}: {command}\n", engine.report(self.job))
+                self.assertEqual(testruns.result(self.job, self.cfg["test_command_pattern"])["state"], result.lower())
 
 
 class EventReading(unittest.TestCase):

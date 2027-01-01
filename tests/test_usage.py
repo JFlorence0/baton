@@ -152,6 +152,15 @@ class PlanUsage(UsageTest):
             if source.name == "update.py":  # it asks its own trial page on this computer, and nothing else
                 self.assertEqual(set(re.findall(r"http\.client\.\w+(?:\([^,)]*)?", text)), {'http.client.HTTPConnection("127.0.0.1"', "http.client.HTTPException"})
                 text = text.replace("import http.client\n", "")
+            if source.name == "ollama.py":  # it asks the Ollama on this computer, and nothing else
+                self.assertEqual(set(re.findall(r"http\.client\.\w+(?:\([^,)]*)?", text)), {"http.client.HTTPConnection(HOST", "http.client.HTTPException"})
+                self.assertEqual(re.findall(r"^.*\bHOST\b.*=.*$", text, re.M)[0], 'HOST, PORT = "127.0.0.1", 11434')
+                self.assertEqual(set(re.findall(r"\bsocket\.\w+", text)), {"socket.timeout"})
+                text = text.replace("import http.client\n", "").replace("import socket\n", "")
+            if source.name == "compose.py":  # a private pair between its own helper and the shell it started, without an address
+                self.assertEqual(set(re.findall(r"\bsocket\.\w+(?:\(\w*)?", text)),
+                                 {"socket.socket(fileno", "socket.socketpair(", "socket.SHUT_WR", "socket.SHUT_RDWR"})
+                text = text.replace("import socket\n", "")
             self.assertNotRegex(text, r"\b(import (socket|urllib|http|requests|ssl)|from (urllib|http))\b", source.name)
 
 

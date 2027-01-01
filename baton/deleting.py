@@ -35,7 +35,7 @@ import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import changes, chats, chatsize, checklist, cleared, footprint, jobs, onward, planning, reader, runs, undo, watch
+from . import changes, chats, chatsize, checklist, cleared, footprint, jobs, onward, planning, qwen_log, reader, runs, undo, watch
 
 IDLE = 72 * 3600
 KEPT = 14 * 86400   # seconds a deleted chat can be restored
@@ -535,6 +535,7 @@ class Deleting:
         chat.update(fresh)
         self.chats.bin[chat["id"]] = self.chats.all.pop(chat["id"])
         self.hush(chat)
+        qwen_log.refresh(chat["project"])
         return dict(self.brief(chat), ignored=found["ignored"])
 
     def hush(self, chat):
@@ -951,6 +952,7 @@ class Deleting:
                     chat.update(back)
                     self.chats.all[chat["id"]] = self.chats.bin.pop(chat["id"])
             self.mark_runs()
+            qwen_log.refresh(project)
         return {"restored": ids}
 
     def away(self, project, chat_id):
@@ -1009,6 +1011,12 @@ class Deleting:
                 due = [i for i, c in self.chats.bin.items() if self.at(c) + KEPT <= self.clock()]
             self.clear(dict.fromkeys([*self.clearing, *due]))
             self.mark_runs()
+            # A crash can land between the authoritative chat save and either
+            # mark_runs or regeneration of the private Markdown.
+            with self.chats.lock:
+                projects = {c["project"] for group in (self.chats.all, self.chats.bin) for c in group.values()}
+            for project in projects:
+                qwen_log.refresh(project)
 
     def clear(self, ids):
         """Turn these chats into numbers. Returns those that have to wait: they are noted, so the next sweep takes them."""

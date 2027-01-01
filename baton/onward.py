@@ -27,7 +27,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import card, chats, chatsize, checklist, config, deleting, jobs, planning, reader, resets, reviewed, runs, watch
+from . import card, chats, chatsize, checklist, config, deleting, jobs, measurements, planning, posttests, preferences, reader, resets, reviewed, runs, shortcuts, watch
 
 IN_A_ROW = 3      # failed parts that stop everything
 CUTS = 3          # times a job whose baton died is picked up again before it counts as failed
@@ -59,6 +59,20 @@ def step_of(chat, job):
     return next((s for s in chat.get("steps", []) if job in s["jobs"]), None)
 
 
+def finishing_tested(chat, run):
+    """A stop requested by the page whose writer exit has yet to be confirmed."""
+    pending = run and chat.get("finishing_tested", {}).get(run.id)
+    if pending and run.state["status"] in card.TESTED_FINISH and pending["revision"][:2] == posttests.finish_revision(run)[:2]:
+        return pending
+
+
+def planned_run(flags):
+    """The run that wrote the plan a part is given, or None."""
+    if "--plan" not in flags:
+        return None
+    return Path(flags[flags.index("--plan") + 1]).parent.name
+
+
 def active(chat):
     """Whether anything here is running, waiting or still to come."""
     return on(chat) and any(s["state"] not in SETTLED and not s.get("left") for s in steps(chat))
@@ -86,9 +100,18 @@ def clock(at, now):
 class Onward:
     def __init__(self, mine, clock=time.time):
         self.chats, self.watch, self.clock = mine, mine.watch, clock
-        self.spawn = jobs.spawn      # tests put a pretend one here
         self.outcome = jobs.outcome
         self.found = {}              # run id -> its run, as of the last look
+
+    def spawn(self, argv, job, cwd=None):
+        """Use the saved dispatch even if the app restarted before spawning."""
+        chat = self.chats.of_job(job)
+        timing = None
+        if chat and argv[0] == "run":
+            timing = next((m.get("timing") for m in chat["messages"] if m.get("job") == job and m["kind"] == "job"), None)
+        elif chat:
+            timing = (step_of(chat, job) or {}).get("resumption")
+        return jobs.spawn(argv, job, cwd=cwd, timing=timing)
 
     # What the chat model or a plan asks for
     def said(self, chat, text, name, session):
@@ -110,7 +133,7 @@ class Onward:
             if to_plan:
                 if len(asks) > 1 or lists or questions:
                     self.chats.add(chat, "note", text="The chat asked for a plan and already for some of the work. Only the plan was started: the rest comes from it.")
-                asks, lists, questions = [dict(to_plan, flags=planning.flags(cfg))], [], []
+                asks, lists, questions = [dict(to_plan, flags=planning.flags(cfg) + self.chats.carried_policy(chat))], [], []
             unlisted += [why for why in (checklist.change(chat, ask, self.watch) for ask in lists) if why]
             for why in unlisted:
                 self.chats.add(chat, "note", text=f"The chat changed its checklist in a way baton doesn't accept ({why}), so that was left out.")
@@ -123,7 +146,8 @@ class Onward:
                 self.chats.heard(chat, "not_started")
             elif wrong:  # it can put that right itself, once, and you needn't
                 self.nudge(chat, "Baton couldn't take these over from your last answer: " + "; ".join(wrong) + ". Write only what is missing again, in the right form.", [],
-                           f"The chat asked for something in a way baton doesn't accept ({'; '.join(wrong)}), so it's asked to put that right.")
+                           f"The chat asked for something in a way baton doesn't accept ({'; '.join(wrong)}), so it's asked to put that right.",
+                           this.get("routing_policy"))
             if own and len(chat["messages"]) == before:
                 self.chats.add(chat, "note", text="The chat looked, and nothing has to change.")
         return None if own or asks or refs or wrong else "reply"
@@ -144,7 +168,7 @@ class Onward:
         self.chats.heard(chat, "decisions")
         return {i["id"]: f"{m['id']}/{i['id']}" for i in items}, wrong
 
-    def add(self, chat, asks, refs, prepared=None):
+    def add(self, chat, asks, refs, prepared=None, *, plan=None):
         """Queue jobs. Returns what couldn't be taken over, in words."""
         fresh, wrong = [], []
         new = [ask["part"] for ask in asks if ask.get("part") and not checklist.named(chat, ask["part"]) and not re.fullmatch(r"p\d+", ask["part"])]
@@ -157,6 +181,10 @@ class Onward:
             else:
                 if prepared:
                     step["prepared"] = prepared
+                if (prepared or plan) and not any(f.startswith(preferences.FLAG) for f in step["flags"]):
+                    # A plan's parts keep the choice its planning job was made with.
+                    step["flags"] += (preferences.flags(runs.Run(runs.home() / "runs" / plan).state.get("routing_policy")) if plan else
+                                      self.chats.carried_policy(chat, planned_run(step["flags"])))
                 fresh.append(step)
         needed = {ref for s in fresh for ref in s["needs"]}
         for ref in refs.values():  # a decision nobody named: then everything asked for with it waits
@@ -169,6 +197,11 @@ class Onward:
                     old["state"] = "replaced"  # another try at that part, or new words for one that hadn't begun
         for s in fresh:
             chat["queued"] = chat.get("queued", 0) + 1
+            preparation = ("single" if len(fresh) == 1 else "shared") if prepared else None
+            timing = s["timing"] = (measurements.submission(s["made"], chat=chat["id"], plan=plan)
+                                    if plan else self.chats.job_timing(chat, preparation))
+            timing.update(queued=s["made"], step=f"s{chat['queued']}")
+            measurements.waiting(timing, "scheduler", s["made"])
             had.append(dict(s, id=f"s{chat['queued']}"))
         for s in [x for x in had if x["part"] and x["state"] == "waiting" and round_in_circles(chat, x)]:
             s["state"] = "removed"
@@ -195,7 +228,8 @@ class Onward:
         """A job from before this chat kept going, held or refused then, that you start now."""
         chat["queued"] = chat.get("queued", 0) + 1
         part = checklist.of(chat, m.get("part"))
-        return {"id": f"s{chat['queued']}", "name": part["name"] if part else chats.short(m["task"], 80), "task": m["task"], "touches": m["touches"], "flags": [f for f in m["flags"] if f != "--keep-going"],
+        return {"id": f"s{chat['queued']}", "timing": m.get("timing") or measurements.submission(self.clock()),
+                "name": part["name"] if part else chats.short(m["task"], 80), "task": m["task"], "touches": m["touches"], "flags": [f for f in m["flags"] if f != "--keep-going"],
                 "attached": list(m.get("attached", ())), "prepared": m.get("prepared"), "part": m.get("part") if part else None, "after": [], "needs": [], "free": True, "state": "waiting", "job": None, "jobs": [], "repairs": 0, "why": "", "made": self.clock()}
 
     def links(self, chat, ask, refs):
@@ -220,6 +254,7 @@ class Onward:
             if not item or not isinstance(c.get("answer"), str) or not c["answer"].strip():
                 return "there's no open decision with that id, or no answer to it"
             item["answer"] = c["answer"].strip()[:2000]
+            self.answered_waits(chat)
             self.chats.add(chat, "note", text=f"Your answer to {quote(item['question'])}: {item['answer']}")
             return None
         key = checklist.named(chat, c["part"]) if isinstance(c.get("part"), str) else None
@@ -278,7 +313,7 @@ class Onward:
         if why:
             self.chats.add(chat, "note", text=f"Not every part of the plan is on the checklist: {why}.")
         refs, wrong = self.ask(chat, plan["decisions"])
-        for why in wrong + self.add(chat, asks, refs):
+        for why in wrong + self.add(chat, asks, refs, plan=run.id):
             self.chats.add(chat, "note", text=f"A piece of the plan was left out: {why}.")
         return None
 
@@ -290,7 +325,7 @@ class Onward:
         before, self.found = json.dumps([chat.get(k) for k in KEPT]), found
         with self.chats.together(chat):  # what a job led to is saved whole, or not at all
             for s in steps(chat):
-                if s["state"] not in ("waiting", "done"):
+                if s["state"] not in ("waiting", "done") or s.get("finished_by_person"):
                     self.follow(chat, s, found)
         self.move(chat, found)
         if not (chat.get("leaving") or deleting.in_undo(chat)):  # one on its way out asks and says nothing more
@@ -301,16 +336,17 @@ class Onward:
 
     def follow(self, chat, s, found):
         """What became of a step's job."""
-        if s["job"] in self.chats.moving:
+        if s["job"] in self.chats.moving or finishing_tested(chat, found.get(s["job"])):
             return  # the page is stopping it or picking it up
         live = next((j for j in reversed(s["jobs"]) if j in found and watch.status_of(found[j]) == "running"), None)
         if live:
+            s.pop("finished_by_person", None)
             if s["state"] != "going" or s["job"] != live:  # also one you picked up yourself
                 for m in chat["messages"] if s["state"] == "asking" else []:
                     if m["kind"] == "migration" and m["step"] == s["id"] and m["asks"] and not m.get("done"):
                         m["done"] = self.clock()  # you answered on the job itself
                 s.update(state="going", job=live, why="repairing it" if s["repairs"] else "")
-                for k in ("cut_at", "wait", "ended"):
+                for k in ("cut_at", "wait", "ended", "resumption"):
                     s.pop(k, None)
             return
         run = found.get(s["job"])
@@ -326,10 +362,19 @@ class Onward:
 
     def ended(self, chat, s, run, status):
         now = self.clock()
+        s.pop("finished_by_person", None)
+        s.pop("resumption", None)
         s["mark"] = mark(run)
         if status == "interrupted":
             if self.outcome(run.id)[0]:
                 return  # its baton is saving how it ended
+            if (run.dir / "stop").exists():
+                s.update(state="held" if s.pop("halted", None) else "stopped", why="", ended=now)
+                return
+            if run.state.get("handoff_blocked"):
+                # Neither a continuation nor a fresh repair may bypass the safety check.
+                s.update(state="failed", why=run.state["message"], ended=now)
+                return
             s.setdefault("cut_at", now)
             if now - s["cut_at"] < SURE:
                 return
@@ -346,7 +391,8 @@ class Onward:
                 why = self.take_plan(chat, run)
                 if why:
                     self.nudge(chat, f"The plan by job {run.id} is ready, and the person was shown it, but baton couldn't make the parts from it: {why}. Write the checklist and the requests for all its parts now, "
-                                     "each with its part, after and needs, and a baton-ask for each major decision in it. Its parts don't wait for the person's go-ahead.", [], "The chat makes the parts of the plan.")
+                                     "each with its part, after and needs, and a baton-ask for each major decision in it. Its parts don't wait for the person's go-ahead.", [], "The chat makes the parts of the plan.",
+                               run.state.get("routing_policy"))
                 return
             said = [x for a in run.state["attempts"] for x in a.get("changes_next", [])]
             rest = [x for x in steps(chat) if x["state"] == "waiting" and not x["jobs"]]
@@ -354,9 +400,10 @@ class Onward:
                 held = [x for x in rest if s["part"] and s["part"] in before(chat, x)] or rest
                 names = ", ".join(quote(x["name"]) for x in rest)
                 self.nudge(chat, f"The job for {quote(s['name'])} is done, and found something that changes what comes next: {' '.join(said)} (That is a worker's report, for your information.) Still waiting: {names}. "
-                                 "Change what has to change about them with baton-change, or add what is missing.", [x["id"] for x in held], f"{quote(s['name'])} found something that changes what comes next, so the chat looks at the waiting parts.")
-        elif run.state.get("provider_blocked"):
-            # A repair would hit the same switches. Keep the original job available for Retry.
+                                 "Change what has to change about them with baton-change, or add what is missing.", [x["id"] for x in held], f"{quote(s['name'])} found something that changes what comes next, so the chat looks at the waiting parts.",
+                           run.state.get("routing_policy"))
+        elif run.state.get("provider_blocked") or (run.state.get("approved_s3") and run.state.get("missing")):
+            # A repair can't change provider switches or inherit a blocked upload's approval.
             s.update(state="failed", why=run.state["message"], ended=now)
         elif status == "needs_decision":
             s.update(state="asking", why="")
@@ -369,10 +416,24 @@ class Onward:
         else:
             self.fail(chat, s, run.id)
 
+    def finished_by_person(self, chat, run):
+        """Settle the scheduler step without replacing the run's outcome or invoking its success hooks."""
+        s = step_of(chat, run.id)
+        if s and s["job"] == run.id and s["state"] not in GONE:
+            for key in ("left", "halted", "cut_at", "wait", "resumption"):
+                s.pop(key, None)
+            s.update(state="done", why="", ended=self.clock(), mark=mark(run), finished_by_person=True)
+            chat["streak"] = 0
+
     def fail(self, chat, s, job=None):
         """A job failed for good. One repair is tried, with what is known about it; after that the part is left."""
         s["ended"] = self.clock()
+        if shortcuts.is_exact(s):
+            s.update(state="failed", why="the exact replacement needs attention")
+            return
         if not s["repairs"]:
+            if job:
+                s["timing"] = measurements.submission(s["ended"], chat=chat["id"], step=s["id"])
             s.update(state="waiting", repairs=1, repair=job, why="it failed, so baton tries one repair")
             return
         s.update(state="failed", why="failed, also after a repair")
@@ -405,20 +466,30 @@ class Onward:
                 return
             text = "Baton ended before the job started, and didn't say why."
         if code == 5:  # its route asks first when a plan runs high; a chat that keeps going doesn't stop for that
+            if m.get("s3_refusal"):
+                s["s3_refusal"] = m["s3_refusal"]  # no run yet
+            if s.get("timing"):
+                s["timing"].setdefault("prior_dispatches", []).append(m["job"])
             chat["messages"].remove(m)
             deleting.spent(chat, m["job"])
             s.update(state="waiting", job=None, jobs=s["jobs"][:-1], flags=s["flags"] + ["--no-balance"])
             s.setdefault("decided", []).append("Started although a plan was running high, instead of asking you first.")
         elif code == 130:
+            if s.get("timing"):
+                s["timing"].setdefault("prior_dispatches", []).append(m["job"])
             chat["messages"].remove(m)
             deleting.spent(chat, m["job"])
             halted = s.pop("halted", None)
+            if halted and m.get("s3_refusal"):
+                s["s3_refusal"] = m["s3_refusal"]
             s.update(state="waiting" if halted else "stopped", job=None, jobs=s["jobs"][:-1], why="", ended=self.clock())
         else:
             kind = self.chats.turned_away(chat, m, code, text)
             if kind == "refused":
                 s.update(state="refused", why="", ended=self.clock(), said=RUNS_IT.findall(text))
             else:
+                if s.get("timing"):
+                    s["timing"].setdefault("prior_dispatches", []).append(m["job"])
                 self.fail(chat, s)
 
     def not_picked_up(self, chat, s, run):
@@ -438,6 +509,10 @@ class Onward:
         """What runs in this project now, or is about to: [{'job', 'task', 'touches'}]."""
         out = {m["job"]: m for m in self.chats.going(project)}
         for chat in self.chats.all.values():
+            if chat["project"] == project:
+                for m in chat["messages"]:
+                    if m["kind"] == "job" and finishing_tested(chat, found.get(m["job"])):
+                        out[m["job"]] = m
             for s in steps(chat) if chat["project"] == project and on(chat) else []:
                 if s["state"] == "resuming" and planning.FLAG not in s["flags"]:
                     out[s["job"]] = {"job": s["job"], "task": s["task"], "touches": s["touches"], "name": s["name"]}
@@ -458,6 +533,11 @@ class Onward:
                 kind, why = "held", holds
             if not kind:
                 kind, why = self.room(chat, s, busy, again)
+            key = "resumption" if again else "timing"
+            if key not in s:
+                s[key] = measurements.submission(self.clock() if again else s.get("made", self.clock()))
+            human = kind in ("you", "migration") or (kind == "paused" and chat["paused"]["why"] == "you")
+            measurements.waiting(s[key], kind, self.clock(), human=human)
             if kind:
                 s["why"] = why
                 if kind == "left":
@@ -487,7 +567,7 @@ class Onward:
             return "you", "waits for your answer"
         written = [m for m in chat["messages"] if m["kind"] == "migration" and not m.get("done") and m["part"] in before(chat, s)]
         if written and not s["free"]:
-            return "you", f"waits until you've run the migration of {quote(written[0]['name'])}"
+            return "migration", f"waits until you've run the migration of {quote(written[0]['name'])}"
         if s["id"] in chat.get("holding", []):
             return "look", "the chat is looking at what changed"
         return None, ""
@@ -495,6 +575,8 @@ class Onward:
     def part_stands(self, chat, key, found):
         """How a part before it stands: ('done', ''), ('wait', its name) or ('left', why it won't be done by itself)."""
         part = checklist.of(chat, key)
+        if part and any(p["part"] == key and finishing_tested(chat, found.get(j)) for j, p in chat.get("finishing_tested", {}).items()):
+            return "wait", quote(part["name"])
         if not part or part["set"] == "done":
             return "done", ""  # taken off the list, or ticked: that's yours to say
         name, mine = quote(part["name"]), [s for s in steps(chat) if s["part"] == key]
@@ -557,11 +639,14 @@ class Onward:
         flags = s["flags"] + ["--keep-going"] + (["--repair", s["repair"]] if s.get("repair") in found else [])
         said = [(i["question"], i["answer"]) for m in chat["messages"] if m["kind"] == "decisions" for i in m["items"] if f"{m['id']}/{i['id']}" in s["needs"]]
         task = s["task"] + ("\n\nThe person decided:\n" + "\n".join(f"- {q} {a}" for q, a in said) if said else "")
+        # Consume the approval when the job is recorded. Repairs reuse the step's flags.
+        refusal = s.pop("s3_refusal", None)
         job = runs.new_id()
         s.update(state="starting", job=job, jobs=s["jobs"] + [job], why="repairing it" if s["repairs"] else "", sent=0)
         s.pop("ended", None)
         try:
-            self.chats.launch(chat, task, s["touches"], flags, s["attached"], s["part"], job, prepared=s.get("prepared"))
+            self.chats.launch(chat, task, s["touches"], flags, s["attached"], s["part"], job,
+                              prepared=s.get("prepared"), timing=s.get("timing"), s3_refusal=refusal if not s["repairs"] else None)
         except chats.No as e:
             s.update(state="failed", why=str(e).rstrip("."), jobs=s["jobs"][:-1], job=s["jobs"][-2] if len(s["jobs"]) > 1 else None, ended=self.clock())
             self.chats.add(chat, "note", text=f"{quote(s['name'])} couldn't start: {e}")
@@ -622,8 +707,10 @@ class Onward:
         if not m or m.get("done"):
             raise chats.No("You already said so." if m else "There's no such migration.")
         chat["updated"] = m["done"] = self.clock()
+        self.answered_waits(chat)
         s = next((s for s in chat.get("steps", []) if s["id"] == m["step"]), None)
         if s and m["asks"] and s["state"] == "asking":
+            s["resumption"] = measurements.submission(m["done"])
             s["answer"] = {"text": "I've run the migration: " + "; ".join(i["command"] or i["file"] for i in m["items"])}
         self.chats.save(chat)
 
@@ -637,7 +724,17 @@ class Onward:
         for i in items:
             i["answer"] = given[i["id"]]
         chat["updated"] = self.clock()
+        self.answered_waits(chat)
         self.chats.save(chat)
+
+    def answered_waits(self, chat):
+        """Stop the person's clock on receipt, even if the next tick is much later."""
+        for s in steps(chat):
+            waits = (s.get("timing") or {}).get("waits")
+            if (s["state"] == "waiting" and waits and waits[-1]["reason"] in ("you", "migration")
+                    and "ended" not in waits[-1]):
+                kind, _ = self.needs(chat, s, self.found)
+                measurements.waiting(s["timing"], kind or "scheduler", self.clock(), human=kind in ("you", "migration"))
 
     def hold_answer(self, chat, run, text, names):
         """Keep your answer to a job until it may go on, when it can't right now. Returns whether that was needed."""
@@ -645,6 +742,7 @@ class Onward:
         if not on(chat) or not s or s["state"] != "asking" or s["job"] != run.id or not (self.chats.deleting.holds(chat, s) or self.room(chat, s, self.busy(chat["project"], {}), True)[0]):
             return False
         s["answer"] = {"text": text, "pictures": list(names)}
+        s["resumption"] = measurements.submission(self.clock())
         self.chats.save(chat)
         return True
 
@@ -656,8 +754,11 @@ class Onward:
         chat["keep"] = to
         for s in steps(chat) if not to else []:
             if s["state"] == "waiting" and not s.get("left"):
-                self.chats.add(chat, "held", task=s["task"], touches=s["touches"], flags=s["flags"], text="You turned Keep going off before this one started. Start it when you want.",
-                               **{k: v for k, v in (("attached", s["attached"]), ("part", s["part"])) if v})
+                timing = s.get("timing") or measurements.submission(self.clock())
+                measurements.waiting(timing, "held", self.clock(), human=True)
+                self.chats.add(chat, "held", task=s["task"], touches=s["touches"], flags=s["flags"], timing=timing,
+                               text="You turned Keep going off before this one started. Start it when you want.",
+                               **chats.with_some(attached=s["attached"], part=s["part"], s3_refusal=s.get("s3_refusal")))
         chat.update(steps=[], nudges=[], holding=[], again=None, paused=None, streak=0)
         self.chats.save(chat)
 
@@ -699,9 +800,10 @@ class Onward:
             self.chats.moving.discard(job)
 
     # Asking the chat model, only when a result changes what comes next
-    def nudge(self, chat, text, holds, say):
-        """Something the chat model has to look at. The steps in holds wait for it."""
-        chat.setdefault("nudges", []).append({"text": text, "say": say})
+    def nudge(self, chat, text, holds, say, policy=None):
+        """Something the chat model has to look at. The steps in holds wait for it. policy is the routing choice of the
+        request that led to this, which isn't always your latest one."""
+        chat.setdefault("nudges", []).append({"text": text, "say": say, "policy": preferences.validate(policy)})
         chat["holding"] = list(dict.fromkeys(chat.get("holding", []) + holds))
 
     def answer_again(self, chat):
@@ -717,8 +819,13 @@ class Onward:
             again.update(wait=None, at=float(now) + PICKED_UP)
             self.chats.start_reply(chat)
         elif chat.get("nudges") and not chat.get("paused"):
-            asks, chat["nudges"] = chat["nudges"], []
-            self.chats.add(chat, "nudge", text=" ".join(dict.fromkeys(n["say"] for n in asks)), tell="\n\n".join(n["text"] for n in asks))
+            policy = chat["nudges"][0].get("policy") or preferences.validate(None)
+            asks, later = [], []  # one question carries one routing choice, so any other choice is asked about next
+            for n in chat["nudges"]:
+                (asks if (n.get("policy") or preferences.validate(None)) == policy else later).append(n)
+            chat["nudges"] = later
+            self.chats.add(chat, "nudge", text=" ".join(dict.fromkeys(n["say"] for n in asks)), tell="\n\n".join(n["text"] for n in asks),
+                           routing_policy=policy)
             self.chats.start_reply(chat)
 
     def first_is_back(self, chat, wait, now):
@@ -759,6 +866,9 @@ class Onward:
     def cut_short(self, chat):
         """The app ended while the chat was answering. Baton asks again, unless the answer was in already."""
         this = asked(chat)
+        if this and this.get("stop_requested"):
+            chat["again"] = None
+            return
         if not this or chat.get("took") == this["id"]:
             return
         tries = (chat.get("again") or {}).get("tries", 0) + 1
@@ -793,6 +903,8 @@ class Onward:
                 m["review"] = [review["line"]] + [f"Check this: {x}" for x in check]
             if how == "done":
                 text = c["summary"] if c else ""
+                if s.get("finished_by_person"):
+                    text = "You finished this job and reported that the tests passed."
                 done.append(dict(m, text=text + (" A test needs checking: " + ", ".join(t["name"] for t in c["tests"]["claimed"]) + "." if c and c["state"] == "check" else "")))
             elif how == "refused":
                 todo.append(dict(m, text=f"{quote(s['name'])} is something baton doesn't do", command="; ".join(s.get("said", []))))

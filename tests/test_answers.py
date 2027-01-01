@@ -52,13 +52,17 @@ class TextAnswers(BatonTest):
 
 
 class SummaryOfFileChanges(BatonTest):
+    def report(self, out):
+        """The report's own lines, after the route and balance lines that are printed before the run."""
+        lines = out.strip().splitlines()
+        return lines[next(i for i, l in enumerate(lines) if l.startswith("baton 2")):]
+
     def test_the_summary_never_stops_at_a_line_that_introduces_a_list(self):
         text = ("I changed the servings label:\n\n- it now reads \"serves 4\"\n- it hides when servings are unknown\n\n"
                 "CHECKS: pass")
         self.scenario(claude=[{"do": "ok", "answer": text}])
         code, out = self.baton("run", "feature: fix the servings label")
-        lines = out.strip().splitlines()
-        self.assertLessEqual(len(lines), 11, out)  # the route line, then a report under 10 lines
+        self.assertLessEqual(len(self.report(out)), 10, out)
         self.assertIn("summary: I changed the servings label:", out)
         self.assertIn("- it now reads \"serves 4\"", out)
         self.assertNotIn("CHECKS: pass", out.split("summary:", 1)[1])
@@ -67,8 +71,8 @@ class SummaryOfFileChanges(BatonTest):
         items = "\n".join(f"- changed recipe card part {i}" for i in range(1, 15))
         self.scenario(claude=[{"do": "ok", "answer": f"Done. Here is what changed:\n{items}\nCHECKS: pass"}])
         code, out = self.baton("run", "feature: tidy the recipe card")
-        lines = out.strip().splitlines()
-        self.assertLessEqual(len(lines), 11, out)
+        lines = self.report(out)
+        self.assertLessEqual(len(lines), 10, out)
         report = lines[lines.index(next(l for l in lines if l.startswith("summary:"))):-1]
         self.assertFalse(report[-1].rstrip().endswith(":"), report)
         self.assertIn("- changed recipe card part 1", out)
@@ -79,7 +83,7 @@ class SummaryOfFileChanges(BatonTest):
         self.scenario(claude=[{"do": "permission", "answer": "These files changed:\n- a.ts\n- b.ts\nCHECKS: pass\n"
                                                              "RUN_YOURSELF: npm run lint:fix\nNOT_RUN: npm run e2e"}])
         code, out = self.baton("run", "feature: rename the timer field")  # room for one summary line
-        self.assertLessEqual(len(out.strip().splitlines()), 11, out)
+        self.assertLessEqual(len(self.report(out)), 10, out)
         self.assertIn("summary: - a.ts", out)
         self.assertNotIn("summary: These files changed:", out)
 

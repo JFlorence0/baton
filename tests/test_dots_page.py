@@ -169,7 +169,7 @@ class Rows(DotTest):
         self.make_chat("c1", "One", jobs=["done", "runs"])
         page = self.browse()
         lines = page.js("['runs', 'done'].map(j => [...document.querySelector('[data-k=\"j-' + j + '\"]').children].map(e => e.textContent))")
-        self.assertRegex(json.dumps(lines), r'^\[\["feature: runs", "sonnet medium \\u00b7 \d+m \d+s"\], \["feature: done", "sonnet medium \\u00b7 \w{3} \d\d \w{3}"\]\]$')
+        self.assertRegex(json.dumps(lines), r'^\[\["feature: runs", "Sending the job to Claude \(sonnet\) \\u00b7 \d+m \d+s"\], \["feature: done", "sonnet medium \\u00b7 \w{3} \d\d \w{3}"\]\]$')
         self.assertEqual(page.js("[document.querySelectorAll('.caret').length, /[▸✓]/.test(document.getElementById('list').textContent)]"), [0, False])
 
     def test_the_count_opens_and_closes_by_keyboard_and_says_so(self):

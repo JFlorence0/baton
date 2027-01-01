@@ -13,31 +13,44 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import chatsize, footprint, jobs, limits, runs, testruns, tools
+from . import chatsize, footprint, jobs, limits, local_queue, measurements, ollama_worker, qwen_log, reader, runs, shortcuts, testruns, tools
 
 CANT_SEE = re.compile(r"^[\s*_`]*CANT_SEE_PICTURES\b[\s*_`:]*(.*)$", re.M)
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 GROK_EDITS = {"search_replace", "write"}
 REFUSED = re.compile(r"^permission required: (.*?) was not run\b[^\n]*", re.M | re.S)
-HEREDOC = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?\n\s*\1\b", re.S)
+HEREDOC = testruns.HEREDOC
 SHELL_TEST = re.compile(r"(^|[;&|(]|\b(?:if|while|then|do))\s*test\s+(!\s*)?-[a-zA-Z]\b")
 DENIED = re.compile(r"permission for this tool use was denied|requested permissions to use|haven't granted", re.I)
 BLOCKED = re.compile(r"operation not permitted|sandbox|read-only file system|permission denied|"
                      r"could not resolve host|network is unreachable", re.I)
 
 
+class UnsafeTransfer(Exception):
+    """The previous attempt's files cannot be handed over safely."""
+
+
 def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None, fixes=False, *,
-            worker_scope=tools.PROJECT_EDITS, trial_event=None, dispatch_reason=""):
+            worker_scope=tools.PROJECT_EDITS, trial_event=None, dispatch_reason="", request=None):
     """shown is the names of the run's pictures to give it now. live counts what changed meanwhile (changes.Live). fixes is for
     a turn on what the review found."""
     project = Path(run.state["project"])
     s = run.state
+    exact = s.get("exact_replacement")
+    readonly = exact and plan["tool"] != "ollama"
+    if readonly:
+        session = None
     files = [run.picture(name) for name in shown]
-    cmd = tools.worker_command(plan, project, run.dir, cfg, session, files, bool(s.get("plan_only")), worker_scope=worker_scope)
+    cmd = tools.worker_command(plan, project, run.dir, cfg, session, files, bool(s.get("plan_only")), worker_scope=worker_scope,
+                               **({"exact": exact} if exact else {}))
     att = {"n": len(s["attempts"]) + 1, "plan": key, "tool": plan["tool"], "model": plan["model"],
            "effort": plan["effort"], "model_id": None, "started": runs.now(), "session": session,
            "tokens": {"input": 0, "output": 0, "cached": 0}, "files": [], "tests": [], "messages": [], "said_at": [],
            "errors": [], "blocked": [], "actions": [], "not_run": [], "outcome": None, "detail": ""}
+    att["launched"] = False
+    previous = s["attempts"][-1] if s["attempts"] else None
+    changed = previous and any(previous.get(k) != att[k] for k in ("plan", "tool", "model"))
+    att["role"] = "correction" if fixes else "takeover" if changed else "retry" if previous else "worker"
     if dispatch_reason:
         att["dispatch_reason"] = dispatch_reason
     if shown:
@@ -49,15 +62,17 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
         att.update(trial=trial_event, trial_targets=list(worker_scope["targets"]))
     if plan["tool"] == "ollama":
         att["stopped"] = None  # a stop code, when the runner couldn't go on
-    run.state["attempts"].append(att)
-    run.save()
+        s.setdefault("timing", {"version": 1}).setdefault("local_ready", measurements.now())
+    if (run.dir / "stop").exists() or request and request.cancelled():
+        raise KeyboardInterrupt
     grok = plan["tool"] == "grok"
     run.keep_tasks()
     events = {"claude": ClaudeEvents, "codex": CodexEvents, "grok": GrokEvents, "ollama": OllamaEvents}[plan["tool"]](att, project, run.dir, cfg)
     if plan["tool"] == "codex":
-        events.earlier = run.state["attempts"][:-1]
+        events.earlier = s["attempts"][:]
+        events.session = session
     if plan["tool"] == "claude":
-        events.before = used_before(run.state["attempts"][:-1], session)
+        events.before = used_before(s["attempts"], session)
     if grok:
         run.lend_note()
         events.note_dir = os.path.realpath(run.note_for("grok").parent)
@@ -65,10 +80,28 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
     (run.dir / f"attempt-{att['n']}.prompt.txt").write_text(prompt)
     stderr_path = run.dir / f"attempt-{att['n']}.stderr"
     given = tools.stdin_for(plan, prompt, files)
+    cwd = project
+    if readonly:
+        cwd = runs.home() / "app" / "desk"
+        cwd.mkdir(parents=True, exist_ok=True)
     with open(stderr_path, "w") as stderr:
+        if previous and previous["tool"] == "ollama" and plan["tool"] != "ollama":
+            if problem := footprint.transfer_problem(run, previous):
+                raise UnsafeTransfer(problem)
+        if (run.dir / "stop").exists() or request and request.cancelled():
+            raise KeyboardInterrupt
+        if request and request.remaining() == 0:
+            request.reason = "queue_expired"
+            request.info["bypass"] = True
+            return None
+        s["attempts"].append(att)
+        if not request:
+            run.save()
+        started = measurements.now()
         try:
-            proc = tools.launch(plan["tool"], cmd, cwd=project, env=tools.clean_env(plan["tool"]), stdin=subprocess.PIPE,
-                                umask=tools.USER_UMASK, stdout=subprocess.PIPE, stderr=stderr, text=True)
+            proc = tools.launch(plan["tool"], cmd, cwd=cwd, env=tools.clean_env(plan["tool"]), stdin=subprocess.PIPE,
+                                umask=tools.USER_UMASK, stdout=subprocess.PIPE, stderr=stderr, text=True,
+                                start_new_session=bool(request))
         except tools.ProviderOff:
             s["attempts"].pop()
             run.save()
@@ -84,18 +117,27 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
             trial_event["stopped"] = att["stopped"]
             run.save()
             return att
-        att["pid"], att["pid_started"] = proc.pid, runs.started_at(proc.pid)  # so `baton stop` only ever stops this one
+        measurements.begin(att, started)
+        att["launched"] = True
         if plan["tool"] == "ollama":
-            run.save()  # a model may be loading for some time before the first event
+            qwen_log.launched(att)
+        if request:
+            att["local_session"] = request.launched(proc.pid, started)
+            att["timing"]["remaining"] = request.info["remaining_at_start"]
+        att["pid"], att["pid_started"] = proc.pid, runs.started_at(proc.pid)  # so `baton stop` only ever stops this one
+        run.write_state()  # even a silent worker is an attempt
+        if previous and plan["tool"] != "ollama":
+            qwen_log.capture(s)
         if turn and grok:
             turn.worker(proc.pid)
         try:
-            proc.stdin.write(given)
-            proc.stdin.close()
-        except BrokenPipeError:
-            pass  # it stopped before reading the task; its error output says why
-        try:
-            for line in proc.stdout:
+            if not request:
+                try:
+                    proc.stdin.write(given)
+                    proc.stdin.close()
+                except BrokenPipeError:
+                    pass  # it stopped before reading the task; its error output says why
+            for line in local_queue.stream(proc, given, request, att) if request else proc.stdout:
                 run.log_event(att["n"], line)
                 try:
                     event = json.loads(line)
@@ -106,6 +148,11 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
                     continue
                 before = len(att["actions"])
                 events.feed(event)
+                if readonly and (att["actions"] or more_than_reading(event, ("read_file",))):
+                    att["errors"].append("The exact replacement worker attempted to use tools beyond reading the named files.")
+                    att["scope_refused"] = True
+                    jobs.stop_worker(att)
+                    break
                 edited = [x["edit"] for x in att["actions"][before:] if "edit" in x]
                 footprint.saw(run, att, edited)
                 footprint.began(run, att, *events.under_way())
@@ -119,22 +166,47 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
                     if ("not_on_plan" in att or "blind" in att) and proc.poll() is None:
                         proc.terminate()
                 run.save()
-            code = proc.wait()
+            code = proc.wait() if not request or att.get("exit_confirmed") else -1
+            measurements.end(att)
         except KeyboardInterrupt:
             jobs.stop_worker(att)  # really gone, with what it started, before anything else touches the project
             if proc.poll() is None:
                 proc.kill()
+            measurements.end(att)
+            if plan["tool"] == "codex" and events.session and not events.totals:
+                events.use(chatsize.codex_total(events.session))
+                events.totals = False  # an interrupted snapshot may still omit the last request
             footprint.cut_off(run, att)
             if grok:
                 run.collect_note(done=True)
             att["outcome"], att["detail"], att["ended"] = "interrupted", "stopped before it finished", runs.now()
-            if trial_event is not None:
-                att["counted"] = events.totals
+            att["counted"] = events.totals
             run.save()
+            qwen_log.capture(s)
             raise
         finally:
+            if request and proc.poll() is None and request.reason != "unconfirmed":
+                jobs.stop_worker(att)
+                proc.poll()
+            proc.stdin.close()
             proc.stdout.close()
-    footprint.cut_off(run, att)
+    if not request or att.get("exit_confirmed"):
+        footprint.cut_off(run, att)
+    if request and request.reason:
+        for command, checks in events.checks.items():
+            if checks:
+                att.setdefault("interrupted_checks", []).append(command[:500])
+                for check in checks:
+                    check.update(ended=measurements.now(), outcome="interrupted")
+        att.update(ended=runs.now(), counted=events.totals)
+        if request.reason == "runtime_expired":
+            att.update(outcome="error", stopped="timed_out", detail=local_queue.LIMIT)
+        else:
+            att.update(outcome="interrupted", stopped=request.reason, detail="Local work was interrupted")
+        if trial_event is not None:
+            trial_event["stopped"] = att["stopped"]
+        run.save()
+        return att
     if plan["tool"] == "ollama" and not events.complete:
         if not att["errors"]:
             from . import ollama
@@ -146,21 +218,69 @@ def attempt(run, key, plan, prompt, session, cfg, turn=None, shown=(), live=None
         code = 1
     if plan["tool"] == "codex" and events.session:
         att["model_id"], att["confirmed_effort"] = codex_session_model(events.session)
-        if not events.totals:  # it was cut off before it gave its totals, but its session file has them
+        if not events.totals:  # a partial session snapshot doesn't establish the final usage
             events.use(chatsize.codex_total(events.session))
-    att["counted"] = events.totals or not (att["actions"] or att["messages"])
+            events.totals = False
+    att["counted"] = events.totals
     if grok:
         run.collect_note(done=True)
     judge(att, code, stderr_path.read_text(), cfg)
+    if exact:
+        finish_exact(run, att, exact, project, readonly)
+        if request and request.remaining() == 0:
+            request.reason = "runtime_expired"
+            att.update(outcome="error", stopped="timed_out", detail=local_queue.LIMIT)
     if att.get("scope_refused"):
-        att["stopped"] = att["stopped"] or "outside_files"
+        att["stopped"] = att.get("stopped") or "outside_files"
     if trial_event is not None:
         trial_event["stopped"] = att["stopped"]
     if run.state.get("pictures"):
         look_at_sight(att, events.unseen)
     att["ended"] = runs.now()
     run.save()
+    if not request:  # supervised local attempts are finalized after releasing the queue
+        qwen_log.capture(s)
     return att
+
+
+def finish_exact(run, att, exact, project, readonly):
+    """Baton owns the hosted write. Verify exact bytes before reviews, trial grades or completion."""
+    if att["outcome"] != "done":
+        return
+    record = att["verification"] = {"version": 1, "kind": "exact_replacement", "started": measurements.now()}
+    try:
+        root = reader.Project(project, tools.baton_home())
+        completed = {action["edit"] for attempt in run.state["attempts"] for action in attempt["actions"] if "edit" in action}
+        if completed - exact["files"].keys():
+            raise reader.No("The worker reported changes outside the named files.")
+        if readonly:
+            if att.get("fixes"):
+                raise reader.No("Review findings need a separate job for changes beyond the submitted replacement.")
+            for path in shortcuts.pending(root, exact, completed):
+                if (run.dir / "stop").exists():
+                    raise KeyboardInterrupt
+                footprint.began(run, att, [path])
+                ollama_worker.edit(root, path, exact["old"], exact["new"], scoped=True, expected=exact["files"][path])
+                att["actions"].append({"t": time.time(), "edit": path})
+                if path not in att["files"]:
+                    att["files"].append(path)
+                footprint.saw(run, att, [path])
+                run.save()
+                completed.add(path)
+        if not set(exact["files"]) <= completed:
+            raise reader.No("The worker did not report an exact edit for every named file.")
+        shortcuts.verify(root, exact)
+        record["outcome"] = "passed"
+    except (reader.No, OSError, UnicodeError) as e:
+        record["outcome"] = "failed"
+        att.update(outcome="not_finished", detail=f"Exact replacement: {e}")
+    except KeyboardInterrupt:
+        record["outcome"] = "interrupted"
+        att.update(outcome="interrupted", detail="stopped during the exact replacement check")
+        raise
+    finally:
+        footprint.cut_off(run, att)
+        record["ended"] = measurements.now()
 
 
 def more_than_reading(event, allowed=tools.READER_TOOLS):
@@ -169,7 +289,8 @@ def more_than_reading(event, allowed=tools.READER_TOOLS):
     if event.get("type") == "system" and event.get("subtype") == "init":
         return bool(set(event.get("tools") or []) - {f"mcp__project__{t}" for t in allowed})
     item = event.get("item") if isinstance(event.get("item"), dict) else {}
-    return item.get("type") == "web_search" or (item.get("type") == "mcp_tool_call" and item.get("server") != "project")
+    return item.get("type") == "web_search" or (item.get("type") == "mcp_tool_call" and
+            (item.get("server") != "project" or (allowed == ("read_file",) and item.get("tool") != "read_file")))
 
 
 def used_before(earlier, session):
@@ -191,7 +312,8 @@ def judge(att, exit_code, stderr, cfg):
     error_text = "\n".join(att["errors"] + [stderr])
     # Tests the worker couldn't run here: never counted as passed, always listed for the user.
     said = [re.sub(r"^`(.*)`$", r"\1", v) for v in closing_lines(final, "NOT_RUN")]
-    att["not_run"] = list(dict.fromkeys(said + [runs.plain(t["command"]) for t in att["tests"] if t.get("blocked")]))
+    blocked = [runs.plain(t["command"]) for t in att["tests"] if t.get("blocked")]
+    att["not_run"] = testruns.suggestions(said + blocked, cfg["test_command_pattern"])
     hit = limits.detect(att["tool"], error_text) if (exit_code or att["errors"]) else None
     if hit:
         att["outcome"], att["limit"] = "limit", hit
@@ -344,12 +466,18 @@ class Events:
         self.test_pattern = re.compile(cfg["test_command_pattern"], re.I)
         self.expected = cfg.get("expected_claude_models", {})
         self.pending = {}  # calls that haven't come back yet: id -> (tool, what it was given)
+        self.checks = {}
 
     def doing(self, name, args):
         """What the worker has just begun, for "Working". Whatever comes back from it puts an end to it."""
         args = args if isinstance(args, dict) else {}
         path = args.get("file_path") or args.get("notebook_path") or args.get("target_file") or args.get("path")
         if args.get("command"):
+            command = str(args["command"])
+            if self.is_test(HEREDOC.sub("", runs.plain(command))):
+                check = {"started": measurements.now()}
+                self.checks.setdefault(command, []).append(check)
+                self.att.setdefault("verification", {"version": 1, "checks": []})["checks"].append(check)
             what = "Running " + " ".join(HEREDOC.sub("", runs.plain(str(args["command"]))).split())[:160]
         elif path:
             path = os.path.relpath(path, self.project) if os.path.isabs(str(path)) else str(path)
@@ -388,11 +516,13 @@ class Events:
         wrote = [p for p in shell_writes(visible) if not os.path.isdir(os.path.join(at, p))]
         return list(dict.fromkeys(os.path.normpath(os.path.join(at, p)) for p in wrote + moved(visible, at)))
 
+    def is_test(self, visible):
+        return bool(self.test_pattern.search(SHELL_TEST.sub(" ", visible)))
+
     def ran(self, command, failed, output, blocked=None):
         # Text inside heredocs is data (often the handoff note), not commands.
         visible = HEREDOC.sub("", runs.plain(command))
-        checks_only = SHELL_TEST.sub(" ", visible)  # `test -e file` is a shell check, not a test run
-        is_test = bool(self.test_pattern.search(checks_only))
+        is_test = self.is_test(visible)
         if not blocked:
             for path in self.writes(visible):
                 self.touched(path)
@@ -400,6 +530,12 @@ class Events:
         if blocked is None:  # Only external CLIs need a guess from their output.
             blocked = bool(failed and BLOCKED.search(output or ""))
         if is_test:
+            if self.checks.get(command):
+                check = self.checks[command].pop(0)
+            else:
+                check = {}
+                self.att.setdefault("verification", {"version": 1, "checks": []})["checks"].append(check)
+            check.update(ended=measurements.now(), outcome="blocked" if blocked and self.sandboxed else "failed" if failed else "passed")
             test = {"command": command[:500], "failed": bool(failed),
                     "before_edits": not self.att["files"], "output_tail": (output or "")[-800:], "found": testruns.read(output)}
             if blocked and self.sandboxed:
@@ -458,6 +594,8 @@ class ClaudeEvents(Events):
             for k, n in (tools.claude_tokens(e.get("usage")) or {}).items():
                 self.att["tokens"][k] += n
             self.beyond(tools.per_model(e.get("modelUsage")))
+            if not e.get("usage") and not e.get("modelUsage"):
+                self.totals = False
             text = e.get("result") or ""
             if e.get("is_error") or e.get("subtype") != "success":
                 self.att["errors"].append(text or e.get("subtype", "error"))
@@ -621,14 +759,23 @@ class CodexEvents(Events):
             self.att["errors"].append(e.get("message", ""))
 
     def use(self, usage):
-        if usage:
-            self.totals = True
-            cached = usage.get("cached_input_tokens", 0)
-            total = {"input": usage.get("input_tokens", 0) - cached, "cached": cached, "output": usage.get("output_tokens", 0)}
-            # Codex gives the whole session's total, so what earlier attempts in the same session counted is taken off.
-            before = {k: sum(a["tokens"][k] for a in self.earlier if self.session and a.get("session") == self.session) for k in total}
-            own = all(total[k] >= before[k] for k in total)
-            self.att["tokens"].update({k: total[k] - before[k] for k in total} if own else total)
+        if not isinstance(usage, dict):
+            return
+        cached = usage.get("cached_input_tokens", 0 if isinstance(self, OllamaEvents) else None)
+        new, output = usage.get("input_tokens"), usage.get("output_tokens")
+        total = {}
+        if type(cached) is int and cached >= 0 and (new is None or type(new) is int and new >= cached):
+            total["cached"] = cached
+            if new is not None:
+                total["input"] = new - cached
+        if type(output) is int and output >= 0:
+            total["output"] = output
+        # Codex reports cumulative counters. Never charge a whole session when a counter regresses.
+        same = [a for a in self.earlier if self.session and a.get("session") == self.session]
+        before = {k: sum(a["tokens"].get(k) or 0 for a in same) for k in total}
+        delta = {k: n - before[k] for k, n in total.items() if n >= before[k]}
+        self.totals = len(delta) == 3 and all(a.get("counted") for a in same)
+        self.att["tokens"].update(delta)
 
 
 class OllamaEvents(CodexEvents):
@@ -642,6 +789,7 @@ class OllamaEvents(CodexEvents):
             self.att["stopped"] = e.get("code") or "tool_error"
         if kind == "ollama.response":
             self.att["model_id"] = e["model"]
+            qwen_log.response(self.att, e)
             self.att.setdefault("responses", []).append(e)
         elif kind == "ollama.usage":
             self.use(e["usage"])

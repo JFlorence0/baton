@@ -5,12 +5,13 @@ import signal
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 from app_helpers import AppTest, wait_for
 from helpers import ROOT
 
 sys.path.insert(0, str(ROOT))
-from baton import runs  # noqa: E402
+from baton import local_queue, runs  # noqa: E402
 
 
 def gone(pid):
@@ -107,6 +108,22 @@ class Stop(AppTest):
         self.assertEqual(code, 0, out)
         self.assertIn("before its worker started", out)
         self.assertEqual(self.runs(), [])
+
+    def test_stop_in_local_queue_does_not_launch_a_backup(self):
+        from test_ollama_workers import LOCAL, SHOW, done, offline
+        offline(self, [SHOW, done()])
+        self.set_config(routes={"bulk": dict(use_for="edits", cost=1, first=LOCAL, backup="sonnet medium")},
+                        default_route="bulk", sensitive_route="bulk")
+        with mock.patch.dict(os.environ, BATON_HOME=str(self.home)), \
+                local_queue.Request("other", {}, lambda: None, lambda: False) as other:
+            self.assertTrue(other.acquire())
+            with self.baton("run", "--route", "bulk", "Edit docs/guide.md", wait=False) as worker:
+                wait_for(lambda: self.runs() and local_queue.local(self.state()).get("position") == 2)
+                self.assertEqual(self.baton("stop")[0], 0)
+                worker.communicate(timeout=10)
+        state = self.state()
+        self.assertEqual((state["status"], local_queue.local(state)["reason"]), ("stopped", "stopped"))
+        self.assertFalse(state["attempts"] or self.calls())
 
 
 if __name__ == "__main__":

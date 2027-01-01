@@ -8,6 +8,7 @@ import re
 from .runs import plain
 
 NAMES = 40  # failed tests named per run
+HEREDOC = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?\n\s*\1\b", re.S)
 LOOKS = {"grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "awk", "cat", "head", "tail", "nl", "less", "more", "bat", "ls", "find", "fd", "tree", "wc",
          "sort", "uniq", "cut", "tr", "diff", "cmp", "stat", "file", "du", "jq", "echo", "printf", "cd", "pushd", "popd", "pwd", "export", "set", "unset",
          "source", ".", "sleep", "true", "false", "test", "[", "[[", "which", "command", "type", "git", "gh", "cp", "mv", "rm", "mkdir", "rmdir", "touch",
@@ -137,7 +138,7 @@ def runner(words, pattern):
     if kind == "js" and program in ("npm", "pnpm", "yarn", "bun"):
         rest = _past_flags(rest, ("--prefix", "-C", "--cwd", "--filter", "-w", "--workspace"))
         rest = rest[1:] if rest[:1] == ["run"] else rest
-        if not rest or not re.search(r"\btests?\b|^t$|vitest|jest", rest[0]):
+        if not rest or not re.search(r"\btests?\b|^t$|vitest|jest|\be2e\b", rest[0]):
             return None
         rest = rest[1:]
     elif program == "node":
@@ -202,25 +203,49 @@ def _bare(target):
     return re.sub(r"(\.py|::.*)$", "", target).rsplit("/", 1)[-1].split(".")[0]
 
 
+def suggestions(commands, pattern):
+    """The activity log also includes inspections. Offer only lines that invoke a runner,
+    keeping the original quoting and setup even when result coverage can't be inferred."""
+    pattern = pattern if hasattr(pattern, "search") else re.compile(pattern, re.I)
+    out = []
+    for command in dict.fromkeys(commands):
+        split = parts(HEREDOC.sub("", plain(command)))
+        if any(runner(words, pattern) and not {"--collect-only", "--co", "--help", "--version", "--listTests"} & set(words)
+               for words in split):
+            out.append(command)
+    return out
+
+
+def observed(tests, pattern):
+    """Recorded commands that ran tests, with their classification and result."""
+    pattern = pattern if hasattr(pattern, "search") else re.compile(pattern, re.I)
+    for t in tests:
+        if t.get("blocked"):
+            continue
+        command = plain(t["command"])
+        split = parts(command)
+        kinds = [k for k in (runner(w, pattern) for w in split) if k]
+        if not kinds:
+            continue
+        found = t["found"] if "found" in t else read(t.get("output_tail"))
+        if not found.get("absent"):
+            yield dict(t, command=command, kinds=kinds, found=found,
+                       failed=t["failed"] or bool(found.get("failed") or found.get("broken")),
+                       narrowed=any(narrowed(w) for w in split))
+
+
 def result(run, pattern):
     """How a run's tests ended: {'state': 'passed', 'failed', 'before' or 'none', 'count', 'names', 'old', 'commands', 'claimed'}.
 
     A failed run counts until a later one that covers the same tests passes. A failure that was already there before the
     job's first edit isn't the job's. 'before' means tests only ran before the change, so they say nothing about it.
     'claimed' is what claimed() below says of the failures: they still count as failed, since that's only the worker's word."""
-    pattern = pattern if hasattr(pattern, "search") else re.compile(pattern, re.I)
     edited, old_names, old_commands, open_runs, ran, before = False, set(), set(), [], 0, 0
     passes, fresh_runs = [], []
     for a in run.state["attempts"]:
-        for t in a["tests"]:
-            command = plain(t["command"])
-            split = parts(command)
-            kinds = [k for k in (runner(w, pattern) for w in split) if k]
-            found = t["found"] if "found" in t else read(t.get("output_tail"))
-            if not kinds or t.get("blocked") or found.get("absent"):
-                continue
-            bad = t["failed"] or bool(found.get("failed") or found.get("broken"))
-            if not bad and found.get("passed") and not any(narrowed(w) for w in split):  # one that was sent to the background, or only built, shows nothing
+        for t in observed(a["tests"], pattern):
+            command, kinds, found, bad = t["command"], t["kinds"], t["found"], t["failed"]
+            if not bad and found.get("passed") and not t["narrowed"]:  # one that was sent to the background, or only built, shows nothing
                 passes += kinds
             if not edited and t["before_edits"] and run.files_touched():
                 before += 1
@@ -287,7 +312,9 @@ def failing_files(run, failed):
     """(the files with a failure in one run, whether that's all of them), from its output, from what it was pointed at, or from
     another failed run of some of the same tests: workers often run the one that failed again, to see why."""
     files = list(run["files"])
-    aimed = [t for _, targets in run["kinds"] for t in targets if not re.search(rf"(?:-p|--package)[ =]{re.escape(t)}(?!\S)", run["command"])]  # a package isn't a file
+    # Cargo's -p selects a package. unittest discover's -p selects a filename pattern.
+    aimed = [t for kind, targets in run["kinds"] for t in targets
+             if kind != "cargo" or not re.search(rf"(?:-p|--package)[ =]{re.escape(t)}(?!\S)", run["command"])]
     if not files and len(aimed) == 1 and (run["kinds"][0][0] == "cargo" or re.search(r"\.\w+$|(^|/|\.)test_\w+", aimed[0])):
         return aimed, True
     most = run["failed_files"]

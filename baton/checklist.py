@@ -145,23 +145,63 @@ def waits(part, key, chat):
     return {}
 
 
+def current_jobs(jobs, chat, key, runs, moving):
+    """A repair replaces just its original. A continuation can move the original's
+    end time past the repair, but doesn't make them independent parallel jobs."""
+    repairs = {s["job"]: s["repair"] for s in chat.get("steps", [])
+               if s["part"] == key and s.get("repair") and s.get("job") and s["job"] != s["repair"]}
+    current = []
+    for job in jobs:
+        run = runs.get(job["id"])
+        original = (run and run.state.get("repairs")) or repairs.get(job["id"])
+        if original:
+            # Keep an active continuation visible. Only a completed repair can
+            # supersede a failure whose end time now overlaps it.
+            old = next((j for j in current if j["id"] == original), None)
+            if old and original not in moving and old["state"] not in ("working", "waiting"):
+                if job["state"] == "done" or old["ended"] <= job["at"]:
+                    current.remove(old)
+        else:
+            # Without an explicit link, only jobs already ended when this one began are superseded.
+            current = [j for j in current if j["ended"] > job["at"]]
+        current.append(job)
+    return current
+
+
 def one(part, chat, runs, seen, moving=()):
+    key = f"{chat['parts']['n']}/{part['id']}"
     jobs = [look(j, chat, runs, seen) for j in part["jobs"]]
-    # A job that began after another had ended is another try at it. Jobs that ran side by side all count.
-    now = [j for i, j in enumerate(jobs) if not any(later["at"] >= j["ended"] for later in jobs[i + 1:])]
+    now = current_jobs(jobs, chat, key, runs, moving)
     first = next((j for state in ("waiting", "failed", "working", "open", "done") for j in reversed(now) if j["state"] == state), None)
+    if first and first["state"] == "done":
+        first = next((j for j in reversed(now) if j["note"] == "check a test"), first)
     out = {"state": first["state"], "note": first["note"]} if first else {"state": "open", "note": ""}
     cards = [j["card"] for j in jobs if j["card"]]
     counted = [c["totals"] for c in cards if "added" in c["totals"]]
     out.update(job=next((j["id"] for j in ([first] if first else []) + now[::-1] if j["card"]), None), files=len({f["path"] for c in cards for f in c["files"]}))
-    key = f"{chat['parts']['n']}/{part['id']}"
     if not any(j["id"] in moving or j["state"] in ("working", "waiting") for j in now):
         out["mark_done_jobs"] = mark_done_jobs(chat, key, now)
+    if len(now) == 1 and now[0]["id"] not in moving and now[0]["card"]:
+        c = now[0]["card"]
+        if any(m["kind"] == "job" and m["job"] == c["id"] and m.get("part") == key for m in chat["messages"]) and not any(
+                s["part"] == key and s["state"] in ("starting", "resuming", "asking", "out", "cut", "held") for s in chat.get("steps", [])):
+            out["finish_test"] = finish_test(c, key, part["set"] != "done", chat.get("finishing_tested", {}))
     if counted:
         out.update(added=sum(t["added"] for t in counted), removed=sum(t["removed"] for t in counted))
     if part["set"]:
         out.update(state=part["set"], note="ticked by you" if part["set"] == "done" else "unticked by you")
+        if part["set"] == "done" and any(c.get("finish_reported") for c in cards):
+            out["note"] = "you reported that tests passed"
     return out
+
+
+def finish_test(c, key=None, tick=False, pending=None):
+    """What the page shows before asking the person to confirm a manual finish."""
+    retry = (pending or {}).get(c["id"], {}).get("revision") == c.get("finish_revision")
+    if c.get("finish_revision") and (not c.get("finish_reported") or tick or retry):
+        return dict(job=c["id"], part=key, revision=c["finish_revision"], tick=tick,
+                    title=c["title"] or c["task"], state=c["state"], last=c["last"],
+                    doing=c["doing"] or c["progress"] or (c.get("review") or {}).get("line", ""))
 
 
 def mark_done_jobs(chat, key, current):
@@ -194,7 +234,7 @@ def look(job, chat, runs, seen):
         n = tests["count"]
         note = ("1 test failed" if n == 1 else f"{n} tests failed" if n else "tests failed") if tests["state"] == "failed" else "not finished" if c["state"] == "unfinished" else "stopped"
         return dict(base, state="failed", note=note)
-    return dict(base, state="done", note="check a test" if c["state"] == "check" else "")
+    return dict(base, state="done", note="check a test" if c["state"] == "check" or tests.get("not_run") else "")
 
 
 def told(chat, seen):

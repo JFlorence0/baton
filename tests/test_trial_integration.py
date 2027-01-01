@@ -12,7 +12,7 @@ from test_trial import START
 from test_trial_chat import ANSWER, ASK, DOC, HANDOFF, handoff, judge, result
 from test_trial_shadow import PROPOSAL
 
-from baton import config, engine, router, runs, tools, trial
+from baton import config, engine, qwen_log, router, runs, tools, trial, update
 
 
 class TrialIntegration(ChatPage):
@@ -79,6 +79,7 @@ class TrialIntegration(ChatPage):
             chat = self.say(ASK)
             reply = self.ended(chat)[-1]
             self.assertEqual(reply["model"], trial.QWEN)
+            self.assertEqual(qwen_log.read(self.project)["occurrences"], {})
             self.assertEqual(reply["text"], ANSWER + "\n\nSources: docs/release.md:2-4, deploy.sh:1-2")
             self.assertFalse((self.project / "unexpected-execution").exists())
             self.spawn.assert_not_called()
@@ -89,11 +90,17 @@ class TrialIntegration(ChatPage):
             self.assertEqual(self.ended(takeover)[-1]["text"], "Takeover answer.")
             event = self.page.chats.all[takeover]["messages"][0]["qwen_trial"]
             self.assertEqual((event["takeover"]["tool"], event["takeover"]["finished"]), ("codex", True))
+            failure, = qwen_log.read(self.project)["occurrences"].values()
+            self.assertEqual((failure["takeover"], failure["final_result"]), ("finished", "finished"))
+            self.assertEqual(failure["baton_fingerprint"], update.RUNNING)
+            self.assertEqual(failure["confirmed_model"], "qwen3.8:27b")
+            self.assertIsNone(failure["ollama_version"])
             self.assertEqual(handoff(self.calls("chat")[-1])["grade"], event["judgment"])
 
             local.side_effect = offline_worker_or_shadow
             eligible = dispatch(f"Update the introduction in {target}", [target])
             self.assertEqual(eligible["attempts"][0]["tool"], "ollama")
+            self.assertEqual(eligible["attempts"][0]["baton_fingerprint"], update.RUNNING)
             self.assertEqual((self.project / target).read_text(), "A clear introduction.")
             self.assertEqual(eligible["attempts"][0]["trial"]["judgment"]["total"], 9)
             excluded = dispatch("Change the pantry API", [])

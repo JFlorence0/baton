@@ -41,8 +41,9 @@ def size(body):
 
 
 class Shell:
-    def __init__(self, project, dimensions, command=None):
+    def __init__(self, project, dimensions, command=None, observation=None):
         self.project = project
+        self.observation = observation
         self.contact = time.monotonic()
         self.pending = bytearray()
         self.decode = codecs.getincrementaldecoder("utf-8")("replace")
@@ -99,9 +100,18 @@ class Shell:
                 ended = True
                 break
             out.extend(part)
-        return {"output": self.decode.decode(out, final=ended), "ended": ended, "more": len(out) == CHUNK}
+        # The PTY may have closed just before waitpid can see the real process status.
+        if self.observation and ended and self.proc.poll() is None:
+            ended = False
+        output = self.decode.decode(out, final=ended)
+        if self.observation:
+            self.observation.feed(output)
+            if data:  # echoed text can look like a runner summary
+                self.observation.cancelled |= b"\x03" in data
+                self.observation.data["reason"] = "Interactive input"
+        return {"output": output, "ended": ended, "more": len(out) == CHUNK}
 
-    def close(self):
+    def close(self, completed=False):
         # Job control gives foreground commands their own group. Remember them before hanging up.
         family = keeper.Family(self.proc.pid, child=self.proc)
         if self.proc.returncode is None:
@@ -121,16 +131,26 @@ class Shell:
             time.sleep(0.2)
         for pid, started in stopping:
             jobs.signal_process(pid, started, signal.SIGKILL)
+        if self.observation:
+            self.observation.cancelled |= not completed
+            try:
+                outcome = self.observation.finish(self.proc.returncode)
+                return {"outcome": outcome, "reason": self.observation.data.get("reason")}
+            except (OSError, ValueError):
+                return {"reason": "Couldn't save the test result."}
+        return {}
 
 
 class Sessions:
     def __init__(self):
         self.active = {}
 
-    def open(self, project, body, test=False):
+    def open(self, project, body, test=False, observe=None):
         if os.environ.get("BATON_WORKER"):
             raise No("A worker can't open a terminal.")
         fields = {"project", "rows", "cols"}
+        if test and observe:
+            fields.add("job")
         if set(body) != (fields | {"command"} if test else fields):
             raise No("Open the terminal before sending input.")
         command = body.get("command")
@@ -142,7 +162,7 @@ class Sessions:
             raise No("Close another terminal first.")
         key = secrets.token_urlsafe(24)
         try:
-            self.active[key] = Shell(project, size(body), command)
+            self.active[key] = Shell(project, size(body), command, observe(command) if observe else None)
         except (OSError, ValueError) as e:
             raise No(f"Couldn't open the terminal. {e}")
         return {"id": key}
@@ -161,7 +181,7 @@ class Sessions:
             self.active.pop(key).close()
             raise No("Lost contact with the shell.")
         if result["ended"]:
-            self.active.pop(key).close()
+            result.update(self.active.pop(key).close(completed=True))
         return result
 
     def clean(self, all_sessions=False):

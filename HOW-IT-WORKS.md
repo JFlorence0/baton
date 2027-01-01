@@ -22,7 +22,7 @@ A plain walk through one run, then where each part lives.
    when neither sorter answers, and without asking when the task and plan together are over
    60,000 characters. A refusal prints every match and each rule's command for you to
    run yourself, and nothing starts. When a match is let through, baton prints one line saying
-   why and saves it with the run. `--reviewed` skips the refusal for one run; the chat skills
+   why and saves it with the run. `--reviewed` skips only the routing refusal for one run. The chat skills
    never add it, or reword a refused task, unless you say so.
 
 3. **Choosing a route.** A route name before a colon wins (`hard: ...`), then `--route`. Otherwise
@@ -308,6 +308,14 @@ chat skills use this so a long run can't be cut off by a chat's command timeout.
 - **Reports.** Once a second the app looks at the jobs its chats started. One that ended gets its report posted once, also
   if it ended while the app was closed. One that never became a run is shown as refused, held back or
   failed, from baton's exit code and words. `--reviewed` is added only by your button, and only to a task baton refused in that chat.
+- **S3 uploads** (`uploads.py`). The refusal card offers individual files from the saved request and
+  shows its single S3 destination. The server checks the selection against that request and records
+  the click on the refusal. The queued step passes its reference to the starting job once. A balance
+  hold can carry it forward before a run exists. The internal `--s3-approval` argument identifies
+  the chat. The child checks the project, assigned job ID, exact task and saved approval before
+  storing the scope in the run. Each worker and takeover gets that scope. Plans and separate
+  repairs get no exception. A missing permission, network or credential stops the approved job
+  with the blocker shown, without an automatic repair. Tool settings and credentials stay unchanged.
 - **Sounds and notifications** (`sounds.py`). Once a second the server compares every run, and every background job that never
   became one, with how it was a second before. How things were when the app started is the starting point, so nothing older is heard.
   What stopped is held for 2 seconds, then told together. The server plays it with `afplay`; without that, the page makes a tone.

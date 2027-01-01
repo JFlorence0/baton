@@ -12,7 +12,8 @@ SIGTERM asks the helper to stop its command.
 
 For a `docker compose ... up` that compose.py recognizes, a second thread asks Docker how its containers are. After `up -d` the
 helper stays for as long as they run. state.json then has "docker": what the card says of them (line, note), whether one failed,
-whether all are up (ready), whether it was `up -d` (detached), and whether they're being watched (on).
+whether all are up (ready), whether it was `up -d` (detached), whether they're being watched (on), and
+whether Stop has a live container of this run to stop (active).
 """
 import json
 import os
@@ -324,7 +325,7 @@ class Keeper:
         self.ending = Ending(self.proc.pid)
         self.family.look(sure=True)
         self.save(group=self.proc.pid, processes=self.family.listed(), docker=pause and {
-            "line": "Running", "note": "", "failed": False, "ready": False, "detached": pause.up.detached, "on": False})
+            "line": "Running", "note": "", "failed": False, "ready": False, "detached": pause.up.detached, "on": False, "active": False})
         reader = threading.Thread(target=self.read, args=(log,), daemon=True)
         reader.start()
         if pause:
@@ -396,7 +397,8 @@ class Keeper:
                     if exited != bool(self.state["ended"]):
                         continue  # it ended just now, so look again with that in mind
                     if self.following() and not self.state["stopping"]:
-                        self.save(docker=dict(self.state["docker"], line=watch.line, failed=watch.failed, ready=watch.ready, on=on),
+                        self.save(docker=dict(self.state["docker"], line=watch.line, failed=watch.failed, ready=watch.ready, on=on,
+                                              active=watch.active),
                                   ended=self.state["ended"] if on else time.time())
             self.wake.wait(ASK if watch.confirmed is None else ASK_READY)
             self.wake.clear()

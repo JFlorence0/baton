@@ -17,7 +17,7 @@ from helpers import FAKES, ROOT
 from terminal_helpers import TerminalTest
 
 sys.path.insert(0, str(ROOT))
-from baton import compose, jobs, keeper  # noqa: E402
+from baton import app, compose, jobs, keeper, terminals  # noqa: E402
 
 UP, STARTING, UNCHECKED = "Docker is running", "Starting containers", "Finished. Baton couldn't check the containers."
 
@@ -136,6 +136,7 @@ class Watching(unittest.TestCase):
         watch.output(b"Attaching to db-1, web-1\n")
         watch.check()
         self.assertTrue(watch.ready)
+        self.assertFalse(watch.active)  # the ready containers predate this run
         half = self.watch("docker compose up")
         half.output(b" Container shop-web-1  Running\nAttaching to web-1\nshop-db-1 Running\n")  # the last is a service's own words
         half.check()
@@ -229,10 +230,12 @@ class Watching(unittest.TestCase):
         (self.shop.folder / "off").touch()
         self.assertTrue(watch.check(True))
         self.assertEqual((watch.line, watch.ready), ("Running", False))
+        self.assertFalse(watch.active)
         self.assertFalse(watch.stop())
         (self.shop.folder / "off").unlink()
         watch.check(True)
         self.assertEqual(watch.line, UP)
+        self.assertTrue(watch.active)
         attached = self.watch("docker compose up")
         (self.shop.folder / "off").touch()
         self.assertTrue(attached.check())
@@ -253,6 +256,8 @@ class Watching(unittest.TestCase):
         self.assertTrue(watch.stop())
         self.assertEqual(self.shop.status(), {"shop-db-1": "running", "shop-web-1": "exited"})
         self.assertEqual((self.shop.told()[-1], watch.kept), (["compose", "-p", "shop", "stop", "web"], ["shop-db-1"]))
+        self.assertTrue(watch.check(True))  # still watching db, but nothing left that belongs to us
+        self.assertFalse(watch.active)
 
     def test_stop_leaves_an_old_container_of_the_same_service(self):
         self.up("web")
@@ -272,6 +277,64 @@ class Watching(unittest.TestCase):
             with mock.patch.object(watch, "run", lambda args, timeout=10: (given.append(timeout) if "stop" in args else None, run(args, timeout))[1]):
                 self.assertTrue(watch.stop())
             self.assertEqual(given, [wait])
+
+
+class Reminder(unittest.TestCase):
+    """Exercise the card routes with a real helper and fake Docker, without an app server."""
+
+    def test_attached_then_detached_on_run_again(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        tmp = Path(temp.name)
+        shop = Shop(tmp)
+        shop.docker("compose", "up", "-d", "db")
+        env = mock.patch.dict(os.environ, BATON_HOME=str(tmp / "home"), HOME=str(tmp))
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("BATON_WORKER", None)
+        server = app.App.__new__(app.App)
+        prefix = f"export PATH={shlex.quote(str(shop.bin))}\nexport FAKE_DOCKER={shlex.quote(str(shop.folder))}\n"
+        name = "Open the shop"
+
+        def finish():
+            for t in terminals._all():
+                if t.going:
+                    terminals.stop(t.id)
+                    wait_for(lambda: not terminals._one(t.id).going)
+        self.addCleanup(finish)
+
+        def card(after):
+            t = terminals._one(terminal)
+            with mock.patch.object(terminals, "time") as clock:
+                clock.time.return_value = t.began + after
+                return t.card()
+
+        server.act("api/commands/save", dict(name=name, command=prefix + "docker compose up web", folder=str(tmp)))
+        terminal = server.act("api/terminals/start", dict(name=name))["started"]
+        wait_for(lambda: card(0)["line"] == UP, what="attached Compose")
+        self.assertFalse(card(3599.99)["ask_docker"])
+        self.assertEqual((card(3600)["ask_docker"], card(3600)["dot"]), (True, "asks"))
+        server.act("api/terminals/keep", dict(id=terminal))
+        for seconds in (3601, 7200):
+            self.assertFalse(card(seconds)["ask_docker"])
+            self.assertEqual(card(seconds)["can"], ["stop"])
+        server.act("api/terminals/stop", dict(id=terminal))
+        wait_for(lambda: card(7201)["line"] == "Stopped")
+        self.assertFalse(card(7201)["ask_docker"])
+
+        server.act("api/commands/save", dict(was=name, name=name, command=prefix + "docker compose up -d", folder=str(tmp)))
+        first = terminal
+        terminal = server.act("api/terminals/again", dict(id=first))["started"]
+        self.assertNotEqual(first, terminal)
+        wait_for(lambda: card(0)["line"] == UP, what="detached Compose")
+        self.assertTrue(terminals._one(terminal).state["ended"])
+        self.assertFalse(card(1)["ask_docker"])
+        self.assertTrue(card(3601)["ask_docker"])
+        self.assertIsNone(card(3601)["ended"])
+        server.act("api/terminals/stop", dict(id=terminal))
+        wait_for(lambda: card(3602)["line"] == "Stopped")
+        self.assertEqual(shop.status(), {"shop-db-1": "running", "shop-web-1": "exited"})
+        self.assertEqual(shop.told().count(["compose", "stop", "web"]), 2)
 
 
 class Cards(TerminalTest):
@@ -418,7 +481,7 @@ class Cards(TerminalTest):
         k = keeper.Keeper(folder)
         k.state["docker"] = {"line": "Running", "note": "", "failed": False, "ready": False, "detached": True, "on": False}
         k.proc, k.family = mock.Mock(returncode=0), keeper.Family(None)
-        watch = mock.Mock(line=STARTING, failed=False, ready=False, confirmed=None, check=mock.Mock(return_value=False))
+        watch = mock.Mock(line=STARTING, failed=False, ready=False, active=False, confirmed=None, check=mock.Mock(return_value=False))
         k.follow(mock.Mock(before=lambda: watch, go=lambda: k.note_ending(1.0)))
         watch.check.assert_called_once_with(True)
 

@@ -124,6 +124,8 @@ def describe(p):
 
 def validate(cfg):
     """Check every setting baton reads, so bad input is one clear line and never a traceback later."""
+    if cfg.get("qwen_exact_style", "standard") not in ("standard", "concise", "focused"):
+        raise ConfigError("'qwen_exact_style' should be standard, concise or focused")
     for key in ("claude_models", "claude_allowed_tools", "claude_denied_tools", "sensitive_words"):
         if not (isinstance(cfg.get(key), list) and all(isinstance(x, str) for x in cfg[key])):
             raise ConfigError(f"'{key}' should be a list of text")
@@ -241,10 +243,12 @@ def validate_trial(cfg):
     if settings is None:
         return
     needed = {"starts_at", "writing_paths", "frontend_paths"}
-    if not isinstance(settings, dict) or not needed <= set(settings) <= needed | set(TRIAL_PATHS.values()):
+    if not isinstance(settings, dict) or not needed <= set(settings) <= needed | set(TRIAL_PATHS.values()) | {"sampled_review"}:
         raise ConfigError("'qwen_trial' should be null or an object with starts_at, writing_paths and frontend_paths, "
-                          "and if you like bulk_paths and code_paths")
+                          "and if you like bulk_paths, code_paths and sampled_review")
     trial_window(settings)
+    if not isinstance(settings.get("sampled_review", False), bool):
+        raise ConfigError("qwen_trial 'sampled_review' should be true or false")
     for key in dict.fromkeys(TRIAL_PATHS.values()):
         paths = settings.get(key, [])
         if not isinstance(paths, list) or not all(trial_path(p) for p in paths):

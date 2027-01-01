@@ -162,7 +162,7 @@ class OnThePage(PageTest, ListTest):
         self.page.js("document.querySelector('[data-k=\"tick-1/p2\"]').click()")
         self.page.wait("document.querySelector('#parts').innerText.includes('unticked by you')")
         self.page.js(f"document.querySelector('[data-k=\"need-{failed}\"]').click()")
-        self.page.wait(f"document.querySelector('[data-k=\"b-retry-{failed}\"]')?.nextElementSibling?.textContent === 'Mark part done'")
+        self.page.wait(f"document.querySelector('#job [data-k=\"b-retry-{failed}\"]')?.nextElementSibling?.textContent === 'Mark part done'")
         self.click("Dismiss", "#job")
         self.page.wait(f"!document.querySelector('[data-k=\"need-{failed}\"]')")
         self.page.js(f"document.querySelector('[data-k=\"c-{self.chat}\"]').click()")

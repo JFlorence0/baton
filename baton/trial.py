@@ -7,9 +7,10 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import defaultdict
 from datetime import datetime, timezone
 
-from . import config, footprint, ollama_worker, prompts, review, reviewed, router, runs, tools
+from . import config, footprint, local_queue, measurements, ollama_worker, prompts, review, reviewed, router, runs, tools
 
 QWEN = "ollama:qwen3.8:27b default"
 TASKS = {"chat": ("simple_chat", "project_qa", "script_qa"),
@@ -239,6 +240,9 @@ def begin(cfg, kind, task_type, source_id, *, turn=None, attempt=None, at=None, 
              "kind": kind, "task_type": task_type, "source_id": source_id, "turn": turn, "attempt": attempt,
              "model": model, "outcome": "pending", "handoff_to": None, "handoff_reason": None, "judgment": None}
     if kind != "shadow":  # a routing guess is only compared with the real route, never graded
+        from . import update
+
+        event["baton_fingerprint"] = update.RUNNING
         plan = config.plan(cfg["review"]["codex"], cfg)
         # stopped is the code for why Baton ended the attempt, kept apart from the problem Codex names
         event.update(stopped=None, reviewer=dict(plan, status="pending", skip=None, counted=False, review_ref=None,
@@ -290,6 +294,38 @@ def _unique(pairs):
     if len(obj) != len(pairs):
         raise ValueError("Duplicate judgment field")
     return obj
+
+
+_CITATION_FAILURES = (
+    "Qwen returned an invalid answer format", "a project read failed",
+    "Qwen could not verify an answer from the project files", "Qwen did not cite project lines",
+    "the project changed between reads", "Qwen gave an invalid citation",
+    "Qwen cited lines it could not verify", "Qwen gave citations outside the evidence list",
+)
+
+
+def saved_citation_check(event):
+    """Read the structured check or the fixed messages used by older trial chats."""
+    check = event.get("citation_check")
+    if check in ("passed", "failed"):
+        return check
+    reason = event.get("handoff_reason")
+    if reason in _CITATION_FAILURES:
+        return "failed"
+    if event.get("outcome") == "answer" or reason in (
+        "Codex could not verify Qwen's answer", "Codex found that Qwen's answer needs more work",
+    ):
+        return "passed"
+    return None
+
+
+def accepts_grade(judgment, task, *, kind):
+    """The grade threshold applies to workers and project questions. Citation checks are separate."""
+    if not judgment or not judgment["usable_as_is"]:
+        return False
+    if kind == "worker":
+        return judgment["total"] >= 8
+    return task == "simple_chat" or (judgment["evidence"] == 2 and judgment["total"] >= 8)
 
 
 def project_answer(text, reads):
@@ -349,6 +385,8 @@ def record_judgment(event, call, answer, *, review_ref=None):
     if call.get("tool") != "codex":
         raise ValueError("Trial judgments require Codex")
     skip = call.get("skip")
+    if call.get("timing") and review_ref is None:
+        reviewer["timing"] = call["timing"]
     reviewer.update(model=call.get("model_id") or call["model"], effort=call["effort"], review_ref=review_ref,
                     tokens=dict(call["tokens"]), counted=call["counted"], skip=skip)
     if call.get("state") != "done":
@@ -369,7 +407,7 @@ def record_judgment(event, call, answer, *, review_ref=None):
     return event
 
 
-def judge(cfg, event, material, *, run=None, cancelled=None):
+def judge(cfg, event, material, *, run=None, cancelled=None, launched=None):
     """Judge even after expiry. The caller supplies the request, output and evidence as JSON data.
     Only the validated result and usage go into the event. Save the event on interruption too."""
     if event["reviewer"]["status"] != "pending":
@@ -379,7 +417,8 @@ def judge(cfg, event, material, *, run=None, cancelled=None):
     call = {}
     track = run is not None and event["kind"] == "worker"
     try:
-        answer = review.codex(cfg, call, prompts.TRIAL_JUDGE, message, run=run, cancelled=cancelled, track=track)
+        answer = review.codex(cfg, call, prompts.TRIAL_JUDGE, message, run=run, cancelled=cancelled, track=track,
+                              launched=launched)
     except KeyboardInterrupt:
         if call:
             record_judgment(event, call, None)
@@ -406,7 +445,7 @@ class Shadow:
         self.tokens, self.counted = dict(input=0, cached=0, output=0), False
 
     def cancelled(self):
-        return self.cancel.is_set() or self.stop.exists()
+        return self.cancel.is_set() or self.stop.exists() or local_queue.foreground()
 
     def start(self):
         self.model = config.plan(QWEN, self.cfg)["model"]
@@ -469,6 +508,8 @@ class Shadow:
             self.failure = None
         except Exception:
             self.failure = "error"
+        finally:
+            self.ended = measurements.now()
 
 
 def recommendation(text, cfg):
@@ -483,6 +524,7 @@ def recommendation(text, cfg):
 
 
 def _record_shadow(event, shadow):
+    measurements.end(event, getattr(shadow, "ended", None))
     event.update(tokens=shadow.tokens, counted=shadow.counted)
     if shadow.failure:
         outcome(event, shadow.failure)
@@ -500,10 +542,12 @@ def _record_shadow(event, shadow):
             outcome(event, "refuse" if proposed["refuse"] else "route")
 
 
-def start_shadow(run, cfg):
+def start_shadow(run, cfg, *, after_local=False):
     """Reserve once at the first real dispatch. Resumes never backfill old attempts."""
     s = run.state
-    if not cfg.get("qwen_trial") or s["attempts"] or "trial_shadow" in s or runs.gone(s):
+    if not cfg.get("qwen_trial") or "trial_shadow" in s or runs.gone(s):
+        return
+    if len(s["attempts"]) != int(after_local):
         return
     try:
         event = begin(cfg, "shadow", "shadow_route", run.id)
@@ -516,13 +560,18 @@ def start_shadow(run, cfg):
                      recommendation=None, agreement=None)
         s["trial_shadow"] = event
         run.write_state()  # a crash from here on leaves a durable claim, even before the first attempt
+        if local_queue.foreground():
+            outcome(event, "interrupted")
+            return
         context = s["plan_text"][:2000]
         if s.get("part_of_plan"):
             from .cli import PART
             context = PART
         task = router.sort_task(s["task"], len(s.get("pictures", [])), context)
         shadow = Shadow(cfg, router.sort_prompt(task, cfg, shadow=True), run.dir / "stop")
+        started = measurements.now()
         shadow.start()
+        measurements.begin(event, started)
         run.shadow = shadow
         pid = shadow.proc.pid
         s["shadow_process"] = dict(state="running", pid=pid, pid_started=runs.started_at(pid))
@@ -628,7 +677,7 @@ def record_takeovers(state, status):
     for at, attempt in enumerate(attempts):
         if not (event := attempt.get("trial")):
             continue
-        later = [a for a in attempts[at + 1:] if a["tool"] != "ollama"]
+        later = [a for a in attempts[at + 1:] if a["tool"] != "ollama" and a.get("launched", True) is True]
         if not later:
             continue
         tokens = _tokens()
@@ -654,6 +703,8 @@ def judge_worker(run, cfg, att, fixing):
                     worker_outcome=att["outcome"], detail=att["detail"], blocked=att["blocked"][-12:],
                     answer=(att["messages"][-1] if att["messages"] else "")[:12000], tests=review._tests(run),
                     diff=diff["diff"] if diff else "", unseen=diff["unseen"] if diff else [], tasks=s.get("tasks"))
+    if check := (att["trial"].get("pilot") or {}).get("verification"):
+        material["independent_verification"] = check
     return judge(cfg, att["trial"], material, run=run, cancelled=lambda: (run.dir / "stop").exists())
 
 
@@ -681,13 +732,14 @@ def interrupt_worker(run):
                      if r.get("trial_event_id") == event["event_id"]), None)
     if combined and combined["state"] == "running":
         combined.update(state="cut off", ended=runs.now())
-    call = call or combined or event["reviewer"]
+    # A reservation interrupted before launch has no hosted call.
+    call = call or combined or dict(event["reviewer"], counted=True)
     record_judgment(event, dict(call, state="cut off", skip="interrupted"), None,
                     review_ref=combined["trial_event_id"] if combined else None)
     run.save()
 
 
-def judge_chat(cfg, event, request, answer, *, context, reads, cancelled):
+def judge_chat(cfg, event, request, answer, *, context, reads, cancelled, launched=None):
     """Require a usable Codex verdict. Project answers also need checked citations, full evidence credit and 8 points."""
     project = event["task_type"] != "simple_chat"
     material = {"request": request, "answer": answer}
@@ -696,8 +748,9 @@ def judge_chat(cfg, event, request, answer, *, context, reads, cancelled):
         material.update(context=context, evidence=reads)
         if not why:
             answer, why = project_answer(answer, reads)
+            event["citation_check"] = "failed" if why else "passed"
     outcome(event, "handoff" if why else "answer", handoff_reason=why)
-    judge(cfg, event, material, cancelled=cancelled)
+    judge(cfg, event, material, cancelled=cancelled, launched=launched)
     if cancelled():
         outcome(event, "interrupted")
         return None, None
@@ -705,7 +758,7 @@ def judge_chat(cfg, event, request, answer, *, context, reads, cancelled):
         score = event["judgment"]
         if not score:
             why = "Codex could not verify Qwen's answer"
-        elif not score["usable_as_is"] or (project and (score["evidence"] != 2 or score["total"] < 8)):
+        elif not accepts_grade(score, event["task_type"], kind="chat"):
             why = "Codex found that Qwen's answer needs more work"
         if why:
             outcome(event, "handoff", handoff_reason=why)
@@ -714,23 +767,8 @@ def judge_chat(cfg, event, request, answer, *, context, reads, cancelled):
 
 # Reporting reads only visible history. The compact activity meter has different
 # units (a whole turn or job), so none of these counts feed back into it.
-def _tokens():
-    return dict(input=0, cached=0, output=0, complete=True)
-
-
-def _add(total, record):
-    """Baton has already taken cached reads out of input. Keep partial measurements."""
-    amounts = record.get("tokens", record) or {}
-    for key in ("input", "cached", "output"):
-        value = amounts.get(key)
-        if type(value) is int and value >= 0:
-            total[key] += value
-        else:
-            total["complete"] = False
-    if not record.get("counted", record.get("complete", "tokens" not in record)):
-        total["complete"] = False
-    for extra in (record.get("extra") or {}).values():
-        _add(total, extra)
+_tokens = measurements.tokens
+_add = measurements.add
 
 
 def start_chat_takeover(event, slot, plan):
@@ -761,7 +799,7 @@ def _total(tokens):
 
 
 def _sample():
-    return dict(attempts=0, judged=0, missing=0, scores=0, usable=0, corrections=0,
+    return dict(attempts=0, judged=0, missing=0, unsampled=0, scores=0, usable=0, corrections=0,
                 handoffs=0, assessed=0, appropriate=0, compared=0, agreed=0, finished=0,
                 local=_tokens(), hosted=_tokens(), reviews=_tokens(), takeovers=_tokens(), baseline_n=0, baseline_tokens=0,
                 problems={}, stops={})  # how often Codex named each problem, and Baton ended an attempt for each reason
@@ -784,10 +822,12 @@ class Report:
     """One page refresh, one project. Separate windows survive expiry and reconfiguration.
     seen: shared between the reports of several projects, so no attempt counts twice."""
 
-    def __init__(self, cfg, seen=None):
+    def __init__(self, cfg, seen=None, *, compare=False):
         self.cfg = cfg
         self.windows, self.seen = {}, set() if seen is None else seen
         self.entries = []  # one per attempt, for the scorecard
+        self.pilot = []  # the events of attempts the sampled grading pilot looked at
+        self.comparison = Comparisons(cfg) if compare else None
         self.settings = cfg.get("qwen_trial")
         if self.settings:
             self.window(self.settings)
@@ -831,8 +871,11 @@ class Report:
         if code := event.get("stopped"):
             row["stops"][code] = row["stops"].get(code, 0) + 1
         reviewer = event.get("reviewer") or {}
+        unsampled = reviewer.get("status") == "unsampled"  # left ungraded on purpose, by pilot.py: no grade is missing
+        if event.get("pilot"):
+            self.pilot.append(event)
         graded = kind != "shadow" or bool(reviewer)  # only earlier routing guesses have a grade
-        if graded:
+        if graded and not unsampled:
             charge = combined or reviewer
             _add(row["reviews"], charge)
             _add(row["hosted"], charge)
@@ -841,7 +884,8 @@ class Report:
         except ValueError:
             judgment = None
         if not judgment:
-            row["missing"] += graded
+            row["missing"] += graded and not unsampled
+            row["unsampled"] += unsampled
         else:
             if (named := judgment.get("problem", "none")) != "none":
                 row["problems"][named] = row["problems"].get(named, 0) + 1
@@ -857,7 +901,7 @@ class Report:
         self.entries.append(dict(
             source, type=event["task_type"], at=event.get("at") or "", total=judgment and judgment["total"], passed=passed,
             usable=bool(judgment and judgment["usable_as_is"]), reason=judgment and judgment["reason"], problem=problem(judgment) if judgment and not passed else None,
-            takeover=takeover, by=None, finished=False, message=event.get("turn"), n=event.get("attempt")))  # by: the model that really took over
+            takeover=takeover, by=None, finished=False, message=event.get("turn"), n=event.get("attempt"), unsampled=unsampled))  # by: the model that really took over
         return row
 
     def chat(self, chat):
@@ -872,6 +916,8 @@ class Report:
                 turns[message["id"]] = (event, row)
                 entries[message["id"]] = self.entries[-1]
                 self.entries[-1].update(message=message["id"], n=asked)
+            if self.comparison:
+                self.comparison.chat_turn(chat, message, entries.get(message["id"]))
         if not turns:
             return
         # turn -> the model whose reply it got, maybe the backup of the one first asked, and the last one that tried and failed
@@ -918,15 +964,18 @@ class Report:
                 row["baseline_n"] += 1
                 row["baseline_tokens"] += _total(tokens)
 
-    def chat_baseline(self, task, reply):
+    def chat_baseline(self, task, reply, *, chat=None, turn=None):
         tokens = _tokens()
         _add(tokens, reply)
         self.baseline(task, reply.get("at"), tokens)
+        if self.comparison and chat and turn:
+            self.comparison.hosted_chat(task, chat, turn, reply)
 
     def jobs(self, visible):
         history = []
         for run in visible:
             s = run.state
+            first_entry = len(self.entries)
             for exclusion in s.get("trial_exclusions", []):
                 self.exclude(exclusion)
             title = (s.get("tasks") or {}).get("title") or " ".join(s["task"].split())
@@ -967,6 +1016,9 @@ class Report:
             elif (s["status"] == "done" and s["attempts"] and not s.get("trial_shadow") and not s.get("trial_exclusions")
                   and s.get("counted") == runs.COUNTED and all(a["tool"] in reviewed.NAME for a in s["attempts"])):
                 history.append(s)
+            if self.comparison:
+                grade = next((e for e in self.entries[first_entry:] if e["type"] in TASKS["worker"]), None)
+                self.comparison.job(s, grade)
         if not self.has("worker"):
             return
         for s in history:
@@ -1024,7 +1076,8 @@ def verdict(graded):
 
 def _figures(entries):
     graded = [e for e in entries if e["total"] is not None]
-    return dict(attempts=len(entries), graded=len(graded), missing=len(entries) - len(graded),
+    unsampled = sum(e["unsampled"] for e in entries)
+    return dict(attempts=len(entries), graded=len(graded), missing=len(entries) - len(graded) - unsampled, **({"unsampled": unsampled} if unsampled else {}),
                 passed=sum(e["passed"] for e in graded),
                 average=sum(e["total"] for e in graded) / len(graded) if graded else None,
                 takeovers=sum(bool(e["by"]) for e in entries), waiting=sum(e["takeover"] and not e["by"] for e in entries), finished=sum(e["finished"] for e in entries))
@@ -1032,6 +1085,227 @@ def _figures(entries):
 
 def _company(model):
     return "Codex" if model.startswith("gpt-") else "Grok" if model.startswith("grok-") else "Claude"
+
+
+COMPARE_LEAST = 10
+
+
+def _model(record):
+    return " ".join(filter(None, (record.get("model"), record.get("effort"))))
+
+
+def _actual_model(record):
+    return _model(dict(record, model=record.get("model_id") or record.get("model")))
+
+
+def _reservation(cfg, slots, names):
+    for key in names:
+        if (plan := config.plan(slots.get(key), cfg)) and plan["tool"] in reviewed.NAME:
+            return _model(plan)
+    return ""
+
+
+def _comparison_policy(record):
+    timing = record.get("timing") or {}
+    if timing.get("version") != 1 or timing.get("submitted") is None:
+        return None
+    policy = record.get("routing_policy") or {}
+    return (policy.get("version", 1), policy.get("mode", "auto"), policy.get("local_limit_seconds"),
+            timing.get("preparation"))
+
+
+def _job_scope(cfg, state, ordinary=False):
+    if not ordinary:
+        return worker_scope(cfg, state)[0]
+    # Ordinary routes have no trial path list. Still use the same intent and size
+    # checks, allowing only the exact paths named by this historical request.
+    paths = state.get("touches")
+    if not paths:
+        paths, _ = _paths(state["task"], state["project"])
+    if not valid_touches(paths):
+        return None
+    return worker_scope(dict(cfg, qwen_trial={k: paths for k in config.TRIAL_PATHS.values()}), state)[0]
+
+
+def _comparison_advice(local, baseline, passed, graded, net, trial_window, current):
+    enough = min(local["n"], baseline["n"]) >= COMPARE_LEAST
+    if trial_window and not current:
+        return "Historical results"
+    if (graded >= VERDICT_LEAST and passed * 2 < graded
+            or net is not None and net < 0 and baseline["n"] >= COMPARE_LEAST
+            or enough and local["median"] > 2 * baseline["median"]):
+        return "Keep hosted"
+    if (enough and graded >= VERDICT_LEAST and passed * 5 >= graded * 4 and net is not None and net > 0
+            and local["median"] <= 1.5 * baseline["median"]):
+        return "Prefer Qwen"
+    return "More evidence" if not enough or not graded or net is None else "Bounded trial"
+
+
+class Comparisons:
+    """One project's observed journeys. Cohorts and control groups never share project history."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.local, self.controls = defaultdict(list), defaultdict(list)
+        self.shared, self.chats = {}, {}
+        self.sorters = None
+
+    def observe(self, record, done, *, chat=None, grade=None, local=False, takeover=False):
+        timing = record.get("timing") or {}
+        calls = ()
+        if "project" in record:
+            if self.sorters is None:
+                self.sorters = defaultdict(list)
+                for call in runs.sorter_calls():
+                    if call.get("project") == self.cfg["project"]:
+                        self.sorters[call.get("run")].append(call)
+            calls = [c for i in {record["id"], *timing.get("prior_dispatches", ())} for c in self.sorters.get(i, ())]
+        bill = measurements.hosted(record, sorters=calls, chat=chat)
+        if not timing.get("terminal"):
+            bill["complete"] = False
+        return dict(at=timing.get("submitted") or 0, done=done, local=done and local, takeover=takeover,
+                    duration=measurements.elapsed(record) if done else None, bill=bill, grade=grade)
+
+    def job(self, state, grade):
+        if state["project"] != self.cfg["project"] or runs.gone(state) or state.get("plan_only"):
+            return
+        attempts = [a for a in state["attempts"] if a.get("launched", True)]
+        if not attempts:
+            return
+        first, last = attempts[0], attempts[-1]
+        qwen = next((a for a in attempts if a.get("tool") == "ollama"
+                     and "ollama:" + _model(a) == QWEN), None)
+        event = qwen and qwen.get("trial")
+        if not qwen and (state.get("trial_exclusions") or state.get("trial_shadow") or state.get("repairs")
+                         or any(a.get("tool") not in reviewed.NAME for a in attempts)):
+            return
+        done = (state["status"] == "done" and last.get("outcome") == "done"
+                and not any(reviewed.open_findings(r) for r in reviewed.all_of(state)))
+        policy = _comparison_policy(state)
+        # Hosted controls must demonstrate completed, scoped work with measured boundaries.
+        if not qwen and (not done or policy is None or measurements.elapsed(state) is None):
+            return
+        timing = state.get("timing") or {}
+        chat = self.chats.get(timing.get("chat"))
+        if timing.get("preparation") == "shared":
+            key = (timing.get("chat"), timing.get("turn"))
+            if key not in self.shared:
+                source = next((m for m in chat["messages"] if m["id"] == key[1]), None) if chat else None
+                self.shared[key] = (self.observe(source, False, chat=chat)["bill"] if source else
+                                    dict(measurements.tokens(), complete=False))
+        ordinary = _job_scope(self.cfg, state, ordinary=True)
+        scoped = _job_scope(self.cfg, state)
+        route = state["route"]
+        if not qwen:
+            result = dict(self.observe(state, done, chat=chat), model=_actual_model(first))
+            for handling, scope in (("ordinary", ordinary), ("trial", scoped)):
+                if scope:
+                    key = (scope["task_type"], route, len(scope["targets"]), policy, _model(first))
+                    self.controls[handling, key].append(result)
+            return
+        before = attempts.index(qwen)
+        takeover = any(a.get("tool") in reviewed.NAME for a in attempts[before + 1:])
+        scope = scoped if event else ordinary
+        targets = qwen.get("trial_targets") or (scope or {}).get("targets") or ()
+        task = event.get("task_type") if event else (ordinary or {}).get("task_type", route)
+        slots = self.cfg["routes"].get(route, {})
+        reserved = state.get("trial_hosted_start")
+        hosted = (_model(first) if before and first.get("tool") in reviewed.NAME else
+                  _reservation(self.cfg, slots, (reserved,) if reserved else ("first", "backup", "third")))
+        window = event.get("starts_at") if event else None
+        # Unscoped work can be described but can't be paired with exact-file controls.
+        key = (task, route, len(targets), policy, hosted)
+        # One left ungraded on purpose stays with the graded ones around it: the cost of sampling is that of all of them together.
+        judge = (event.get("pilot") or {}).get("judge") if event and event["reviewer"].get("status") == "unsampled" else None
+        generation = (event.get("version"), judge or _actual_model(event.get("reviewer") or {})) if event else None
+        self.local[key, window, _actual_model(qwen), generation].append(
+            self.observe(state, done, chat=chat, grade=grade, local=not before and not takeover, takeover=takeover))
+
+    def chat_turn(self, chat, turn, grade):
+        if chat["project"] != self.cfg["project"] or chat.get("deleted") or chat.get("cleared"):
+            return
+        self.chats[chat["id"]] = chat
+        event, local = turn.get("qwen_trial"), turn.get("local_chat") or {}
+        if not event and local.get("model") != QWEN:
+            return
+        if event and not grade:
+            return
+        attempts = turn.get("attempts", ())
+        policy = _comparison_policy(turn)
+        if event:
+            task, window = event["task_type"], event["starts_at"]
+        else:
+            from .chats import history_question
+
+            if policy and not any(a.get("tool") == "ollama" for a in attempts):
+                return  # a local selection that was skipped still belongs in the activity meter
+            task, window = (history_question(chat, turn) if turn.get("text") else None) or "ordinary_chat", None
+        replies = [r for r in chat.get("replies", ()) if r.get("turn") == turn["id"]]
+        took_over = bool(event and (event.get("takeover") or event.get("hosted_calls")
+                                   or any(not r["model"].startswith("ollama:") for r in replies if r.get("model")))
+                         or local.get("outcome") == "rerouted")
+        outcome = (turn.get("timing") or {}).get("outcome")
+        done = outcome == "reply" if outcome else bool(event and event.get("outcome") == "answer"
+                                                       or local.get("outcome") == "local" or replies)
+        hosted = _reservation(self.cfg, self.cfg["chat"], ("first", "backup"))
+        key = (task, "chat", 0, policy, hosted)
+        generation = (event.get("version"), _actual_model(event.get("reviewer") or {})) if event else None
+        hosted_first = attempts and attempts[0].get("tool") in reviewed.NAME
+        self.local[key, window, QWEN, generation].append(self.observe(turn, done, chat=chat, grade=grade,
+                                                                     local=not took_over and not hosted_first, takeover=took_over))
+
+    def hosted_chat(self, task, chat, turn, reply):
+        policy = _comparison_policy(turn)
+        if (not policy or reply.get("turn") != turn["id"]
+                or (turn.get("timing") or {}).get("outcome") != "reply" or not measurements.elapsed(turn)
+                or chat["project"] != self.cfg["project"] or chat.get("deleted") or chat.get("cleared")):
+            return
+        first = next((a for a in turn.get("attempts", ()) if a.get("tool") in reviewed.NAME), None)
+        if any(a.get("tool") == "ollama" for a in turn.get("attempts", ())):
+            return
+        key = (task, "chat", 0, policy, _model(first) if first else reply["model"])
+        result = dict(self.observe(turn, True, chat=chat), model=_actual_model(first) if first else reply["model"])
+        for handling in ("ordinary", "trial"):
+            self.controls[handling, key].append(result)
+
+    def results(self):
+        rows = []
+        settings = self.cfg.get("qwen_trial")
+        current = _utc(config.trial_window(settings)[0]) if settings and active(self.cfg) else None
+        for (key, window, model, generation), observations in self.local.items():
+            task, route, files, policy, hosted_model = key
+            handling = "trial" if window else "ordinary"
+            baseline = self.controls.get((handling, key), ())
+            if window:
+                start = config.trial_window({"starts_at": window})[0].timestamp()
+                baseline = [b for b in baseline if b["at"] < start]
+            # Keep hosted deployments distinct when the saved model version changes.
+            observed_model = max(baseline, key=lambda b: b["at"])["model"] if baseline else None
+            baseline = [b for b in baseline if b["model"] == observed_model]
+            local_time = measurements.duration_summary([o["duration"] for o in observations])
+            hosted_time = measurements.duration_summary([o["duration"] for o in baseline])
+            finished = sum(o["done"] for o in observations)
+            spent, estimated_from, net = measurements.comparison_usage(
+                [o["bill"] for o in observations if policy], [b["bill"] for b in baseline], finished)
+            if not spent["n"]:
+                spent["complete"] = False
+            grades = sorted((o["grade"] for o in observations if o["grade"] and o["grade"]["total"] is not None),
+                            key=lambda e: e["at"].removesuffix("Z"))
+            _, passed, graded = verdict(grades)
+            rows.append(dict(type=task, route=route, files=files, handling=handling, window=window, model=model,
+                             policy=policy and dict(zip(("version", "mode", "local_limit_seconds", "preparation"), policy)),
+                             judge=generation and generation[1], hosted_model=observed_model or hosted_model, hosted_plan=hosted_model,
+                             attempts=len(observations), finished=finished, local=sum(o["local"] for o in observations),
+                             takeovers=sum(o["takeover"] for o in observations), passed=sum(g["passed"] for g in grades),
+                             graded=len(grades), latest=graded, latest_passed=passed, time=local_time, hosted_time=hosted_time,
+                             spent=spent, baseline=estimated_from, net=net,
+                             advice=_comparison_advice(local_time, hosted_time, passed, graded, net, window, window == current)))
+        shared = measurements.tokens()
+        for bill in self.shared.values():
+            measurements.add(shared, bill)
+        return dict(rows=sorted(rows, key=lambda r: (r["type"], r["route"], r["files"], r["window"] or "", r["model"],
+                                                     r["judge"] or "", repr(r["policy"]))),
+                    shared=dict(shared, n=len(self.shared)))
 
 
 def scorecard(reports):
@@ -1069,8 +1343,15 @@ def scorecard(reports):
             one = by.setdefault(_company(e["by"]), dict(takeovers=0, finished=0))
             one["takeovers"] += 1
             one["finished"] += e["finished"]
-    return dict(
+    card = dict(
         projects=len(reports), on=len(on), until=on[0] if len(on) == 1 else None, starts=planned[0] if planned else None,
         top=dict(_figures(real), by=by),
         net=sum(nets) if nets and None not in nets else None, spent=hosted, rows=rows,
         recent=[{k: e[k] for k in keep} for e in reversed(real) if e["total"] is not None][:RECENT])
+    if len(reports) == 1:
+        from . import pilot
+        if reports[0].comparison:
+            card["comparisons"] = reports[0].comparison.results()
+        if found := pilot.summary(reports[0].cfg, reports[0].pilot):
+            card["pilot"] = found
+    return card
